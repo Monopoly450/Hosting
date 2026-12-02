@@ -18,6 +18,7 @@ README описывает текущую реализацию, а не план�
 - [Бэкапы и снимки](#бэкапы-и-снимки)
 - [Приложения и дополнительные сервисы](#приложения-и-дополнительные-сервисы)
 - [Домены и доступ из интернета](#домены-и-доступ-из-интернета)
+- [ООП-модуль управления DNS-записями (Timeweb)](#ооп-модуль-управления-dns-записями-timeweb)
 - [Конфигурация](#конфигурация)
 - [Пользователи и безопасность](#пользователи-и-безопасность)
 - [Обновление и автозапуск](#обновление-и-автозапуск)
@@ -39,6 +40,7 @@ README описывает текущую реализацию, а не план�
 | Маркетплейс | Готовые приложения и системные окружения на выделенных ВМ |
 | Деплой приложений | Развёртывание из HTTPS Git-репозитория: Compose, Dockerfile, Node.js, Python, статический сайт или своя команда |
 | Домены и TLS | Привязка доменов к ресурсам, проверка DNS и владения, HTTPS через Caddy |
+| DNS-зоны (Timeweb) | ООП-модуль управления зонами и записями (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `SRV`, `NS`, `CAA`), автосинхронизация с API Timeweb Cloud, расписания, ролевые группы и журнал изменений |
 | Почтовый хостинг | Управление ящиками через Docker Mailserver и веб-почта Roundcube |
 | Бэкапы по расписанию | Копии ВМ и БД каждый час, день или неделю с политикой хранения |
 | Алерты | Правила доступности, CPU/RAM, уведомления в Telegram и webhook |
@@ -65,6 +67,7 @@ README описывает текущую реализацию, а не план�
 | Prometheus | Метрики хоста и ВМ |
 | Хостовый Nginx + iptables | Балансировка и TCP-проброс портов к ВМ |
 | Caddy | Доменные HTTP/HTTPS-прокси и сертификаты |
+| Django 4.2 + `dns_manager` | Модуль объектно-ориентированного управления DNS-зонами и синхронизации с Timeweb Cloud (`/api/dns-zones` и `/dns-manager/`) |
 | Go `aegis-orchestrator` | Дополнительный HCI/API-компонент, подключённый к системной БД |
 | Docker Mailserver + Roundcube | Почтовые ящики и веб-почта |
 
@@ -545,6 +548,90 @@ docker compose logs --tail 100 cloudflared
 
 DNS API-токен и токен Tunnel — разные секреты. Для работы вне локальной сети проверьте также, куда разрешается домен на клиентском компьютере.
 
+## ООП-модуль управления DNS-записями (Timeweb)
+
+В состав платформы входит самостоятельный объектно-ориентированный программный пакет [`backend/dns_manager`](backend/dns_manager), реализующий автоматизированное управление DNS-зонами и ресурсными записями через публичный REST API **Timeweb Cloud v1** (а также дополнительных провайдеров). Модуль доступен одновременно в двух режимах:
+
+- **Встроенная вкладка панели** — раздел **«DNS-зоны (Timeweb)»** в React-интерфейсе ([`DnsManagerPanel.jsx`](frontend/src/components/DnsManagerPanel.jsx) поверх роутера [`/api/dns-zones`](backend/app/api/dns_zones.py));
+- **Автономное веб-приложение Django 4.2 LTS** — классовые представления (CBV), формы `ModelForm`, HTML-шаблоны и административная панель по маршруту `/dns-manager/` ([`backend/dns_portal`](backend/dns_portal), [`backend/manage.py`](backend/manage.py)).
+
+### Пятислойная архитектура пакета `dns_manager`
+
+| Слой | Модули пакета | Назначение |
+|---|---|---|
+| **1. Presentation Layer** (представления и формы) | [`views.py`](backend/dns_manager/views.py), [`forms.py`](backend/dns_manager/forms.py), [`urls.py`](backend/dns_manager/urls.py), [`templates/`](backend/dns_manager/templates/dns_manager), [`DnsManagerPanel.jsx`](frontend/src/components/DnsManagerPanel.jsx) | Классовые представления Django с миксинами ролевого доступа, объектные формы с привязкой ошибок к полям, единый интерфейс в стиле ByteBurners |
+| **2. Application Layer** (сервисы, команды, синхронизация) | [`services/facade.py`](backend/dns_manager/services/facade.py), [`services/commands.py`](backend/dns_manager/services/commands.py), [`services/sync.py`](backend/dns_manager/services/sync.py), [`services/rbac.py`](backend/dns_manager/services/rbac.py), [`tasks.py`](backend/dns_manager/tasks.py), [`signals.py`](backend/dns_manager/signals.py) | Фасад `DnsManagementService`, команды `DnsCommand` и `CommandInvoker`, калькулятор дельты `ZoneDiffCalculator`, служба сверки `DnsSyncService`, обработчики расписания и событий |
+| **3. Domain Layer** (предметная область и валидация) | [`domain/models.py`](backend/dns_manager/domain/models.py), [`domain/validators.py`](backend/dns_manager/domain/validators.py), [`domain/exceptions.py`](backend/dns_manager/domain/exceptions.py) | Неизменяемый Value Object `DnsRecord`, сущность `DnsZoneEntity`, объект расхождений `ZoneDiff`, реестр валидаторов 8 типов записей `DnsValidatorRegistry`, анализатор конфликтов `ZoneConflictChecker`, дерево исключений `DnsError` |
+| **4. Provider & Adapter Layer** (внешние API провайдеров) | [`providers/base.py`](backend/dns_manager/providers/base.py), [`providers/timeweb.py`](backend/dns_manager/providers/timeweb.py), [`providers/cloudflare.py`](backend/dns_manager/providers/cloudflare.py), [`providers/memory.py`](backend/dns_manager/providers/memory.py), [`providers/factory.py`](backend/dns_manager/providers/factory.py) | Абстрактный интерфейс `DnsProvider` с идемпотентным `upsert()`, боевой адаптер `TimewebDnsAdapter`, политика повторов `RetryPolicy`, тестовый дублёр `InMemoryDnsProvider` и фабрика `DnsProviderFactory` |
+| **5. Infrastructure Layer** (БД PostgreSQL, шифрование, уведомления) | [`models.py`](backend/dns_manager/models.py), [`repositories.py`](backend/dns_manager/repositories.py), [`infrastructure/sa_models.py`](backend/dns_manager/infrastructure/sa_models.py), [`infrastructure/sa_repositories.py`](backend/dns_manager/infrastructure/sa_repositories.py), [`crypto.py`](backend/dns_manager/crypto.py), [`services/notifications.py`](backend/dns_manager/services/notifications.py) | ORM-модели PostgreSQL, классы-репозитории, симметричное шифрование токенов `ProviderTokenCipher` (Fernet) и каналы оповещений `NotificationService` |
+
+### Реализация принципов ООП, SOLID и паттернов проектирования
+
+| Паттерн / принцип | Классы в коде | Решаемая инженерная задача |
+|---|---|---|
+| **Adapter** | `TimewebDnsAdapter`, `CloudflareDnsAdapter` → `DnsProvider` | Преобразует универсальный доменный объект `DnsRecord` в специфический JSON-формат REST API Timeweb Cloud (`/api/v1/domains/{zone}/dns-records`, обработка корня `@` без `subdomain`, вложенный блок `data`, безопасное пересоздание `DELETE + POST`) |
+| **Strategy** | `DnsProvider` и его подклассы; `BaseRecordValidator` → 8 валидаторов (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `SRV`, `NS`, `CAA`) | Полиморфная проверка любого типа записи единым вызовом `validate(record)` и взаимозаменяемость боевого адаптера с локальным `InMemoryDnsProvider` (принцип подстановки Лисков — **LSP**) |
+| **Factory + OCP** | `DnsProviderFactory._REGISTRY`, `register(name, cls)`, `create(config)` | Подключение нового DNS-провайдера (Selectel, Яндекс Облако, REG.RU) за 2 шага — наследованием от `DnsProvider` и вызовом `register()` без изменения существующего кода ядра, команд и UI |
+| **Command** | `DnsCommand` → `CreateRecordCommand`, `UpdateRecordCommand`, `DeleteRecordCommand`, `SyncZoneCommand` + `CommandInvoker` | Единый конвейер выполнения любой операции: предвалидация до сетевого вызова → исполнение `execute()` → запись снимков `old_state` / `new_state` в `DnsChangeLog` → рассылка уведомлений при сбое |
+| **Repository + DIP** | `ProviderConfigRepository`, `ZoneRepository`, `RecordRepository`, `ChangeLogRepository`, `SyncResultRepository` | Изоляция бизнес-логики от SQL/ORM, прозрачное шифрование и расшифровка токена алгоритмом **Fernet** при записи и чтении из БД |
+| **Facade** | `DnsManagementService` | Единая точка входа для веб-представлений, REST API, планировщика воркера и событийных сигналов панели хостинга |
+| **Observer** | `BaseNotifier` → `InAppNotifier`, `EmailNotifier`, `WebhookTelegramNotifier` + `NotificationService` | Независимая доставка уведомлений об ошибках синхронизации и отзывах токена сразу во внутрисистемный колокольчик UI, на почту (SMTP) и в Telegram / корпоративный Webhook |
+
+### Валидация, устойчивость к сбоям API и автоматизация
+
+- **Предварительный контроль данных и конфликтов**: до любого HTTP-обращения проверяются корректность IPv4/IPv6 (`ipaddress`), доменных имён по RFC 1035/1123, диапазона `TTL` (`60..86400`), приоритета `MX`, формата `_service._proto`, веса и порта `SRV` (RFC 2782), тегов `CAA`. Класс `ZoneConflictChecker` блокирует размещение `CNAME` в корне зоны `@`, совмещение `CNAME` с любыми другими записями на одном имени и создание полных дубликатов.
+- **Политика повторных попыток (`RetryPolicy`) и логирование**:
+  - при `HTTP 429` учитывается заголовок `Retry-After` (либо экспоненциальная задержка со случайным разбросом jitter);
+  - при временных ошибках `HTTP 500, 502, 503, 504` и сетевых таймаутах запрос повторяется до `max_retries`;
+  - при ошибках авторизации `HTTP 401 / 403` повтор не выполняется — немедленно возбуждается `DnsAuthError`;
+  - все вызовы записываются структурированным JSON-логгером (провайдер, зона, метод, маршрут, номер попытки `attempts`, HTTP-код, длительность в мс), а токен всегда маскируется (`tw_a••••••••9z1q`).
+- **Два режима автоматического управления**:
+  1. **По событию (`event`)** — при привязке нового домена во вкладке «Домены и TLS» автоматически создаются проверочная `TXT` и `A`-запись через идемпотентный `upsert()`, а сама зона и записи сразу регистрируются в реестре `dns_zones` / `dns_records`.
+  2. **По расписанию (`schedule`)** — фоновый поток `dns_autosync_daemon` в [`worker.py`](backend/app/worker.py) каждую минуту проверяет активные зоны с `auto_sync=True`, вычисляет дельту `ZoneDiff` (`to_create`, `to_update`, `to_delete`, `unchanged`), синхронизирует записи с Timeweb (не затрагивая временные записи `_acme-challenge` во время выпуска сертификатов Caddy) и сохраняет отчёт в `SyncResult`.
+
+### Схема таблиц PostgreSQL и ролевой доступ (RBAC)
+
+Модуль хранит данные в системной БД PostgreSQL в изолированных таблицах:
+
+- `dns_provider_configs` (`TimewebConnection`) — подключения к провайдерам с зашифрованным Fernet-токеном, `timeout_sec` и `max_retries`;
+- `dns_zones` (`DnsZone`) — доменные зоны, флаг `auto_sync`, интервал `sync_interval_min`, время `next_sync_at` и текущий статус синхронизации;
+- `dns_records` (`DnsRecordModel`) — эталонные записи зоны, внешний `remote_id` в Timeweb и статус каждой записи;
+- `dns_sync_results` (`SyncResult`) — отчёты каждого запуска синхронизации (источник `manual` / `schedule` / `event`, счётчики созданных/обновлённых/удалённых записей, `attempts`, длительность и JSON-сводка);
+- `dns_change_logs` (`DnsChangeLog`) — пошаговая история изменений со снимками состояния «до» и «после»;
+- `dns_user_audit_logs` (`UserAuditLog`) — журнал действий пользователей и всех отказов в доступе (`HTTP 403`);
+- `dns_in_app_notifications` (`DnsInAppNotification`) — лента оповещений о фоновых сбоях в интерфейсе.
+
+Разграничение прав выполняется одновременно на уровне представлений и внутри фасада `DnsManagementService` по четырём ролевым группам:
+
+| Ролевая группа | Доступные операции |
+|---|---|
+| **Наблюдатели DNS** | Просмотр списка DNS-зон, ресурсных записей, истории изменений и отчётов синхронизации |
+| **Редакторы DNS** | Всё вышеперечисленное + создание, изменение и удаление DNS-записей, ручной запуск синхронизации с Timeweb |
+| **Операторы автоматизации** | Всё вышеперечисленное + включение и настройка интервалов автоматической синхронизации по расписанию |
+| **Администраторы DNS** | Полный доступ + настройка подключений и токенов Timeweb, назначение ролевых групп и просмотр журнала аудита безопасности |
+
+### Быстрая проверка модуля (для демонстрации и защиты)
+
+Запуск полного набора из **70 модульных и интеграционных автотестов** модуля `dns_manager` (покрывают все 12 проверочных сценариев: все 8 типов записей, `@` и поддомены, идемпотентный `upsert`, `ZoneDiff`, ошибки валидации и привязку к полям формы, конфликты `CNAME`, коды API `401/403/404/429/503`, события и расписание, матрицу 4 ролей, аудит, Fernet-шифрование и расширение новым провайдером по принципу OCP; покрытие ООП-ядра **> 91 %**):
+
+~~~bash
+./backend/venv/bin/python -m pytest backend/tests/test_coursework_dns_manager.py -v
+~~~
+
+Пример подключения нового DNS-провайдера без изменения кода ядра (принцип открытости/закрытости **OCP**):
+
+~~~python
+from dns_manager.providers.base import DnsProvider
+from dns_manager.providers.factory import DnsProviderFactory
+
+class SelectelDnsAdapter(DnsProvider):
+    name = "selectel"
+    label = "Selectel Cloud DNS"
+    # реализация zones(), list_records(), create_record(), update_record(), delete_record()
+
+DnsProviderFactory.register("selectel", SelectelDnsAdapter)
+~~~
+
 ## Конфигурация
 
 Основной файл — `.env`. Шаблон — [.env.example](.env.example). Compose требует служебные пароли без небезопасной подстановки общеизвестных значений; все `CHANGE_ME` нужно заменить при ручной настройке.
@@ -797,12 +884,15 @@ backend/
   app/core/                 авторизация, БД, Kubernetes/Docker, сеть, ёмкость
   app/services/             cloud-init, S3-архивы, диски, домены, расписания
   app/models/               SQLAlchemy-модели
-  app/worker.py             очередь и фоновые потоки
-  tests/                    тесты backend
+  app/worker.py             очередь и фоновые потоки (включая плановую синхронизацию DNS)
+  dns_manager/              ООП-модуль автоматического управления DNS-записями (Timeweb / Cloudflare)
+  dns_portal/               конфигурация автономного Django 4.2 интерфейса (/dns-manager/)
+  manage.py                 CLI-точка входа Django для модуля dns_manager
+  tests/                    тесты backend и набор из 70 тестов test_coursework_dns_manager.py
 
 frontend/
   src/App.jsx               основная навигация и формы
-  src/components/           панели, детали ВМ, VNC/SSH и подсказки доступа
+  src/components/           панели (включая DnsManagerPanel.jsx), детали ВМ, VNC/SSH и подсказки доступа
   src/utils/                правила форм, ресурсов, дисков и SSH
   tests/                    тесты интерфейса и вспомогательных функций
 
