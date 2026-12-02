@@ -1,31 +1,31 @@
 {% extends "dns_manager/base.html" %}
 {% block title %}{% if is_edit %}Редактирование{% else %}Новая{% endif %} DNS-запись · {{ zone.name }}{% endblock %}
 {% block content %}
-<div class="card" style="max-width:640px;">
-  <h2>{% if is_edit %}Редактировать запись{% else %}Создать DNS-запись{% endif %} в зоне {{ zone.name }}</h2>
+<div class="glass-card" style="max-width:600px;">
+  <div class="section-title">{% if is_edit %}Редактировать DNS-запись{% else %}Новая DNS-запись{% endif %} · {{ zone.name }}</div>
   <form method="post" id="dnsRecordForm">
     {% csrf_token %}
     {% for field in form %}
       <div class="field-row" data-field="{{ field.name }}" style="margin-bottom:14px;">
-        <label style="display:block; margin-bottom:4px; font-weight:600;">{{ field.label }}</label>
+        <label style="display:block; margin-bottom:6px;">{{ field.label }}</label>
         {{ field }}
         {% for err in field.errors %}<div class="field-error">{{ err }}</div>{% endfor %}
       </div>
     {% endfor %}
     {% for err in form.non_field_errors %}<div class="field-error">{{ err }}</div>{% endfor %}
     <div style="display:flex; gap:10px; margin-top:18px;">
-      <button type="submit">Сохранить и применить в Timeweb</button>
+      <button type="submit">{% if is_edit %}Сохранить изменения{% else %}Проверить и применить{% endif %}</button>
       <a class="btn btn-secondary" href="{% url 'dns_zone_detail' zone.id %}">Отмена</a>
     </div>
   </form>
 </div>
 <script>
   (function () {
-    const typeSelect = document.querySelector('[name="record_type"]');
+    var typeSelect = document.querySelector('[name="record_type"]');
     function toggleExtraFields() {
-      const t = (typeSelect ? typeSelect.value : 'A').toUpperCase();
-      document.querySelectorAll('[data-field="priority"]').forEach(el => { el.style.display = (t === 'MX' || t === 'SRV') ? 'block' : 'none'; });
-      document.querySelectorAll('[data-field="weight"], [data-field="port"]').forEach(el => { el.style.display = (t === 'SRV') ? 'block' : 'none'; });
+      var t = (typeSelect ? typeSelect.value : 'A').toUpperCase();
+      document.querySelectorAll('[data-field="priority"]').forEach(function (el) { el.style.display = (t === 'MX' || t === 'SRV') ? 'block' : 'none'; });
+      document.querySelectorAll('[data-field="weight"], [data-field="port"]').forEach(function (el) { el.style.display = (t === 'SRV') ? 'block' : 'none'; });
     }
     if (typeSelect) { typeSelect.addEventListener('change', toggleExtraFields); toggleExtraFields(); }
   })();

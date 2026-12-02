@@ -1,41 +1,43 @@
 {% extends "dns_manager/base.html" %}
-{% block title %}Подключение к Timeweb Cloud{% endblock %}
+{% block title %}Подключение к Timeweb · ByteBurners{% endblock %}
 {% block content %}
-<div class="card">
-  <h2>Подключения к провайдерам DNS</h2>
-  <table>
-    <thead>
-      <tr><th>Название</th><th>Провайдер</th><th>Токен (Fernet)</th><th>Таймаут / Повторы</th><th>Статус</th><th>Проверка</th></tr>
-    </thead>
-    <tbody>
-      {% for c in connections %}
-      <tr>
-        <td>{{ c.name }}</td>
-        <td>{{ c.provider_type }}</td>
-        <td><code>{{ c.masked_token }}</code></td>
-        <td>{{ c.timeout_sec }} с / {{ c.max_retries }} попыток</td>
-        <td>{% if c.is_active %}<span class="badge badge-synced">Активно</span>{% else %}Выключено{% endif %}</td>
-        <td>
-          <form method="post" action="{% url 'dns_provider_test' %}" style="margin:0;">
-            {% csrf_token %}
-            <input type="hidden" name="connection_id" value="{{ c.id }}">
-            <button type="submit" class="btn-secondary">Проверить связь</button>
-          </form>
-        </td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="6" style="color:var(--muted);">Подключения не настроены.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+<div class="glass-card">
+  <div class="section-title">Сохранённые подключения к DNS-провайдерам (Fernet)</div>
+  <div class="table-responsive">
+    <table>
+      <thead>
+        <tr><th>Название</th><th>Провайдер</th><th>Зашифрованный токен</th><th>Таймаут / Повторы</th><th>Статус</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for c in connections %}
+        <tr>
+          <td style="font-weight:600;">{{ c.name }}</td>
+          <td class="mono">{{ c.provider_type }}</td>
+          <td><code>{{ c.masked_token }}</code></td>
+          <td class="mono">{{ c.timeout_sec }} с · {{ c.max_retries }} попыток</td>
+          <td>{% if c.is_active %}<span class="badge badge-synced">Активно</span>{% else %}<span class="badge badge-pending">Выключено</span>{% endif %}</td>
+          <td style="text-align:right;">
+            <form method="post" action="{% url 'dns_provider_test' %}" style="margin:0;">
+              {% csrf_token %}
+              <input type="hidden" name="connection_id" value="{{ c.id }}">
+              <button type="submit" class="btn btn-secondary btn-sm">Проверить связь</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="text-muted" style="text-align:center; padding:24px;">Подключения не настроены.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
-<div class="card" style="max-width:620px;">
-  <h3>Настроить подключение и токен Timeweb</h3>
+<div class="glass-card" style="max-width:600px;">
+  <div class="section-title">Настроить подключение и токен Timeweb</div>
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
-    <button type="submit">Сохранить зашифрованный токен</button>
+    <button type="submit">Сохранить подключение</button>
   </form>
 </div>
 {% endblock %}

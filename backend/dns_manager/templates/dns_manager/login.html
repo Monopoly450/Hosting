@@ -1,12 +1,13 @@
 {% extends "dns_manager/base.html" %}
-{% block title %}Вход · DNS Manager{% endblock %}
+{% block title %}Вход · ByteBurners DNS{% endblock %}
 {% block content %}
-<div class="card" style="max-width:420px; margin:48px auto;">
-  <h2>Вход в модуль управления DNS</h2>
+<div class="glass-card" style="max-width:420px; margin:48px auto;">
+  <div class="section-title">Вход в модуль управления DNS</div>
+  <p class="text-muted" style="margin-bottom:16px;">Введите учётные данные пользователя Django для доступа к DNS-зонам и журналу операций.</p>
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
-    <button type="submit">Войти</button>
+    <button type="submit" style="width:100%; margin-top:6px;">Войти</button>
   </form>
 </div>
 {% endblock %}

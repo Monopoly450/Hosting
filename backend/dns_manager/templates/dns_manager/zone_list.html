@@ -1,44 +1,46 @@
 {% extends "dns_manager/base.html" %}
-{% block title %}Реестр DNS-зон · Timeweb{% endblock %}
+{% block title %}Реестр DNS-зон · ByteBurners{% endblock %}
 {% block content %}
-<div class="card">
-  <h2>Реестр доменных зон</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Доменная зона</th>
-        <th>Записей</th>
-        <th>Автосинхронизация</th>
-        <th>Статус синхронизации</th>
-        <th>Действия</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for z in zones %}
-      <tr>
-        <td><a href="{% url 'dns_zone_detail' z.id %}" style="color:var(--accent); font-weight:600;">{{ z.name }}</a></td>
-        <td>{{ z.records|length }}</td>
-        <td>{% if z.auto_sync %}Каждые {{ z.sync_interval_min }} мин{% else %}Отключена{% endif %}</td>
-        <td>
-          <span class="badge badge-{{ z.last_sync_status }}">
-            {% if z.last_sync_status == 'synced' %}Синхронизировано
-            {% elif z.last_sync_status == 'pending' %}Ожидает повторной отправки
-            {% elif z.last_sync_status == 'auth_error' %}Ошибка токена
-            {% else %}Ошибка связи с Timeweb{% endif %}
-          </span>
-        </td>
-        <td><a class="btn btn-secondary" href="{% url 'dns_zone_detail' z.id %}">Открыть записи</a></td>
-      </tr>
-      {% empty %}
-      <tr><td colspan="5" style="color:var(--muted);">Доменные зоны ещё не зарегистрированы.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+<div class="glass-card">
+  <div class="section-title">Реестр доменных зон</div>
+  <div class="table-responsive">
+    <table>
+      <thead>
+        <tr>
+          <th>Доменная зона</th>
+          <th>Записей</th>
+          <th>Автосинхронизация</th>
+          <th>Статус синхронизации</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for z in zones %}
+        <tr>
+          <td><a href="{% url 'dns_zone_detail' z.id %}" style="color:var(--accent-primary); font-weight:700; text-decoration:none;">{{ z.name }}</a></td>
+          <td class="mono">{{ z.records|length }}</td>
+          <td>{% if z.auto_sync %}Каждые {{ z.sync_interval_min }} мин{% else %}<span class="text-muted">Выключена</span>{% endif %}</td>
+          <td>
+            <span class="badge badge-{{ z.last_sync_status }}">
+              {% if z.last_sync_status == 'synced' %}Синхронизировано
+              {% elif z.last_sync_status == 'pending' %}Ожидает отправки
+              {% elif z.last_sync_status == 'auth_error' %}Ошибка токена
+              {% else %}Ошибка связи с Timeweb{% endif %}
+            </span>
+          </td>
+          <td style="text-align:right;"><a class="btn btn-secondary btn-sm" href="{% url 'dns_zone_detail' z.id %}">Открыть записи</a></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" class="text-muted" style="text-align:center; padding:28px;">Доменные зоны ещё не зарегистрированы.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 
 {% if 'manage_records' in dns_perms %}
-<div class="card">
-  <h3>Добавить доменную зону</h3>
+<div class="glass-card" style="max-width:540px;">
+  <div class="section-title">Добавить доменную зону</div>
   <form method="post">
     {% csrf_token %}
     {{ zone_form.as_p }}
