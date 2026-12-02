@@ -128,7 +128,12 @@ def test_python311_annotations_and_systemd_working_dir():
 
     builtins_set = set(dir(__import__("builtins")))
     errors = []
-    for path in sorted(glob.glob(os.path.join(ROOT, "backend", "app", "**", "*.py"), recursive=True)):
+    py_paths = sorted(
+        glob.glob(os.path.join(ROOT, "backend", "app", "**", "*.py"), recursive=True)
+        + glob.glob(os.path.join(ROOT, "backend", "dns_manager", "**", "*.py"), recursive=True)
+        + glob.glob(os.path.join(ROOT, "backend", "dns_portal", "**", "*.py"), recursive=True)
+    )
+    for path in py_paths:
         src = open(path, encoding="utf-8").read()
         tree = ast.parse(src, filename=path)
         if any(

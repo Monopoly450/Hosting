@@ -184,6 +184,31 @@ def create_domain(req: DomainCreate, current_user: User = Depends(get_current_us
         # остаётся для тех, кто не хочет ждать тика.
         from app.services import dns_api
         auto = dns_api.setup_records(dom.domain, dom.verification_token, dsvc.host_ip())
+        if not auto.get("auto") and not auto.get("errors"):
+            # Если в .env нет токена, но администратор настроил Timeweb в модуле dns_manager (БД)
+            try:
+                from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository
+                from dns_manager.tasks import handle_hosting_domain_event
+
+                active_cfg = ProviderConfigRepository(db).get_active()
+                if active_cfg and active_cfg.token:
+                    ev_res = handle_hosting_domain_event(
+                        fqdn=dom.domain,
+                        challenge_fqdn=dsvc.challenge_record_name(dom.domain),
+                        verification_token=dom.verification_token,
+                        target_ip=dsvc.host_ip(),
+                        db=db,
+                    )
+                    auto = {
+                        "auto": bool(ev_res.get("auto")),
+                        "provider": ev_res.get("provider", active_cfg.provider_type),
+                        "steps": ev_res.get("steps", []),
+                        "errors": [],
+                        "reason": "",
+                    }
+            except Exception as dns_mgr_err:
+                logger.warning(f"Автонастройка через dns_manager для {dom.domain}: {dns_mgr_err}")
+                auto = {"auto": False, "steps": [], "errors": [str(dns_mgr_err)], "reason": str(dns_mgr_err)}
         if auto.get("auto"):
             logger.info(f"DNS-записи для {dom.domain} созданы автоматически: {'; '.join(auto['steps'])}")
         elif auto.get("errors"):

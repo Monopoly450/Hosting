@@ -46,8 +46,11 @@ RUN kubectl_arch="$(dpkg --print-architecture)" \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Копируем исходный код бэкенда
+# Копируем исходный код бэкенда и ООП-модуль управления DNS (Django + ядро)
 COPY app/ ./app/
+COPY dns_manager/ ./dns_manager/
+COPY dns_portal/ ./dns_portal/
+COPY manage.py ./manage.py
 
 # Запуск приложения через uvicorn
 EXPOSE 8000

@@ -1,0 +1,73 @@
+{% extends "dns_manager/base.html" %}
+{% block title %}Зона {{ zone.name }} · DNS{% endblock %}
+{% block content %}
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+    <div>
+      <h2 style="margin:0;">Зона {{ zone.name }}</h2>
+      <p style="color:var(--muted); margin:4px 0 0;">
+        Статус: <span class="badge badge-{{ zone.last_sync_status }}">{{ zone.last_sync_status }}</span>
+        {% if zone.auto_sync %} · Автосверка каждые {{ zone.sync_interval_min }} мин{% endif %}
+      </p>
+    </div>
+    <div style="display:flex; gap:10px;">
+      {% if 'sync_manual' in dns_perms %}
+      <form method="post" action="{% url 'dns_zone_sync' zone.id %}" style="margin:0;">
+        {% csrf_token %}
+        <button type="submit" class="btn-secondary">Синхронизировать с Timeweb</button>
+      </form>
+      {% endif %}
+      {% if 'manage_records' in dns_perms %}
+      <a class="btn" href="{% url 'dns_record_create' zone.id %}">+ Добавить запись</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <form method="get" style="display:flex; gap:10px; margin:16px 0;">
+    <input type="text" name="q" value="{{ search_q }}" placeholder="Поиск по FQDN или значению...">
+    <select name="type">
+      <option value="">Все типы (A..CAA)</option>
+      {% for rt in record_types %}
+      <option value="{{ rt }}" {% if selected_type == rt %}selected{% endif %}>{{ rt }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn-secondary">Фильтровать</button>
+  </form>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Тип</th><th>Поддомен / FQDN</th><th>Значение</th><th>TTL</th><th>Параметры</th><th>Статус</th>
+        {% if 'manage_records' in dns_perms %}<th>Действия</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in records %}
+      <tr>
+        <td><strong>{{ r.type }}</strong></td>
+        <td>{{ r.subdomain }} <span style="color:var(--muted);">({{ r.fqdn }})</span></td>
+        <td><code>{{ r.value }}</code></td>
+        <td>{{ r.ttl }}</td>
+        <td>
+          {% if r.priority is not None %}prio={{ r.priority }} {% endif %}
+          {% if r.weight is not None %}w={{ r.weight }} {% endif %}
+          {% if r.port is not None %}port={{ r.port }}{% endif %}
+        </td>
+        <td><span class="badge badge-{{ r.sync_status }}">{{ r.sync_status }}</span></td>
+        {% if 'manage_records' in dns_perms %}
+        <td style="display:flex; gap:8px;">
+          <a class="btn btn-secondary" href="{% url 'dns_record_edit' zone.id r.id %}">Изменить</a>
+          <form method="post" action="{% url 'dns_record_delete' zone.id r.id %}" style="margin:0;">
+            {% csrf_token %}
+            <button type="submit" class="btn-danger">Удалить</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+      {% empty %}
+      <tr><td colspan="7" style="color:var(--muted);">Записи не найдены.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

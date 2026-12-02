@@ -556,6 +556,23 @@ def snapshot_restart_daemon():
         time.sleep(20)
 
 
+def dns_autosync_daemon():
+    """Планировщик автоматической синхронизации DNS-зон по расписанию (auto_sync)."""
+    from dns_manager.tasks import run_scheduled_dns_sync_tick
+
+    while True:
+        try:
+            reports = run_scheduled_dns_sync_tick()
+            if reports:
+                logger.info(
+                    "Плановая синхронизация DNS: обработано зон=%d",
+                    len(reports),
+                )
+        except Exception as e:
+            logger.error(f"Error in dns_autosync_daemon loop: {e}")
+        time.sleep(60)
+
+
 def main():
     logger.info("Starting worker...")
 
@@ -606,6 +623,10 @@ def main():
     # Возврат ВМ в рабочее состояние после отката на снимок
     snapshot_thread = threading.Thread(target=snapshot_restart_daemon, daemon=True)
     snapshot_thread.start()
+
+    # Плановая синхронизация DNS-зон с Timeweb (модуль dns_manager)
+    dns_sync_thread = threading.Thread(target=dns_autosync_daemon, daemon=True)
+    dns_sync_thread.start()
 
     while True:
         try:

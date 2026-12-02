@@ -1,0 +1,86 @@
+{% extends "dns_manager/base.html" %}
+{% block title %}История изменений, задачи и аудит{% endblock %}
+{% block content %}
+{% if notifications %}
+<div class="card">
+  <h2>🔔 Внутрисистемные оповещения (NotificationService)</h2>
+  <table>
+    <thead><tr><th>Важность</th><th>Зона</th><th>Заголовок и детали сбоя</th><th>Попыток</th><th>HTTP</th></tr></thead>
+    <tbody>
+      {% for n in notifications %}
+      <tr>
+        <td><span class="badge badge-{% if n.severity == 'info' %}synced{% else %}sync_error{% endif %}">{{ n.severity }}</span></td>
+        <td>{{ n.zone_name }}</td>
+        <td><strong>{{ n.title }}</strong><br><span style="color:var(--muted);">{{ n.message }}</span></td>
+        <td>{{ n.attempts }}</td>
+        <td>{{ n.http_status|default:"—" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Результаты синхронизации и автоопераций (SyncResult)</h2>
+  <table>
+    <thead><tr><th>Зона</th><th>Источник</th><th>Создано / Обновлено / Удалено</th><th>Попыток</th><th>Длительность</th><th>Статус</th></tr></thead>
+    <tbody>
+      {% for s in sync_results %}
+      <tr>
+        <td>{{ s.zone_name }}</td>
+        <td>{{ s.trigger_type }}</td>
+        <td>+{{ s.created_cnt }} / ~{{ s.updated_cnt }} / -{{ s.deleted_cnt }}</td>
+        <td>{{ s.attempts }}</td>
+        <td>{{ s.duration_ms }} мс</td>
+        <td><span class="badge badge-{% if s.status == 'success' %}synced{% else %}sync_error{% endif %}">{{ s.status }}</span> {{ s.error_text }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" style="color:var(--muted);">Запусков синхронизации пока нет.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Журнал изменений DNS-записей (DnsChangeLog)</h2>
+  <table>
+    <thead><tr><th>Время</th><th>Операция</th><th>Тип / FQDN</th><th>Было → Стало</th><th>Попыток</th><th>Статус</th></tr></thead>
+    <tbody>
+      {% for ch in change_logs %}
+      <tr>
+        <td>{{ ch.created_at }}</td>
+        <td>{{ ch.operation }}</td>
+        <td><strong>{{ ch.record_type }}</strong> {{ ch.fqdn }}</td>
+        <td><code>{{ ch.old_state|default:"—" }}</code> → <code>{{ ch.new_state|default:"—" }}</code></td>
+        <td>{{ ch.attempts }}</td>
+        <td>{{ ch.status }} {{ ch.error_text }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6" style="color:var(--muted);">Изменений записей пока нет.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if audit_logs %}
+<div class="card">
+  <h2>Аудит действий пользователей и отказов доступа (UserAuditLog)</h2>
+  <table>
+    <thead><tr><th>Время</th><th>Пользователь (IP)</th><th>Действие</th><th>Объект</th><th>Доступ</th><th>Подробности</th></tr></thead>
+    <tbody>
+      {% for a in audit_logs %}
+      <tr>
+        <td>{{ a.created_at }}</td>
+        <td>{{ a.username }} ({{ a.ip_address }})</td>
+        <td>{{ a.action_type }}</td>
+        <td>{{ a.target_object }}</td>
+        <td>{% if a.is_allowed %}<span class="badge badge-synced">Разрешено</span>{% else %}<span class="badge badge-sync_error">403 Отказ</span>{% endif %}</td>
+        <td>{{ a.details }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

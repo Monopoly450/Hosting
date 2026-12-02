@@ -7,7 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
-from app.api import vms, host, vnc, images, docker_admin, external_servers, infra, clusters, auth, databases, s3, volumes, snapshots, mail, deployments, kubernetes as kubernetes_api, ssh_terminal, audit, tokens, backups, alerts, marketplace, registry as registry_api, domains as domains_api, projects as projects_api
+from app.api import vms, host, vnc, images, docker_admin, external_servers, infra, clusters, auth, databases, s3, volumes, snapshots, mail, deployments, kubernetes as kubernetes_api, ssh_terminal, audit, tokens, backups, alerts, marketplace, registry as registry_api, domains as domains_api, projects as projects_api, dns_zones as dns_zones_api
+import dns_manager.infrastructure.sa_models  # noqa: F401 — регистрация таблиц dns_* в Base.metadata
 from app.core.auth import verify_admin_token
 
 # Настройка логирования
@@ -130,6 +131,20 @@ async def startup_event():
     except Exception as cdi_err:
         logger.debug(f"Пропуск reconcile_cdi_storage на старте: {cdi_err}")
 
+    # 8. Инициализация служебных таблиц и 4 ролевых групп Django-интерфейса /dns-manager/
+    try:
+        import asyncio as _asyncio_dj
+        from dns_manager._django_boot import ensure_django_ready
+
+        if ensure_django_ready():
+            from django.core.management import call_command
+
+            await _asyncio_dj.to_thread(
+                lambda: call_command("migrate", "--fake-initial", interactive=False, verbosity=0)
+            )
+    except Exception as dj_mig_err:
+        logger.debug(f"Пропуск миграции Django на старте: {dj_mig_err}")
+
 
 # Настройка CORS.
 # Wildcard-источник ("*") несовместим с allow_credentials=True по спецификации
@@ -210,6 +225,16 @@ app.include_router(marketplace.router, prefix=f"{settings.API_V1_STR}/marketplac
 app.include_router(registry_api.router, prefix=f"{settings.API_V1_STR}/registry", tags=["registry"], dependencies=[Depends(verify_admin_token)])
 app.include_router(domains_api.router, prefix=f"{settings.API_V1_STR}/domains", tags=["domains"])
 app.include_router(projects_api.router, prefix=f"{settings.API_V1_STR}/projects", tags=["projects"])
+app.include_router(dns_zones_api.router, prefix=f"{settings.API_V1_STR}/dns-zones", tags=["dns-zones"])
+
+# Опциональное монтирование автономного Django 4.2 интерфейса (/dns-manager/)
+try:
+    from fastapi.middleware.wsgi import WSGIMiddleware
+    from dns_portal.wsgi import application as _django_dns_wsgi
+
+    app.mount("/dns-manager", WSGIMiddleware(_django_dns_wsgi))
+except Exception as _dj_mount_err:
+    logger.debug("Django WSGI mount skipped: %s", _dj_mount_err)
 
 
 # Middleware аудита: пишет журнал по всем мутирующим запросам (кто, откуда, что, результат).

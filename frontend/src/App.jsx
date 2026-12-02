@@ -24,6 +24,7 @@ import AlertsPanel from './components/AlertsPanel';
 import MarketplacePanel from './components/MarketplacePanel';
 import RegistryPanel from './components/RegistryPanel';
 import DomainsPanel from './components/DomainsPanel';
+import DnsManagerPanel from './components/DnsManagerPanel';
 import ProjectsPanel from './components/ProjectsPanel';
 import S3Panel from './components/S3Panel';
 import VolumesPanel from './components/VolumesPanel';
@@ -509,6 +510,7 @@ const App = () => {
       case 'marketplace': return 'Маркетплейс приложений';
       case 'registry': return 'Контейнерный реестр';
       case 'domains': return 'Свои домены и TLS';
+      case 'dns_zones': return 'Управление DNS-зонами (Timeweb)';
       case 'projects': return 'Проекты и доступы';
       case 's3': return 'S3 Объектное хранилище';
       case 'volumes': return 'Сетевые диски';
@@ -764,6 +766,14 @@ const App = () => {
           >
             <Globe size={18} />
             Домены и TLS
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'dns_zones' && !selectedVMDetailName ? 'active' : ''}`}
+            onClick={() => navigateToTab('dns_zones')}
+          >
+            <Layers size={18} />
+            DNS-зоны (Timeweb)
           </button>
 
           <button
@@ -1093,6 +1103,8 @@ const App = () => {
             <RegistryPanel />
           ) : activeTab === 'domains' ? (
             <DomainsPanel />
+          ) : activeTab === 'dns_zones' ? (
+            <DnsManagerPanel />
           ) : activeTab === 'projects' ? (
             <ProjectsPanel />
           ) : activeTab === 'docker' ? (

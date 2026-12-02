@@ -1,0 +1,12 @@
+{% extends "dns_manager/base.html" %}
+{% block title %}Вход · DNS Manager{% endblock %}
+{% block content %}
+<div class="card" style="max-width:420px; margin:48px auto;">
+  <h2>Вход в модуль управления DNS</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">Войти</button>
+  </form>
+</div>
+{% endblock %}
