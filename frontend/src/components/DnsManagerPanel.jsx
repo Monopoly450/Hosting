@@ -174,6 +174,27 @@ export default function DnsManagerPanel() {
     }
   };
 
+  const handleImportFromProvider = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/dns-zones/import-from-provider', {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Не удалось загрузить зоны из Timeweb');
+      setFlash({
+        type: 'success',
+        text: `Из аккаунта провайдера загружено зон: ${data.zones_total} (новых: ${data.zones_new}), синхронизировано записей: ${data.records_imported}.`,
+      });
+      await loadCore();
+    } catch (err) {
+      setFlash({ type: 'error', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeleteZone = async (zone) => {
     if (!confirm(`Удалить доменную зону ${zone.name} из локальной базы данных?`)) return;
     setBusy(true);
@@ -545,9 +566,19 @@ export default function DnsManagerPanel() {
           </a>
 
           {hasPerm('manage_records') && (
-            <button className="btn btn-primary" onClick={() => setShowZoneModal(true)}>
-              <Plus size={16} /> Добавить зону
-            </button>
+            <>
+              <button
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={handleImportFromProvider}
+                title="Подтянуть все домены и записи из аккаунта Timeweb Cloud"
+              >
+                <RefreshCw size={16} /> Загрузить из Timeweb
+              </button>
+              <button className="btn btn-primary" onClick={() => setShowZoneModal(true)}>
+                <Plus size={16} /> Добавить зону
+              </button>
+            </>
           )}
         </div>
       </div>

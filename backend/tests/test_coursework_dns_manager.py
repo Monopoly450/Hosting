@@ -1267,6 +1267,12 @@ def test_fastapi_dns_zones_endpoints_full_lifecycle_and_rbac(sqlite_dns_env):
         assert client.post("/api/dns-zones/notifications/read-all").status_code == 200
         assert client.delete(f"/api/dns-zones/{zone_id}/records/{rec_id}").status_code == 200
         assert client.delete(f"/api/dns-zones/{zone_id}").status_code == 200
+
+        # 8. Автоимпорт всех зон и записей из аккаунта провайдера одной кнопкой
+        imp_resp = client.post("/api/dns-zones/import-from-provider")
+        assert imp_resp.status_code == 200
+        assert imp_resp.json()["zones_total"] == 1
+        assert len(client.get("/api/dns-zones").json()) == 1
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

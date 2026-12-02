@@ -82,11 +82,14 @@ class ZoneDiffCalculator:
             else:
                 to_create.append(loc)
 
-        # 3. Удалённые локально записи, оставшиеся на стороне Timeweb (кроме системных SOA)
+        # 3. Удалённые локально записи, оставшиеся на стороне Timeweb
+        # (временные ACME DNS-01 записи _acme-challenge не трогаем при фоновой сверке,
+        # чтобы не прервать выпуск сертификата Caddy)
         to_delete: List[DnsRecord] = [
             rem
             for idx, rem in enumerate(remote_records)
             if idx not in matched_remote_indices
+            and not rem.subdomain.startswith("_acme-challenge")
         ]
 
         return ZoneDiff(

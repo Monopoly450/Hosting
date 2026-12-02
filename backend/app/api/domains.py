@@ -211,6 +211,52 @@ def create_domain(req: DomainCreate, current_user: User = Depends(get_current_us
                 auto = {"auto": False, "steps": [], "errors": [str(dns_mgr_err)], "reason": str(dns_mgr_err)}
         if auto.get("auto"):
             logger.info(f"DNS-записи для {dom.domain} созданы автоматически: {'; '.join(auto['steps'])}")
+            # Отражаем созданные записи и саму зону в реестре модуля dns_manager,
+            # чтобы пользователь сразу видел их и управлял ими во вкладке «DNS-зоны (Timeweb)».
+            try:
+                from dns_manager.domain.models import DnsRecord, DnsZoneEntity, RecordType, SyncReport, SyncStatus, TriggerType, build_fqdn
+                from dns_manager.infrastructure.sa_repositories import (
+                    ProviderConfigRepository,
+                    RecordRepository,
+                    SyncResultRepository,
+                    ZoneRepository,
+                )
+                from dns_manager.providers.factory import DnsProviderFactory
+
+                active_cfg = ProviderConfigRepository(db).get_active()
+                if active_cfg and active_cfg.token:
+                    prov = DnsProviderFactory.create(active_cfg)
+                    zname = prov.zone_for(dom.domain)
+                    if zname:
+                        z_repo = ZoneRepository(db)
+                        r_repo = RecordRepository(db)
+                        zone_ent = z_repo.get_by_name(zname)
+                        if zone_ent is None:
+                            zone_ent = z_repo.save(
+                                DnsZoneEntity(
+                                    name=zname,
+                                    connection_id=active_cfg.id,
+                                    auto_sync=True,
+                                    sync_interval_min=15,
+                                    last_sync_status=SyncStatus.SYNCED.value,
+                                )
+                            )
+                        for rem_rec in prov.list_records(zname):
+                            r_repo.save_synced_record(zone_ent.id, rem_rec, SyncStatus.SYNCED.value)
+                        z_repo.mark_synced(zone_ent.id, SyncStatus.SYNCED.value)
+                        SyncResultRepository(db).save_report(
+                            zone_ent.id,
+                            SyncReport(
+                                zone_name=zname,
+                                trigger_type=TriggerType.EVENT.value,
+                                status="success",
+                                created_cnt=len(auto.get("steps") or []),
+                                http_status=200,
+                                summary={"trigger": "domain_attached", "fqdn": dom.domain},
+                            ),
+                        )
+            except Exception as mirror_err:
+                logger.debug(f"Пропуск синхронизации зоны в dns_manager для {dom.domain}: {mirror_err}")
         elif auto.get("errors"):
             logger.warning(f"Автонастройка DNS для {dom.domain} не удалась: {auto['reason']}")
 

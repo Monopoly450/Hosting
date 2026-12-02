@@ -18,7 +18,7 @@ from dns_manager.domain.exceptions import (
     DnsValidationError,
     DnsZoneNotFoundError,
 )
-from dns_manager.domain.models import RecordType, SyncStatus, TriggerType
+from dns_manager.domain.models import DnsZoneEntity, RecordType, SyncStatus, TriggerType
 from dns_manager.forms import validate_record_payload
 from dns_manager.infrastructure.sa_repositories import (
     NotificationRepository,
@@ -249,6 +249,68 @@ def test_provider(
         svc = build_sqlalchemy_dns_service(db)
         try:
             return svc.test_connection(actor, connection_id=payload.connection_id)
+        except DnsPermissionError as perr:
+            raise HTTPException(status_code=403, detail=str(perr))
+        except DnsAuthError as aerr:
+            raise HTTPException(status_code=400, detail=str(aerr))
+        except DnsProviderApiError as api_err:
+            raise HTTPException(status_code=502, detail=str(api_err))
+    finally:
+        db.close()
+
+
+@router.post("/import-from-provider")
+def import_zones_from_provider(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Автоматически загружает все доменные зоны и их DNS-записи из аккаунта Timeweb в панель."""
+    db = SessionLocal()
+    try:
+        actor = _resolve_actor(db, current_user, request)
+        svc = build_sqlalchemy_dns_service(db)
+        try:
+            svc.audit.check_permission(
+                actor,
+                PERM_MANAGE_RECORDS,
+                action_type="import_zones",
+                target_object="provider_zones",
+            )
+            provider = svc._resolve_provider()
+            remote_zones = provider.zones()
+            imported_zones = 0
+            imported_records = 0
+            active_cfg = svc.provider_repo.get_active()
+            for zname in remote_zones:
+                zone_ent = svc.zone_repo.get_by_name(zname)
+                if zone_ent is None:
+                    zone_ent = svc.zone_repo.save(
+                        DnsZoneEntity(
+                            name=zname,
+                            connection_id=active_cfg.id if active_cfg else None,
+                            auto_sync=True,
+                            sync_interval_min=15,
+                            last_sync_status=SyncStatus.SYNCED.value,
+                        )
+                    )
+                    imported_zones += 1
+                for rem_rec in provider.list_records(zname):
+                    svc.record_repo.save_synced_record(zone_ent.id, rem_rec, SyncStatus.SYNCED.value)
+                    imported_records += 1
+                svc.zone_repo.mark_synced(zone_ent.id, SyncStatus.SYNCED.value)
+            svc.audit.record(
+                actor,
+                action_type="import_zones",
+                target_object=provider.name,
+                is_allowed=True,
+                details=f"Импортировано зон: {len(remote_zones)}, записей: {imported_records}",
+            )
+            return {
+                "ok": True,
+                "zones_total": len(remote_zones),
+                "zones_new": imported_zones,
+                "records_imported": imported_records,
+            }
         except DnsPermissionError as perr:
             raise HTTPException(status_code=403, detail=str(perr))
         except DnsAuthError as aerr:
