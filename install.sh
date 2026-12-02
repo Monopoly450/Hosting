@@ -677,18 +677,33 @@ else
 fi
 
 log "Установка и настройка DHCP (dnsmasq) на br-vms..."
-apt-get install -y dnsmasq
 # Диапазон DHCP намеренно НЕ пересекается со статическим пулом ВМ
 # (172.20.0.30-229, см. compute_static_ip в backend/app/api/vms.py) — иначе
 # устройство, попросившее адрес по DHCP, могло бы получить тот же IP, что уже
 # статически прописан в cloud-init другой ВМ.
+# Прописываем port=0 ДО установки пакета, чтобы dnsmasq не занимал 53 порт
+# и не конфликтовал с systemd-resolved на Ubuntu 22.04/24.04.
+mkdir -p /etc/dnsmasq.d
 cat <<EOF > /etc/dnsmasq.d/aegis-dhcp.conf
+port=0
 interface=br-vms
+except-interface=lo
 bind-interfaces
 dhcp-range=172.20.0.231,172.20.0.250,12h
 dhcp-option=option:router,172.20.0.1
 dhcp-option=option:dns-server,8.8.8.8,1.1.1.1
 EOF
+if [ -f /etc/default/dnsmasq ]; then
+    grep -q '^DNSMASQ_EXCEPT=' /etc/default/dnsmasq && \
+        sed -i 's/^DNSMASQ_EXCEPT=.*/DNSMASQ_EXCEPT="lo"/' /etc/default/dnsmasq || \
+        echo 'DNSMASQ_EXCEPT="lo"' >> /etc/default/dnsmasq
+else
+    echo 'DNSMASQ_EXCEPT="lo"' > /etc/default/dnsmasq
+fi
+DEBIAN_FRONTEND=noninteractive apt-get install -y dnsmasq
+grep -q '^DNSMASQ_EXCEPT=' /etc/default/dnsmasq 2>/dev/null && \
+    sed -i 's/^DNSMASQ_EXCEPT=.*/DNSMASQ_EXCEPT="lo"/' /etc/default/dnsmasq || \
+    echo 'DNSMASQ_EXCEPT="lo"' >> /etc/default/dnsmasq
 systemctl enable dnsmasq
 systemctl restart dnsmasq
 
@@ -979,7 +994,7 @@ After=docker.service k3s.service aegis-network.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-WorkingDirectory="${PROJECT_DIR}"
+WorkingDirectory=${PROJECT_DIR}
 ExecStart=/usr/bin/docker compose up -d
 ExecReload=/usr/bin/docker compose restart
 
@@ -1057,7 +1072,15 @@ systemctl start aegis-hosting.service || warn "Не удалось синхро�
 
 # ============================== Готово ==============================
 
-source "${PROJECT_DIR}/.env" 2>/dev/null || true
+get_env_var() {
+    grep -E "^$1=" "${PROJECT_DIR}/.env" 2>/dev/null | tail -n1 | cut -d= -f2-
+}
+ADMIN_TOKEN=$(get_env_var ADMIN_TOKEN)
+PANEL_DOMAIN=$(get_env_var PANEL_DOMAIN)
+MAIL_DOMAIN=$(get_env_var MAIL_DOMAIN)
+STORAGE_DOMAIN=$(get_env_var STORAGE_DOMAIN)
+RABBITMQ_DOMAIN=$(get_env_var RABBITMQ_DOMAIN)
+TIMEWEB_DNS_API_TOKEN=$(get_env_var TIMEWEB_DNS_API_TOKEN)
 FINAL_IP=$(detect_host_ip)
 
 # Проверяем автозапуск фактически, а не считаем настроенным по факту вызова

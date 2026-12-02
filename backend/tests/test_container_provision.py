@@ -45,6 +45,11 @@ class FakeImages:
         self.pulled.append(name)
         self.present.add(name)
 
+    def build(self, path, tag, **kwargs):
+        self.pulled.append(tag)
+        self.present.add(tag)
+        return (object(), [])
+
 
 # ----------------------------- ensure_image ---------------------------------
 
