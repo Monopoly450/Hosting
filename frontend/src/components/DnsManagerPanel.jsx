@@ -687,7 +687,7 @@ export default function DnsManagerPanel() {
             <p className="text-muted">Добавьте зону вручную или нажмите «Загрузить из Timeweb», чтобы подтянуть домены и записи аккаунта.</p>
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: '290px minmax(0, 1fr)', gap: '20px', alignItems: 'start' }}>
+          <div className="grid-2" style={{ display: 'grid', gridTemplateColumns: '290px minmax(0, 1fr)', gap: '20px', alignItems: 'start' }}>
             <div className="glass-card" style={{ padding: '16px' }}>
               <div className="stat-box-title" style={{ marginBottom: '12px' }}>
                 Реестр зон ({zones.length})
