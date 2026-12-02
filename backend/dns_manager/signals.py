@@ -42,5 +42,26 @@ if ensure_django_ready():
         for group_name in ALL_DNS_GROUPS:
             Group.objects.get_or_create(name=group_name)
 
+    @receiver(hosting_domain_attached)
+    def on_hosting_domain_attached_signal(
+        sender: Any,
+        *,
+        fqdn: str,
+        challenge_fqdn: str,
+        verification_token: str,
+        target_ip: str,
+        **kwargs: Any,
+    ) -> Any:
+        """Обработчик сигнала Django для событийного создания A и TXT-записей в Timeweb."""
+        from .repositories import build_django_dns_service
+
+        svc = build_django_dns_service()
+        return svc.apply_hosting_domain_event(
+            fqdn=fqdn,
+            challenge_fqdn=challenge_fqdn,
+            verification_token=verification_token,
+            target_ip=target_ip,
+        )
+
 else:  # pragma: no cover
     hosting_domain_attached = None  # type: ignore[assignment]
