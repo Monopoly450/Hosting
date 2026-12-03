@@ -54,9 +54,12 @@ MIGRATION_STATEMENTS = [
     "ALTER TABLE vm_tasks ADD COLUMN IF NOT EXISTS static_ip VARCHAR;",
     # Пароль из кастомного cloud-init (деплои, маркетплейс) — шифрованный
     "ALTER TABLE vm_tasks ADD COLUMN IF NOT EXISTS vm_password VARCHAR;",
-    # Подтверждение владения доменом (TXT-челлендж)
+    # Подтверждение владения доменом (TXT-челлендж) и проверка выпуска SSL-сертификата
     "ALTER TABLE domains ADD COLUMN IF NOT EXISTS verification_token VARCHAR;",
     "ALTER TABLE domains ADD COLUMN IF NOT EXISTS ownership_ok BOOLEAN DEFAULT FALSE;",
+    "ALTER TABLE domains ADD COLUMN IF NOT EXISTS ssl_ok BOOLEAN DEFAULT FALSE;",
+    "ALTER TABLE domains ADD COLUMN IF NOT EXISTS ssl_status VARCHAR DEFAULT 'pending';",
+    "ALTER TABLE domains ADD COLUMN IF NOT EXISTS ssl_error TEXT;",
     # Проекты (RBAC): привязка ресурсов к проекту
     "ALTER TABLE vm_tasks ADD COLUMN IF NOT EXISTS project_id INTEGER;",
     "ALTER TABLE user_databases ADD COLUMN IF NOT EXISTS project_id INTEGER;",

@@ -8,11 +8,14 @@ Caddy запускается с сетью хоста, поэтому досту
 видит IP виртуалок на мосту. Конфиг кладём внутрь контейнера через docker API
 (put_archive) — не завязываемся на путях хоста.
 """
+import hashlib
 import io
+import json
 import logging
 import os
 import re
 import socket
+import ssl
 import tarfile
 from typing import Optional
 
@@ -221,6 +224,32 @@ def dns_provider() -> tuple:
     return "", ""
 
 
+def dns_provider_with_db(db=None) -> tuple:
+    """Возвращает (provider, token) из .env, а если в .env не задан — из активного
+    подключения модуля «DNS-зоны» (SATimewebConnection).
+
+    Критично для локального IP: если администратор ввёл токен Timeweb только во
+    вкладке «DNS-зоны», записи TXT и A создавались успешно, но Caddy оставался
+    без блока `dns timeweb <token>` и падал на HTTP-01 с ERR_SSL_PROTOCOL_ERROR.
+    """
+    name, token = dns_provider()
+    if token:
+        return name, token
+    if db is not None:
+        try:
+            from sqlalchemy.orm import Session
+            if isinstance(db, Session):
+                from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository
+                active_cfg = ProviderConfigRepository(db).get_active()
+                if active_cfg and active_cfg.token:
+                    ptype = (active_cfg.provider_type or DEFAULT_DNS_PROVIDER).strip().lower()
+                    if ptype in ("timeweb", "cloudflare"):
+                        return ptype, active_cfg.token
+        except Exception as err:
+            logger.debug(f"dns_provider_with_db fallback skipped: {err}")
+    return "", ""
+
+
 def dns_token() -> str:
     """Токен активного провайдера — без разницы, какого именно."""
     return dns_provider()[1]
@@ -235,7 +264,7 @@ def _system_entry(domain: str, upstream: str, token: str, provider: str = "") ->
     return entry
 
 
-def panel_entry() -> Optional[dict]:
+def panel_entry(db=None) -> Optional[dict]:
     """Синтетическая запись для домена самой панели (не клиентской ВМ).
 
     Обычный ACME (HTTP-01) для неё не пройдёт: A-запись такого домена
@@ -248,11 +277,11 @@ def panel_entry() -> Optional[dict]:
     None, если панель не настроена как отдельный домен (нет PANEL_DOMAIN
     или токена DNS-провайдера) — тогда всё ведёт себя как раньше.
     """
-    provider, token = dns_provider()
+    provider, token = dns_provider_with_db(db)
     return _system_entry(panel_domain(), PANEL_UPSTREAM, token, provider)
 
 
-def system_domain_entries() -> list:
+def system_domain_entries(db=None) -> list:
     """Домены служебных сервисов хоста — не только панели.
 
     Почта, консоль MinIO и консоль RabbitMQ живут на том же самом хосте с тем
@@ -264,7 +293,7 @@ def system_domain_entries() -> list:
     Список сервисов — в SYSTEM_SERVICES, добавление нового не требует правок
     здесь.
     """
-    provider, token = dns_provider()
+    provider, token = dns_provider_with_db(db)
     entries = []
     for env, upstream, _label in SYSTEM_SERVICES:
         entry = _system_entry(get_live_env_var(env), upstream, token, provider)
@@ -517,7 +546,7 @@ def build_entries(db, k8s) -> list:
     """
     from app.models.models import Domain
 
-    entries = list(system_domain_entries())
+    entries = list(system_domain_entries(db=db))
 
     # Тот же приватный IP, что мешает панели (см. panel_entry), мешает и
     # клиентским доменам: HTTP-01/TLS-ALPN-01 требуют, чтобы Let's Encrypt
@@ -527,7 +556,7 @@ def build_entries(db, k8s) -> list:
     # сидит на одном-единственном хосте (network_mode host), так что для
     # всех доменов это одно и то же да/нет — проверяем раз, а не на каждый
     # домен отдельно.
-    provider, token = dns_provider() if is_private_host_ip() else ("", "")
+    provider, token = dns_provider_with_db(db) if is_private_host_ip() else ("", "")
 
     ready = db.query(Domain).filter(
         Domain.dns_ok == True, Domain.ownership_ok == True  # noqa: E712
@@ -926,6 +955,9 @@ def schedule_domain_vm_sync(db, k8s, *, force: bool = False) -> None:
         logger.debug(f"Пропуск фоновой синхронизации домена с ВМ: {err}")
 
 
+_last_applied_caddyfile_hash: Optional[str] = None
+
+
 def apply_config(db, k8s=None, *, force_vm_sync: bool = False) -> dict:
     """Пересобирает Caddyfile из активных доменов и применяет его.
 
@@ -934,6 +966,7 @@ def apply_config(db, k8s=None, *, force_vm_sync: bool = False) -> dict:
     Живёт здесь, а не в api/domains.py, потому что то же самое нужно фоновой
     доперепроверке доменов в воркере (autoverify_tick).
     """
+    global _last_applied_caddyfile_hash
     from app.core.docker_client import HostDockerClient
 
     try:
@@ -951,10 +984,313 @@ def apply_config(db, k8s=None, *, force_vm_sync: bool = False) -> dict:
     try:
         schedule_domain_vm_sync(db, k8s, force=force_vm_sync)
         ensure_caddy(docker_client, caddyfile)
+        _last_applied_caddyfile_hash = hashlib.sha256(caddyfile.encode("utf-8")).hexdigest()
         return {"applied": True, "sites": len(entries)}
     except Exception as e:
         logger.error(f"Не удалось применить конфиг Caddy: {e}")
         return {"applied": False, "reason": str(e)}
+
+
+# ---------------------- Проверка выпуска SSL-сертификата ---------------------
+
+def _humanize_acme_error(raw: str) -> str:
+    """Превращает сырое сообщение ошибки CertMagic / Let's Encrypt из логов Caddy
+    в понятную русскоязычную диагностику."""
+    low = (raw or "").lower()
+    if "no valid a records found" in low or "private ip" in low:
+        return (
+            "Домен указывает на локальный IP-адрес без токена DNS-01. "
+            "Добавьте API-токен Timeweb или Cloudflare в разделе «Домены» или «DNS-зоны»."
+        )
+    if "401" in low or "unauthorized" in low or "invalid token" in low or "authentication" in low:
+        return (
+            "DNS-провайдер отклонил API-токен (401 Unauthorized). "
+            "Проверьте актуальность токена Timeweb / Cloudflare."
+        )
+    if "403" in low or "forbidden" in low:
+        return "Недостаточно прав у API-токена DNS-провайдера (403 Forbidden)."
+    if "ratelimited" in low or "too many certificates" in low or "too many failed authorizations" in low:
+        return "Превышен лимит запросов Let's Encrypt (Rate Limit). Повторите попытку позже."
+    if "time limit exceeded" in low or "propagation" in low or "nxdomain" in low or "incorrect txt record" in low:
+        return (
+            "Запись _acme-challenge ещё не разошлась по публичным DNS вовремя. "
+            "Прокси Caddy автоматически повторит выпуск."
+        )
+    if ("zone" in low and "not found" in low) or "could not determine zone" in low:
+        return "Зона домена не найдена в аккаунте подключённого DNS-провайдера."
+    if "connection refused" in low or "i/o timeout" in low or "http-01" in low or "tls-alpn-01" in low:
+        return (
+            "Let's Encrypt не смог подключиться к серверу снаружи (порты 80/443). "
+            "Откройте порты 80/443 или укажите API-токен DNS-01."
+        )
+    cleaned = " ".join((raw or "").split())
+    if len(cleaned) > 240:
+        cleaned = cleaned[:237] + "..."
+    return cleaned or "Сбой получения сертификата в прокси Caddy"
+
+
+def inspect_caddy_acme_status(domain: str, docker_client=None) -> tuple:
+    """Читает последние логи контейнера aegis-caddy для конкретного домена и
+    определяет состояние ACME: ('obtained' | 'issuing' | 'error', описание)."""
+    needle = (domain or "").strip().lower()
+    if not needle:
+        return "error", "Некорректное доменное имя"
+
+    try:
+        if docker_client is None:
+            from app.core.docker_client import HostDockerClient
+            docker_client = HostDockerClient()
+        cli = getattr(docker_client, "client", None)
+        if not cli:
+            return "issuing", "Ожидание подключения к Docker для проверки статуса Caddy..."
+        try:
+            c = cli.containers.get(CADDY_CONTAINER)
+        except Exception:
+            return "error", "Ошибка выпуска SSL: прокси-контейнер aegis-caddy ещё не создан."
+
+        c.reload()
+        if c.status != "running":
+            return "error", f"Ошибка выпуска SSL: прокси-контейнер aegis-caddy остановлен ({c.status})."
+
+        raw = c.logs(tail=250, stdout=True, stderr=True)
+        text = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else str(raw)
+    except Exception as err:
+        logger.debug(f"inspect_caddy_acme_status({domain}): {err}")
+        return "issuing", "DNS подтверждён · Выпускается SSL-сертификат Let's Encrypt (обычно 2–3 минуты)..."
+
+    latest_state = "issuing"
+    latest_detail = "DNS подтверждён · Выпускается SSL-сертификат Let's Encrypt (ожидание проверки DNS-01 обычно занимает 2–3 минуты)..."
+
+    for raw_line in text.splitlines():
+        if needle not in raw_line.lower():
+            continue
+        msg = ""
+        err_text = ""
+        lvl = ""
+        stripped = raw_line.strip()
+        if stripped.startswith("{"):
+            try:
+                obj = json.loads(stripped)
+                msg = str(obj.get("msg") or "")
+                err_text = str(obj.get("error") or obj.get("problem") or "")
+                lvl = str(obj.get("level") or "").lower()
+            except Exception:
+                msg = stripped
+        else:
+            msg = stripped
+
+        combined = f"{msg} {err_text}".lower()
+        if "certificate obtained successfully" in combined or "successfully obtained certificate" in combined:
+            latest_state = "obtained"
+            latest_detail = "SSL-сертификат получен прокси Caddy"
+        elif (
+            "could not get certificate" in combined
+            or "will retry" in combined
+            or "challenge failed" in combined
+            or "cleaning up solver" in combined and err_text
+            or lvl == "error"
+        ):
+            reason = _humanize_acme_error(err_text or msg)
+            latest_state = "error"
+            latest_detail = f"Ошибка выпуска SSL: {reason}"
+        elif "obtaining certificate" in combined or "acquiring lock" in combined or "waiting" in combined:
+            # Новый цикл выпуска после прежней попытки или первичный старт
+            if latest_state != "error":
+                latest_state = "issuing"
+                latest_detail = "Выпускается SSL-сертификат Let's Encrypt (ожидание распространения _acme-challenge 2–3 минуты)..."
+
+    return latest_state, latest_detail
+
+
+def check_ssl(
+    domain: str,
+    *,
+    connect_host: str = "127.0.0.1",
+    port: int = 443,
+    timeout: float = 2.5,
+    db=None,
+    docker_client=None,
+) -> dict:
+    """Выполняет реальное TLS-рукопожатие с SNI = domain к локальному порту 443
+    (где слушает aegis-caddy в network_mode: host) и проверяет доверие цепочки
+    сертификата, совпадение доменного имени и срок действия.
+
+    Если Caddy прерывает рукопожатие (ERR_SSL_PROTOCOL_ERROR / TLSV1_ALERT_INTERNAL_ERROR),
+    заглядывает в лог ACME, чтобы отличить штатное ожидание выпуска (2–3 мин) от ошибки.
+    """
+    from datetime import datetime, timezone
+
+    if not is_valid_domain(domain):
+        return {
+            "ssl_ok": False,
+            "ssl_status": "error",
+            "ssl_detail": "Некорректное доменное имя",
+            "ssl_expires_at": None,
+        }
+
+    targets = [connect_host]
+    if connect_host == "127.0.0.1":
+        try:
+            hip = host_ip()
+            if hip and hip not in targets:
+                targets.append(hip)
+        except Exception:
+            pass
+
+    raw_sock = None
+    last_conn_err = None
+    for host_candidate in targets:
+        try:
+            raw_sock = socket.create_connection((host_candidate, port), timeout=timeout)
+            break
+        except OSError as conn_err:
+            last_conn_err = conn_err
+            raw_sock = None
+
+    if raw_sock is None:
+        acme_state, acme_detail = inspect_caddy_acme_status(domain, docker_client=docker_client)
+        if acme_state == "error":
+            return {
+                "ssl_ok": False,
+                "ssl_status": "error",
+                "ssl_detail": acme_detail,
+                "ssl_expires_at": None,
+            }
+        return {
+            "ssl_ok": False,
+            "ssl_status": "issuing",
+            "ssl_detail": f"Ожидание готовности HTTPS-порта 443 прокси Caddy ({last_conn_err})...",
+            "ssl_expires_at": None,
+        }
+
+    ctx = ssl.create_default_context()
+    try:
+        with raw_sock:
+            with ctx.wrap_socket(raw_sock, server_hostname=domain) as ssock:
+                cert = ssock.getpeercert()
+        exp_date = None
+        not_after = (cert or {}).get("notAfter")
+        if not_after:
+            try:
+                ts = ssl.cert_time_to_seconds(not_after)
+                exp_date = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            except Exception:
+                exp_date = None
+        detail = (
+            f"SSL-сертификат выпущен и активен (действует до {exp_date})"
+            if exp_date
+            else "SSL-сертификат выпущен и активен"
+        )
+        return {
+            "ssl_ok": True,
+            "ssl_status": "active",
+            "ssl_detail": detail,
+            "ssl_expires_at": exp_date,
+        }
+    except ssl.SSLCertVerificationError as verify_err:
+        msg = getattr(verify_err, "verify_message", None) or str(verify_err)
+        return {
+            "ssl_ok": False,
+            "ssl_status": "error",
+            "ssl_detail": f"Ошибка SSL-сертификата: сертификат не прошёл проверку доверия ({msg})",
+            "ssl_expires_at": None,
+        }
+    except ssl.SSLError:
+        # Именно этот случай видит браузер как ERR_SSL_PROTOCOL_ERROR:
+        # у Caddy ещё нет готового сертификата для данного SNI.
+        if is_private_host_ip() and not dns_provider_with_db(db)[1]:
+            return {
+                "ssl_ok": False,
+                "ssl_status": "error",
+                "ssl_detail": (
+                    f"Ошибка выпуска SSL: сервер имеет локальный IP ({host_ip()}), "
+                    "поэтому Let's Encrypt не может проверить его по HTTP-01. "
+                    "Добавьте API-токен Timeweb или Cloudflare для выпуска через DNS-01."
+                ),
+                "ssl_expires_at": None,
+            }
+        acme_state, acme_detail = inspect_caddy_acme_status(domain, docker_client=docker_client)
+        if acme_state == "error":
+            return {
+                "ssl_ok": False,
+                "ssl_status": "error",
+                "ssl_detail": acme_detail,
+                "ssl_expires_at": None,
+            }
+        return {
+            "ssl_ok": False,
+            "ssl_status": "issuing",
+            "ssl_detail": acme_detail,
+            "ssl_expires_at": None,
+        }
+    except OSError as io_err:
+        return {
+            "ssl_ok": False,
+            "ssl_status": "issuing",
+            "ssl_detail": f"Проверка TLS-соединения прервана ({io_err}), повтор...",
+            "ssl_expires_at": None,
+        }
+
+
+def verify_domain_ssl(db, dom, *, docker_client=None, emit_notifications: bool = True) -> dict:
+    """Проверяет фактический выпуск SSL-сертификата для подтверждённого по DNS домена,
+    обновляет поля ssl_ok / ssl_status / ssl_error и при смене статуса отправляет уведомление."""
+    from datetime import datetime
+
+    if not (getattr(dom, "ownership_ok", False) and getattr(dom, "dns_ok", False)):
+        dom.ssl_ok = False
+        dom.ssl_status = "pending"
+        dom.ssl_error = None
+        db.commit()
+        return {
+            "ssl_ok": False,
+            "ssl_status": "pending",
+            "ssl_detail": "Ожидается подтверждение владения и A-записи DNS",
+            "ssl_expires_at": None,
+        }
+
+    prev_ok = bool(getattr(dom, "ssl_ok", False))
+    prev_status = getattr(dom, "ssl_status", "pending") or "pending"
+
+    res = check_ssl(dom.domain, db=db, docker_client=docker_client)
+    dom.ssl_ok = bool(res["ssl_ok"])
+    dom.ssl_status = res["ssl_status"]
+    dom.ssl_error = None if res["ssl_ok"] else res["ssl_detail"]
+    dom.last_checked = datetime.utcnow()
+    db.commit()
+
+    if emit_notifications:
+        try:
+            from sqlalchemy.orm import Session
+            if isinstance(db, Session):
+                from app.core.diagnostics import push_notification
+                owner_id = getattr(dom, "owner_id", None)
+                if not prev_ok and dom.ssl_ok:
+                    push_notification(
+                        level="success",
+                        category="domain",
+                        title=f"SSL-сертификат для {dom.domain} выпущен",
+                        message=f"{res['ssl_detail']}. Сайт доступен по адресу https://{dom.domain}.",
+                        owner_id=owner_id,
+                        operation="Выпуск SSL-сертификата Let's Encrypt",
+                        dedup_key=f"domain-ssl-ok:{dom.domain}",
+                    )
+                elif dom.ssl_status == "error" and prev_status != "error":
+                    push_notification(
+                        level="error",
+                        category="domain",
+                        title=f"Ошибка выпуска SSL для {dom.domain}",
+                        message=dom.ssl_error or "Не удалось выпустить SSL-сертификат в прокси Caddy.",
+                        owner_id=owner_id,
+                        operation="Выпуск SSL-сертификата (ACME / Caddy)",
+                        location="backend/app/services/domains.py -> verify_domain_ssl",
+                        details=dom.ssl_error,
+                        dedup_key=f"domain-ssl-err:{dom.domain}:{(dom.ssl_error or '')[:48]}",
+                    )
+        except Exception as n_err:
+            logger.debug(f"push_notification in verify_domain_ssl skipped: {n_err}")
+
+    return res
 
 
 def verify_domain_row(db, dom, expected_ip: str) -> dict:
@@ -974,6 +1310,10 @@ def verify_domain_row(db, dom, expected_ip: str) -> dict:
     ready = own_ok and dns_ok
     dom.status = "active" if ready else "pending"
     dom.last_error = None if ready else (own_detail if not own_ok else dns_detail)
+    if not ready:
+        dom.ssl_ok = False
+        dom.ssl_status = "pending"
+        dom.ssl_error = None
     db.commit()
     return {
         "ready": ready,
@@ -983,35 +1323,56 @@ def verify_domain_row(db, dom, expected_ip: str) -> dict:
 
 
 def autoverify_tick(k8s):
-    """Доводит до готовности домены, которые ещё не прошли проверку.
+    """Доводит до готовности домены, которые ещё не прошли проверку DNS или выпуск SSL.
 
-    Нужен из-за задержки распространения DNS: записи создаются сразу (сами —
-    см. services/dns_api.py, или руками у регистратора), а публичные
-    резолверы видят их через десятки секунд. Проверять прямо в обработчике
-    HTTP-запроса бессмысленно — он почти всегда упрётся в «ещё не видно», и
-    пользователю пришлось бы жать «Проверить» вручную до победного.
+    Сначала проверяет TXT и A-записи, включает подтверждённый домен в конфиг
+    Caddy, а на следующих тиках проверяет реальное TLS-рукопожатие на порту 443
+    и логи ACME до тех пор, пока сертификат Let's Encrypt не будет выпущен.
 
-    Тик дешёвый: пока нет ни одного неподтверждённого домена, не делается
+    Тик дешёвый: пока нет ни одного домена без активного DNS + SSL, не делается
     вообще ничего.
     """
+    from sqlalchemy import or_
     from app.db import SessionLocal
     from app.models.models import Domain
 
     db = SessionLocal()
     try:
-        pending = db.query(Domain).filter(Domain.status != "active").all()
+        pending = db.query(Domain).filter(
+            or_(Domain.status != "active", Domain.ssl_ok == False, Domain.ssl_ok.is_(None))  # noqa: E712
+        ).all()
         if not pending:
             return
         became_ready = False
+        ssl_candidates = []
         for dom in pending:
             try:
-                if verify_domain_row(db, dom, host_ip())["ready"]:
-                    logger.info(f"Домен {dom.domain} подтверждён — включаю в конфиг прокси.")
-                    became_ready = True
+                was_dns_ready = bool(
+                    getattr(dom, "ownership_ok", False)
+                    and getattr(dom, "dns_ok", False)
+                    and dom.status == "active"
+                )
+                if not was_dns_ready:
+                    if verify_domain_row(db, dom, host_ip())["ready"]:
+                        logger.info(f"Домен {dom.domain} подтверждён — включаю в конфиг прокси.")
+                        dom.ssl_ok = False
+                        dom.ssl_status = "issuing"
+                        dom.ssl_error = "DNS подтверждён · Выпускается SSL-сертификат Let's Encrypt (2–3 мин)..."
+                        db.commit()
+                        became_ready = True
+                else:
+                    ssl_candidates.append(dom)
             except Exception as e:
                 logger.warning(f"autoverify {dom.domain}: {e}")
-        if became_ready:
+
+        if became_ready or (ssl_candidates and _last_applied_caddyfile_hash is None):
             apply_config(db, k8s)
+
+        for dom in ssl_candidates:
+            try:
+                verify_domain_ssl(db, dom)
+            except Exception as e:
+                logger.warning(f"autoverify ssl {dom.domain}: {e}")
     finally:
         db.close()
 

@@ -1372,3 +1372,174 @@ def test_caddyfile_rewrites_local_ip_port_redirects_to_https_domain():
             pattern = line.split('"')[1]
             assert "{" not in pattern and "}" not in pattern
             re.compile(pattern)
+
+
+# -------- проверка реального выпуска SSL-сертификата (ERR_SSL_PROTOCOL_ERROR) --
+
+class _DummyRawSock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_check_ssl_reports_active_when_tls_handshake_succeeds(monkeypatch):
+    monkeypatch.setattr(d.socket, "create_connection", lambda *a, **k: _DummyRawSock())
+
+    class _FakeSslSock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def getpeercert(self):
+            return {"notAfter": "Mar  3 12:00:00 2027 GMT"}
+
+    class _FakeCtx:
+        def wrap_socket(self, sock, server_hostname=None):
+            assert server_hostname == "nextcloud.byteburners.ru"
+            return _FakeSslSock()
+
+    monkeypatch.setattr(d.ssl, "create_default_context", lambda: _FakeCtx())
+    res = d.check_ssl("nextcloud.byteburners.ru")
+    assert res["ssl_ok"] is True
+    assert res["ssl_status"] == "active"
+    assert res["ssl_expires_at"] == "2027-03-03"
+    assert "2027-03-03" in res["ssl_detail"]
+
+
+def test_check_ssl_reports_issuing_during_acme_propagation_wait(monkeypatch):
+    """Пока Caddy ждёт propagation_delay 2m, рукопожатие падает с SSLError
+    (в браузере — ERR_SSL_PROTOCOL_ERROR), но в логе ошибок нет: это не поломка,
+    а штатный этап выпуска сертификата."""
+    import ssl as std_ssl
+    monkeypatch.setattr(d.socket, "create_connection", lambda *a, **k: _DummyRawSock())
+    monkeypatch.setattr(d, "is_private_host_ip", lambda *a, **k: True)
+    monkeypatch.setenv("TIMEWEB_DNS_API_TOKEN", "tw-tok")
+
+    class _FailCtx:
+        def wrap_socket(self, sock, server_hostname=None):
+            raise std_ssl.SSLError("[SSL: TLSV1_ALERT_INTERNAL_ERROR] tlsv1 alert internal error")
+
+    monkeypatch.setattr(d.ssl, "create_default_context", lambda: _FailCtx())
+    c = _LoggingContainer(
+        status="running",
+        log=b'{"level":"info","logger":"tls.obtain","msg":"obtaining certificate","identifier":"nextcloud.byteburners.ru"}\n',
+    )
+    res = d.check_ssl("nextcloud.byteburners.ru", docker_client=FakeDockerClient(c))
+    assert res["ssl_ok"] is False
+    assert res["ssl_status"] == "issuing"
+    assert "Let's Encrypt" in res["ssl_detail"]
+
+
+def test_check_ssl_extracts_acme_error_from_caddy_logs(monkeypatch):
+    import ssl as std_ssl
+    monkeypatch.setattr(d.socket, "create_connection", lambda *a, **k: _DummyRawSock())
+    monkeypatch.setattr(d, "is_private_host_ip", lambda *a, **k: True)
+    monkeypatch.setenv("TIMEWEB_DNS_API_TOKEN", "bad-tok")
+
+    class _FailCtx:
+        def wrap_socket(self, sock, server_hostname=None):
+            raise std_ssl.SSLError("[SSL: TLSV1_ALERT_INTERNAL_ERROR] tlsv1 alert internal error")
+
+    monkeypatch.setattr(d.ssl, "create_default_context", lambda: _FailCtx())
+    c = _LoggingContainer(
+        status="running",
+        log=(
+            b'{"level":"error","logger":"tls.obtain","msg":"could not get certificate from issuer",'
+            b'"identifier":"nextcloud.byteburners.ru","error":"HTTP 401 Unauthorized"}\n'
+        ),
+    )
+    res = d.check_ssl("nextcloud.byteburners.ru", docker_client=FakeDockerClient(c))
+    assert res["ssl_ok"] is False
+    assert res["ssl_status"] == "error"
+    assert "401" in res["ssl_detail"]
+
+
+def test_check_ssl_detects_missing_dns01_token_on_private_ip(monkeypatch):
+    import ssl as std_ssl
+    monkeypatch.delenv("TIMEWEB_DNS_API_TOKEN", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_DNS_API_TOKEN", raising=False)
+    monkeypatch.setattr(d.socket, "create_connection", lambda *a, **k: _DummyRawSock())
+    monkeypatch.setattr(d, "is_private_host_ip", lambda *a, **k: True)
+    monkeypatch.setattr(d, "host_ip", lambda: "192.168.31.26")
+
+    class _FailCtx:
+        def wrap_socket(self, sock, server_hostname=None):
+            raise std_ssl.SSLError("alert internal error")
+
+    monkeypatch.setattr(d.ssl, "create_default_context", lambda: _FailCtx())
+    res = d.check_ssl("nextcloud.byteburners.ru")
+    assert res["ssl_ok"] is False
+    assert res["ssl_status"] == "error"
+    assert "DNS-01" in res["ssl_detail"]
+
+
+def test_autoverify_tick_checks_ssl_for_already_dns_confirmed_domains(monkeypatch):
+    row = _Row("nextcloud.byteburners.ru", status="active")
+    row.ownership_ok = True
+    row.dns_ok = True
+    row.ssl_ok = False
+    row.ssl_status = "issuing"
+
+    db = _CommitDb(rows=[row])
+    monkeypatch.setattr("app.db.SessionLocal", lambda: db)
+    monkeypatch.setattr(d, "_last_applied_caddyfile_hash", "already-applied")
+    monkeypatch.setattr(
+        d,
+        "check_ssl",
+        lambda domain, **kw: {
+            "ssl_ok": True,
+            "ssl_status": "active",
+            "ssl_detail": "SSL-сертификат выпущен и активен",
+            "ssl_expires_at": "2027-03-03",
+        },
+    )
+
+    d.autoverify_tick(object())
+
+    assert row.ssl_ok is True
+    assert row.ssl_status == "active"
+    assert row.ssl_error is None
+
+
+def test_dns_provider_with_db_falls_back_to_dns_manager_connection(monkeypatch):
+    """Если токен Timeweb задан только в модуле «DNS-зоны» (БД), а не в .env,
+    Caddy всё равно обязан получить блок dns timeweb <token> на приватном IP."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from dns_manager.domain.models import ProviderConfigEntity
+    from dns_manager.infrastructure.sa_models import SATimewebConnection
+    from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository
+
+    monkeypatch.delenv("TIMEWEB_DNS_API_TOKEN", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_DNS_API_TOKEN", raising=False)
+
+    eng = create_engine("sqlite:///:memory:")
+    SATimewebConnection.__table__.create(eng)
+    SessionCls = sessionmaker(bind=eng)
+    sess = SessionCls()
+    try:
+        ProviderConfigRepository(sess).save(
+            ProviderConfigEntity(
+                name="Timeweb UI",
+                provider_type="timeweb",
+                token="tw-from-db-777",
+                is_active=True,
+            )
+        )
+        assert d.dns_provider_with_db(sess) == ("timeweb", "tw-from-db-777")
+    finally:
+        sess.close()
+
+
+def test_domains_panel_opens_https_link_only_when_ssl_is_ready():
+    import os, re
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, "frontend", "src", "components", "DomainsPanel.jsx")
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    code = re.sub(r"\{/\*.*?\*/\}|/\*.*?\*/|//[^\n]*", "", src, flags=re.S)
+    assert "d.dns_ok && d.ownership_ok && d.ssl_ok" in code

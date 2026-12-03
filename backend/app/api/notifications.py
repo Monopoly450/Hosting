@@ -190,15 +190,26 @@ def _collect_active_tasks(db, current_user: User) -> list[dict]:
                 "indeterminate": pct <= 0,
             })
 
-        # 4. Домены, ожидающие распространения DNS / выпуска SSL
-        dom_q = db.query(Domain).filter(Domain.status == "pending")
+        # 4. Домены, ожидающие распространения DNS или выпуска SSL-сертификата
+        dom_q = db.query(Domain).filter(
+            or_(Domain.status == "pending", Domain.ssl_ok == False, Domain.ssl_ok.is_(None))  # noqa: E712
+        )
         if not is_admin:
             dom_q = dom_q.filter(Domain.owner_id == current_user.id)
         for dom in dom_q.limit(8).all():
-            if dom.ownership_ok and dom.dns_ok:
+            if getattr(dom, "ssl_status", None) == "error":
                 continue
-            pct = 66.0 if dom.ownership_ok else 33.0
-            stage = "Ожидание A-записи и выпуска SSL..." if dom.ownership_ok else "Проверка TXT и DNS-записей..."
+            if dom.ownership_ok and dom.dns_ok:
+                if bool(getattr(dom, "ssl_ok", False)):
+                    continue
+                pct = 82.0
+                stage = "DNS подтверждён · Выпуск SSL-сертификата Let's Encrypt..."
+            elif dom.ownership_ok:
+                pct = 55.0
+                stage = "Владение подтверждено · Ожидание A-записи DNS..."
+            else:
+                pct = 28.0
+                stage = "Проверка TXT и DNS-записей..."
             tasks.append({
                 "id": f"dom-{dom.id}",
                 "category": "domain",

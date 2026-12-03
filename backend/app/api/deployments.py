@@ -65,6 +65,9 @@ class DeploymentResponse(BaseModel):
     cpu_usage_percent: Optional[float] = None
     memory_usage_mb: Optional[float] = None
     memory_usage_percent: Optional[float] = None
+    pending_domain: Optional[str] = None
+    domain_ssl_status: Optional[str] = None
+    domain_ssl_error: Optional[str] = None
 
 
 _GIT_URL_RE = re.compile(r"^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$")
@@ -230,25 +233,36 @@ def _enrich(dep: AppDeployment, owner_name: str, request=None) -> DeploymentResp
     memory_usage_mb = None
     memory_usage_percent = None
     bound_domain_url = None
+    pending_domain = None
+    domain_ssl_status = None
+    domain_ssl_error = None
 
     db2 = SessionLocal()
     try:
         from app.models.models import Domain
-        dom_q = db2.query(Domain).filter(
-            Domain.dns_ok == True,  # noqa: E712
-            Domain.ownership_ok == True,  # noqa: E712
-        )
-        bound_dom = dom_q.filter(
+        all_dom_q = db2.query(Domain)
+        bound_dom = all_dom_q.filter(
             Domain.target_type == "deployment",
             Domain.target_id == dep.id,
         ).first()
         if not bound_dom and dep.vm_id:
-            bound_dom = dom_q.filter(
+            bound_dom = all_dom_q.filter(
                 Domain.target_type == "vm",
                 Domain.target_id == dep.vm_id,
             ).first()
         if bound_dom:
-            bound_domain_url = f"https://{bound_dom.domain}"
+            if bound_dom.dns_ok and bound_dom.ownership_ok and bool(getattr(bound_dom, "ssl_ok", False)):
+                bound_domain_url = f"https://{bound_dom.domain}"
+                domain_ssl_status = "active"
+            else:
+                pending_domain = bound_dom.domain
+                if bound_dom.dns_ok and bound_dom.ownership_ok:
+                    raw_st = getattr(bound_dom, "ssl_status", None) or "issuing"
+                    domain_ssl_status = "issuing" if raw_st == "pending" else raw_st
+                    domain_ssl_error = getattr(bound_dom, "ssl_error", None)
+                else:
+                    domain_ssl_status = "dns_pending"
+                    domain_ssl_error = bound_dom.last_error
 
         vmt = None
         if dep.vm_id:
@@ -370,6 +384,9 @@ def _enrich(dep: AppDeployment, owner_name: str, request=None) -> DeploymentResp
         cpu_cores=cpu_cores, memory_gb=memory_gb, disk_gb=disk_gb,
         cpu_usage_percent=cpu_usage_percent, memory_usage_mb=memory_usage_mb,
         memory_usage_percent=memory_usage_percent,
+        pending_domain=pending_domain,
+        domain_ssl_status=domain_ssl_status,
+        domain_ssl_error=domain_ssl_error,
     )
 
 

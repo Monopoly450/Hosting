@@ -833,7 +833,9 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
               <div style={{ marginTop: '10px' }}>
                 <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '8px' }}>Домен:</div>
                 {boundDomains.length > 0 ? boundDomains.map(d => {
-                  const active = d.dns_ok && d.ownership_ok;
+                  const dnsReady = d.dns_ok && d.ownership_ok;
+                  const sslReady = dnsReady && d.ssl_ok;
+                  const sslErr = dnsReady && d.ssl_status === 'error';
                   const field = `domain${d.id}`;
                   return (
                     <div key={d.id} style={{ marginBottom: '8px' }}>
@@ -843,11 +845,21 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
                           {copiedField === field ? <Check size={14} color="var(--status-success)" /> : <Copy size={14} />}
                         </button>
                       </div>
-                      <div style={{ fontSize: '0.72rem', marginTop: '4px', color: active ? 'var(--status-success)' : 'var(--text-secondary)' }}>
-                        {/* «DNS подтверждён», а не «активен (TLS)»: сертификат
-                            выпускает Caddy уже после этой проверки — см.
-                            DomainsPanel. */}
-                        {active ? '● DNS подтверждён' : '○ ожидает подтверждения DNS'}
+                      <div
+                        style={{
+                          fontSize: '0.72rem',
+                          marginTop: '4px',
+                          color: sslReady ? 'var(--status-success)' : (sslErr ? 'var(--status-danger)' : (dnsReady ? '#60a5fa' : 'var(--text-secondary)')),
+                        }}
+                        title={d.ssl_error || d.last_error || ''}
+                      >
+                        {sslReady
+                          ? '● SSL активен · сайт доступен по HTTPS'
+                          : sslErr
+                            ? `✕ ${d.ssl_error || 'Ошибка выпуска SSL-сертификата'}`
+                            : dnsReady
+                              ? '◐ DNS подтверждён · выпускается SSL-сертификат Let\'s Encrypt (2–3 мин)...'
+                              : '○ ожидает подтверждения DNS'}
                       </div>
                     </div>
                   );

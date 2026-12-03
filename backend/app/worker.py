@@ -598,7 +598,7 @@ def domains_autoverify_daemon():
             autoverify_tick(k8s)
         except Exception as e:
             logger.error(f"Error in domains autoverify daemon loop: {e}")
-        time.sleep(60)
+        time.sleep(20)
 
 
 def snapshot_restart_daemon():

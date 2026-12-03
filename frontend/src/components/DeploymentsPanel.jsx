@@ -563,6 +563,27 @@ export default function DeploymentsPanel() {
                                             </a>
                                         </div>
                                     )}
+                                    {d.pending_domain && (
+                                        <div
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '6px',
+                                                paddingTop: '6px',
+                                                fontSize: '0.75rem',
+                                                color: d.domain_ssl_status === 'error' ? 'var(--status-danger)' : '#60a5fa',
+                                            }}
+                                            title={d.domain_ssl_error || ''}
+                                        >
+                                            {d.domain_ssl_status === 'error' ? (
+                                                <><AlertTriangle size={12} style={{ flexShrink: 0 }} /> <span>Ошибка выпуска SSL для <b>{d.pending_domain}</b>{d.domain_ssl_error ? `: ${d.domain_ssl_error}` : ''}</span></>
+                                            ) : d.domain_ssl_status === 'issuing' ? (
+                                                <><span className="spinner" style={{ width: 11, height: 11, flexShrink: 0 }} /> <span>Домен <b>{d.pending_domain}</b>: DNS подтверждён · выпускается SSL-сертификат...</span></>
+                                            ) : (
+                                                <><span className="spinner" style={{ width: 11, height: 11, flexShrink: 0 }} /> <span>Домен <b>{d.pending_domain}</b>: ожидание подтверждения DNS...</span></>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* VM Resources & Live Load */}

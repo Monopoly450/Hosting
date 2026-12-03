@@ -62,14 +62,12 @@ export default function DomainsPanel() {
 
     useEffect(() => { fetchAll(); }, []);
 
-    // Пока хоть один домен не подтверждён, обновляемся сами: записи в DNS
-    // расходятся не мгновенно, а доводит домен до готовности фоновая проверка
-    // в воркере. Без этого пользователь смотрел на «ожидает A-запись» и не
-    // понимал, что делать — хотя делать уже ничего не нужно.
-    const pending = domains.some(d => !(d.dns_ok && d.ownership_ok));
+    // Пока хоть один домен ещё не получил подтверждённый DNS и готовый
+    // SSL-сертификат Let's Encrypt, обновляемся автоматически каждые 10 секунд.
+    const pending = domains.some(d => !(d.dns_ok && d.ownership_ok && d.ssl_ok) && d.ssl_status !== 'error');
     useEffect(() => {
         if (!pending) return;
-        const t = setInterval(fetchAll, 15000);
+        const t = setInterval(fetchAll, 10000);
         return () => clearInterval(t);
     }, [pending]);
 
@@ -124,6 +122,12 @@ export default function DomainsPanel() {
                 } else {
                     alert(`DNS ещё не готов: ${data.detail}\n\nСоздайте A-запись на ${data.expected_ip} и повторите.`);
                 }
+            } else if (data.ssl_ok) {
+                setSysNotice(`SSL-сертификат подтверждён: ${data.ssl_detail || 'сайт готов к работе по HTTPS'}.`);
+            } else if (data.ssl_status === 'error') {
+                alert(`DNS подтверждён, но при выпуске SSL-сертификата возникла ошибка:\n\n${data.ssl_detail}`);
+            } else {
+                setSysNotice(data.ssl_detail || 'DNS подтверждён. Прокси Caddy выпускает SSL-сертификат Let\'s Encrypt (обычно 2–3 минуты)...');
             }
             fetchAll();
         } catch (e) { alert(`Ошибка: ${e.message}`); } finally { setVerifying(null); }
@@ -203,16 +207,41 @@ export default function DomainsPanel() {
     const copy = (v, k) => { navigator.clipboard.writeText(v); setCopied(k); setTimeout(() => setCopied(''), 1500); };
 
     const badge = (d) => {
-        // ВАЖНО: это статус ПРОВЕРОК DNS, а не наличия сертификата. Раньше
-        // здесь было «активен (TLS)», и домен с непрошедшим выпуском
-        // выглядел полностью рабочим — причину недоступности сайта искали
-        // где угодно, кроме логов Caddy. Сертификат выпускает Caddy уже
-        // после этого шага, и на это нужно время (а иногда и несколько
-        // попыток), поэтому честная формулировка — «DNS подтверждён».
-        if (d.dns_ok && d.ownership_ok) return <span className="badge" style={{ background: 'rgba(48,164,108,0.15)', color: 'var(--status-success)', display: 'inline-flex', alignItems: 'center', gap: '4px' }} title="DNS проверен, домен передан в прокси. Сертификат Caddy выпускает следом — обычно 1-2 минуты; если сайт не открывается, смотрите docker logs aegis-caddy"><ShieldCheck size={12} /> DNS подтверждён</span>;
+        if (d.dns_ok && d.ownership_ok) {
+            if (d.ssl_ok) {
+                return (
+                    <span
+                        className="badge"
+                        style={{ background: 'rgba(48,164,108,0.15)', color: 'var(--status-success)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        title="DNS подтверждён, доверенный SSL-сертификат Let's Encrypt выпущен и проверен на порту 443"
+                    >
+                        <ShieldCheck size={12} /> SSL активен · HTTPS готов
+                    </span>
+                );
+            }
+            if (d.ssl_status === 'error') {
+                return (
+                    <span
+                        className="badge"
+                        style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        title={d.ssl_error || 'Ошибка получения SSL-сертификата в прокси Caddy'}
+                    >
+                        <AlertTriangle size={12} /> Ошибка выпуска SSL
+                    </span>
+                );
+            }
+            return (
+                <span
+                    className="badge"
+                    style={{ background: 'rgba(59,130,246,0.15)', color: '#60a5fa', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                    title={d.ssl_error || 'DNS подтверждён. Caddy выпускает сертификат Let\'s Encrypt (ожидание DNS-01 обычно занимает 2–3 минуты)'}
+                >
+                    <span className="spinner" style={{ width: 11, height: 11 }} /> DNS ок · Выпуск SSL...
+                </span>
+            );
+        }
         // С автонастройкой записи уже созданы — остаётся дождаться, пока их
-        // увидят публичные резолверы. Требовать от пользователя действий в
-        // этот момент было бы враньём: делать ему нечего.
+        // увидят публичные резолверы.
         const text = auto
             ? 'ждём распространения DNS'
             : (!d.ownership_ok ? 'нужна TXT-запись' : 'ожидает A-запись');
@@ -364,11 +393,11 @@ export default function DomainsPanel() {
 
                     {isAdmin && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px', fontSize: '0.82rem' }}>
-                            <span className="text-muted">Токен DNS в <code>.env</code>:</span>
+                            <span className="text-muted">Токен DNS для ACME DNS-01:</span>
                             {status?.has_dns_token ? (
                                 <span className="badge badge-success">
                                     <span className="status-dot" />
-                                    {status.dns_provider_label || 'Timeweb Cloud'} ({status.masked_dns_token})
+                                    {status.dns_provider_label || 'Timeweb Cloud'} ({status.masked_dns_token}{status.dns_token_source === 'db' ? ' · из «DNS-зоны»' : ' · .env'})
                                 </span>
                             ) : (
                                 <span className="badge badge-warning">
@@ -386,7 +415,7 @@ export default function DomainsPanel() {
                                     <tr>
                                         <th>Сервис хоста</th>
                                         <th>Привязанный домен</th>
-                                        <th>Режим TLS</th>
+                                        <th>Статус SSL / TLS</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -394,20 +423,35 @@ export default function DomainsPanel() {
                                         <tr key={s.key}>
                                             <td style={{ textTransform: 'capitalize', fontWeight: 600 }}>{s.label}</td>
                                             <td>
-                                                <a
-                                                    href={`https://${s.domain}`}
-                                                    target="_blank"
-                                                    rel="noreferrer"
-                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontFamily: 'var(--font-mono)' }}
-                                                >
-                                                    https://{s.domain} <ExternalLink size={12} />
-                                                </a>
+                                                {s.ssl_ok ? (
+                                                    <a
+                                                        href={`https://${s.domain}`}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontFamily: 'var(--font-mono)' }}
+                                                    >
+                                                        https://{s.domain} <ExternalLink size={12} />
+                                                    </a>
+                                                ) : (
+                                                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }} title="Ссылка станет кликабельной после выпуска SSL-сертификата">
+                                                        https://{s.domain}
+                                                    </span>
+                                                )}
                                             </td>
                                             <td>
-                                                {status?.has_dns_token ? (
-                                                    <span className="badge badge-success"><span className="status-dot" />ACME DNS-01 ({status.dns_provider_label || 'Timeweb'})</span>
+                                                {s.ssl_ok ? (
+                                                    <span className="badge badge-success" title={s.ssl_detail || ''}><ShieldCheck size={12} /> SSL активен (HTTPS)</span>
+                                                ) : !status?.has_dns_token ? (
+                                                    <span className="badge badge-warning"><span className="status-dot" />Ожидает токен DNS</span>
+                                                ) : s.ssl_status === 'error' ? (
+                                                    <div>
+                                                        <span className="badge badge-danger" title={s.ssl_detail || ''}><AlertTriangle size={12} /> Ошибка выпуска SSL</span>
+                                                        {s.ssl_detail && <div style={{ fontSize: '0.72rem', color: 'var(--status-danger)', marginTop: '4px' }}>{s.ssl_detail}</div>}
+                                                    </div>
                                                 ) : (
-                                                    <span className="badge badge-warning"><span className="status-dot" />Ожидает токен DNS в .env</span>
+                                                    <span className="badge" style={{ background: 'rgba(59,130,246,0.15)', color: '#60a5fa', display: 'inline-flex', alignItems: 'center', gap: '5px' }} title={s.ssl_detail || ''}>
+                                                        <span className="spinner" style={{ width: 11, height: 11 }} /> Выпуск SSL ({status.dns_provider_label || 'Timeweb'})...
+                                                    </span>
                                                 )}
                                             </td>
                                         </tr>
@@ -437,9 +481,18 @@ export default function DomainsPanel() {
                             {domains.map(d => (
                                 <tr key={d.id}>
                                     <td style={{ fontWeight: 600 }}>
-                                        {d.dns_ok
+                                        {d.dns_ok && d.ownership_ok && d.ssl_ok
                                             ? <a href={d.url} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>{d.domain} <ExternalLink size={12} /></a>
-                                            : d.domain}
+                                            : (
+                                                <span
+                                                    title={d.dns_ok && d.ownership_ok
+                                                        ? 'DNS подтверждён. Ссылка станет активной сразу после выпуска SSL-сертификата (иначе браузер выдаст SSL_PROTOCOL_ERROR)'
+                                                        : 'Ожидается подтверждение DNS и выпуск SSL-сертификата'}
+                                                    style={{ color: 'var(--text-primary)' }}
+                                                >
+                                                    {d.domain}
+                                                </span>
+                                            )}
                                     </td>
                                     <td style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
                                         {d.target_type === 'deployment'
@@ -449,15 +502,30 @@ export default function DomainsPanel() {
                                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{d.target_port}</td>
                                     <td>
                                         {badge(d)}
-                                        {!(d.ownership_ok && d.dns_ok) && (
-                                            <div style={{ marginTop: '8px', maxWidth: '240px' }}>
+                                        {!(d.ownership_ok && d.dns_ok && d.ssl_ok) && d.ssl_status !== 'error' && (
+                                            <div style={{ marginTop: '8px', maxWidth: '280px' }}>
                                                 <OperationProgressBar
                                                     active={true}
-                                                    progress={verifying === d.id ? null : (d.ownership_ok ? 66 : 33)}
-                                                    label={verifying === d.id ? 'Проверка DNS и SSL...' : (d.ownership_ok ? 'Ожидание A-записи и TLS' : 'Ожидание TXT и A-записи')}
+                                                    progress={
+                                                        verifying === d.id
+                                                            ? null
+                                                            : (d.ownership_ok && d.dns_ok ? 82 : (d.ownership_ok ? 55 : 28))
+                                                    }
+                                                    label={
+                                                        verifying === d.id
+                                                            ? 'Проверка DNS и TLS-сертификата...'
+                                                            : (d.ownership_ok && d.dns_ok
+                                                                ? 'Выпуск SSL Let\'s Encrypt (2–3 мин)...'
+                                                                : (d.ownership_ok ? 'Ожидание A-записи DNS' : 'Ожидание TXT и A-записи'))
+                                                    }
                                                     compact={true}
                                                     height={5}
                                                 />
+                                            </div>
+                                        )}
+                                        {d.ownership_ok && d.dns_ok && d.ssl_status === 'error' && d.ssl_error && (
+                                            <div style={{ marginTop: '6px', maxWidth: '380px', fontSize: '0.75rem', color: 'var(--status-danger)', lineHeight: 1.35 }}>
+                                                {d.ssl_error}
                                             </div>
                                         )}
                                         {!auto && !d.ownership_ok && d.verification_token && (

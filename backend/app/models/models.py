@@ -344,6 +344,9 @@ class Domain(Base):
     verification_token = Column(String, nullable=True)
     ownership_ok = Column(Boolean, default=False)
     dns_ok = Column(Boolean, default=False)           # A-запись указывает на наш хост
+    ssl_ok = Column(Boolean, default=False)           # Реальный TLS-сертификат выпущен и отвечает на :443
+    ssl_status = Column(String, default="pending")    # pending | issuing | active | error
+    ssl_error = Column(Text, nullable=True)           # Причина ошибки или текущий этап выпуска ACME
     last_checked = Column(DateTime, nullable=True)
     last_error = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)

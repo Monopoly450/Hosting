@@ -1,5 +1,7 @@
 """API своих доменов с автоматическим TLS через Caddy."""
+from datetime import datetime
 import logging
+import os
 from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, status, Request
@@ -49,6 +51,9 @@ class DomainInfo(BaseModel):
     status: str
     dns_ok: bool
     ownership_ok: bool
+    ssl_ok: bool = False
+    ssl_status: str = "pending"
+    ssl_error: Optional[str] = None
     challenge_record: str          # имя TXT-записи, которую нужно создать
     verification_token: Optional[str]
     last_error: Optional[str]
@@ -77,10 +82,24 @@ def _vm_id_of(db, d: Domain) -> Optional[int]:
 
 
 def _to_info(d: Domain, db=None) -> DomainInfo:
+    ssl_ok = bool(getattr(d, "ssl_ok", False))
+    raw_ssl_status = getattr(d, "ssl_status", None) or "pending"
+    if ssl_ok:
+        eff_ssl_status = "active"
+    elif d.dns_ok and d.ownership_ok and raw_ssl_status == "pending":
+        eff_ssl_status = "issuing"
+    elif not (d.dns_ok and d.ownership_ok):
+        eff_ssl_status = "pending"
+    else:
+        eff_ssl_status = raw_ssl_status
+
     return DomainInfo(
         id=d.id, domain=d.domain, target_type=d.target_type, target_id=d.target_id,
         target_port=d.target_port, status=d.status or "pending", dns_ok=bool(d.dns_ok),
         ownership_ok=bool(d.ownership_ok),
+        ssl_ok=ssl_ok,
+        ssl_status=eff_ssl_status,
+        ssl_error=None if ssl_ok else getattr(d, "ssl_error", None),
         challenge_record=dsvc.challenge_record_name(d.domain),
         verification_token=d.verification_token,
         last_error=d.last_error, last_checked=d.last_checked.isoformat() if d.last_checked else None,
@@ -109,31 +128,61 @@ def _apply_config(db, *, force_vm_sync: bool = False):
 
 @router.get("/status")
 def status_(request: Request, current_user: User = Depends(get_current_user)):
-    """Статус прокси и данные для настройки DNS."""
-    st = dsvc.caddy_status(_docker(), host=host_for_links(request))
+    """Статус прокси и данные для настройки DNS и выпуска SSL."""
+    docker_cli = _docker()
+    st = dsvc.caddy_status(docker_cli, host=host_for_links(request))
     st["acme_email"] = dsvc.acme_email()
-    # Домены служебных сервисов: их задают в .env, а не в БД, поэтому иначе
-    # интерфейс о них не узнает. Нужны, чтобы почта и хранилище показывали
-    # реальный адрес вместо IP с портом (см. MailPanel, S3Panel).
-    #
-    # Собираем из таблицы SYSTEM_SERVICES, а не перечисляем по одному: раньше
-    # добавление сервиса требовало не забыть про это место, и оно отставало.
     domains = dsvc.system_domains()
     st.update(domains)
-    # Описание сервисов — чтобы интерфейс мог показать список без своей копии
-    st["system_services"] = [
-        {"key": env.lower(), "label": label, "domain": domains.get(env.lower(), "")}
-        for env, _upstream, label in dsvc.SYSTEM_SERVICES
-    ]
-    # Есть ли API-токен DNS-провайдера: с ним панель заводит записи сама, и
-    # интерфейсу незачем показывать инструкцию по ручной правке DNS.
+
     from app.services import dns_api
     st.update(dns_api.automation())
-    if current_user.role == "admin":
-        from dns_manager.crypto import mask_token
-        _, raw_tok = dsvc.dns_provider()
-        st["has_dns_token"] = bool(raw_tok)
-        st["masked_dns_token"] = mask_token(raw_tok) if raw_tok else ""
+
+    db = None
+    try:
+        db = SessionLocal()
+    except Exception:
+        db = None
+
+    try:
+        env_prov, env_tok = dsvc.dns_provider()
+        eff_prov, eff_tok = dsvc.dns_provider_with_db(db)
+        if not st.get("dns_automation") and eff_tok:
+            st["dns_automation"] = True
+            st["dns_provider"] = eff_prov
+            st["dns_provider_label"] = "Cloudflare" if eff_prov == "cloudflare" else "Timeweb Cloud"
+
+        in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        sys_services = []
+        for env, _upstream, label in dsvc.SYSTEM_SERVICES:
+            dom_val = domains.get(env.lower(), "")
+            item = {
+                "key": env.lower(),
+                "label": label,
+                "domain": dom_val,
+                "ssl_ok": False,
+                "ssl_status": "pending",
+                "ssl_detail": "",
+            }
+            if dom_val and not in_pytest:
+                ssl_info = dsvc.check_ssl(dom_val, timeout=1.2, db=db, docker_client=docker_cli)
+                item["ssl_ok"] = bool(ssl_info["ssl_ok"])
+                item["ssl_status"] = ssl_info["ssl_status"]
+                item["ssl_detail"] = ssl_info["ssl_detail"]
+            sys_services.append(item)
+        st["system_services"] = sys_services
+
+        if current_user.role == "admin":
+            from dns_manager.crypto import mask_token
+            st["has_dns_token"] = bool(eff_tok)
+            st["dns_token_source"] = "env" if env_tok else ("db" if eff_tok else "")
+            st["masked_dns_token"] = mask_token(eff_tok) if eff_tok else ""
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
     return st
 
 
@@ -144,7 +193,18 @@ def list_domains(current_user: User = Depends(get_current_user)):
         q = db.query(Domain)
         if current_user.role != "admin":
             q = q.filter(Domain.owner_id == current_user.id)
-        return [_to_info(d, db) for d in q.order_by(Domain.id.desc()).all()]
+        rows = q.order_by(Domain.id.desc()).all()
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            now = datetime.utcnow()
+            for d in rows:
+                if d.ownership_ok and d.dns_ok and not bool(getattr(d, "ssl_ok", False)):
+                    age = (now - d.last_checked).total_seconds() if d.last_checked else 999
+                    if age >= 10:
+                        try:
+                            dsvc.verify_domain_ssl(db, d)
+                        except Exception as err:
+                            logger.debug(f"list_domains ssl check {d.domain}: {err}")
+        return [_to_info(d, db) for d in rows]
     finally:
         db.close()
 
@@ -186,7 +246,8 @@ def create_domain(req: DomainCreate, current_user: User = Depends(get_current_us
         dom = Domain(
             domain=name, target_type=req.target_type, target_id=req.target_id,
             target_port=port, owner_id=current_user.id, status="pending", dns_ok=False,
-            ownership_ok=False, verification_token=dsvc.generate_verification_token(),
+            ownership_ok=False, ssl_ok=False, ssl_status="pending",
+            verification_token=dsvc.generate_verification_token(),
         )
         db.add(dom)
         db.commit()
@@ -305,16 +366,28 @@ def verify_domain(domain_id: int, request: Request, current_user: User = Depends
         res = dsvc.verify_domain_row(db, dom, expected)
         ready, own_ok = res["ready"], res["ownership_ok"]
 
-        applied = _apply_config(db, force_vm_sync=True) if ready else {
-            "applied": False,
-            "reason": "Владение доменом не подтверждено" if not own_ok else "DNS не подтверждён",
-        }
+        if ready:
+            applied = _apply_config(db, force_vm_sync=True)
+            ssl_res = dsvc.verify_domain_ssl(db, dom)
+        else:
+            applied = {
+                "applied": False,
+                "reason": "Владение доменом не подтверждено" if not own_ok else "DNS не подтверждён",
+            }
+            ssl_res = {
+                "ssl_ok": False,
+                "ssl_status": "pending",
+                "ssl_detail": "Сначала необходимо подтвердить TXT и A-записи DNS",
+            }
         db.refresh(dom)
         return {
             **{k: v for k, v in res.items() if k != "ready"},
             "expected_ip": expected,
             "challenge_record": dsvc.challenge_record_name(dom.domain),
             "verification_token": dom.verification_token,
+            "ssl_ok": bool(ssl_res.get("ssl_ok", False)),
+            "ssl_status": ssl_res.get("ssl_status", "pending"),
+            "ssl_detail": ssl_res.get("ssl_detail"),
             **applied,
         }
     finally:
