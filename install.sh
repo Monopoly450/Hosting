@@ -1296,11 +1296,20 @@ FINAL_IP=$(detect_host_ip)
 
 if [ "$BACKEND_READY" = true ] && [ -n "$ADMIN_TOKEN" ] && [ -n "$TIMEWEB_DNS_API_TOKEN" ]; then
     log "Автосинхронизация DNS-зон Timeweb и A-записей служебных доменов..."
-    if curl -sf --connect-timeout 5 --max-time 30 -X POST "http://127.0.0.1:8000/api/domains/sync-system" \
-        -H "X-Admin-Token: ${ADMIN_TOKEN}" >/dev/null 2>&1; then
+    sync_ok=false
+    sync_out=""
+    for _sync_try in 1 2 3; do
+        if sync_out=$(curl -sf --connect-timeout 5 --max-time 90 -X POST "http://127.0.0.1:8000/api/domains/sync-system" \
+            -H "X-Admin-Token: ${ADMIN_TOKEN}" 2>&1); then
+            sync_ok=true
+            break
+        fi
+        sleep 3
+    done
+    if [ "$sync_ok" = true ]; then
         log "Служебные домены и DNS-зоны синхронизированы с Timeweb Cloud."
     else
-        warn "Не удалось автоматически синхронизировать домены — проверьте их во вкладке «Домены» или «DNS-зоны»."
+        warn "Не удалось автоматически синхронизировать домены (${sync_out:-нет ответа}) — проверьте их во вкладке «Домены» или «DNS-зоны»."
     fi
 fi
 

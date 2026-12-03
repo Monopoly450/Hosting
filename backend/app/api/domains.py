@@ -127,7 +127,7 @@ def status_(request: Request, current_user: User = Depends(get_current_user)):
     from app.services import dns_api
     st.update(dns_api.automation())
     if current_user.role == "admin":
-        from dns_manager.security.token_cipher import mask_token
+        from dns_manager.crypto import mask_token
         _, raw_tok = dsvc.dns_provider()
         st["has_dns_token"] = bool(raw_tok)
         st["masked_dns_token"] = mask_token(raw_tok) if raw_tok else ""

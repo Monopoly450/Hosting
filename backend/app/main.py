@@ -145,6 +145,33 @@ async def startup_event():
     except Exception as dj_mig_err:
         logger.debug(f"Пропуск миграции Django на старте: {dj_mig_err}")
 
+    # 9. Автоматическая синхронизация служебных доменов установки (.env) с Timeweb/Cloudflare
+    try:
+        from app.services import domains as _dsvc_init
+
+        if os.path.isfile(_dsvc_init.REPO_ENV_PATH) and _dsvc_init.dns_token():
+            import threading as _threading_init
+
+            def _bg_sync_system_domains():
+                from app.db import SessionLocal as _SyncSessionLocal
+                _sdb = _SyncSessionLocal()
+                try:
+                    _res = _dsvc_init.sync_system_domains_dns(_sdb)
+                    logger.info(
+                        "Стартовая автосинхронизация доменов .env: шагов=%s, зон=%s, ошибок=%s",
+                        len(_res.get("steps") or []),
+                        _res.get("zones_imported", 0),
+                        len(_res.get("errors") or []),
+                    )
+                except Exception as _bg_err:
+                    logger.warning(f"Стартовая автосинхронизация доменов .env: {_bg_err}")
+                finally:
+                    _sdb.close()
+
+            _threading_init.Thread(target=_bg_sync_system_domains, daemon=True).start()
+    except Exception as _init_dom_err:
+        logger.debug(f"Пропуск стартовой синхронизации доменов: {_init_dom_err}")
+
 
 # Настройка CORS.
 # Wildcard-источник ("*") несовместим с allow_credentials=True по спецификации

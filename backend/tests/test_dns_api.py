@@ -244,3 +244,47 @@ def test_pagination_is_bounded():
                                for i in range(dns_api.MAX_PAGES + 5)])
     cf.zones()
     assert len(cf.requests) == dns_api.MAX_PAGES
+
+
+def test_timeweb_upsert_handles_nested_data_and_subdomain_registration():
+    calls = []
+
+    class _MockTimeweb(dns_api.TimewebDns):
+        def _call(self, method, path, **kw):
+            calls.append((method, path, kw))
+            if method == "GET" and path == "/domains":
+                return {"domains": [{"fqdn": "byteburners.ru"}]}
+            if method == "GET" and path == "/domains/byteburners.ru/dns-records":
+                return {
+                    "dns_records": [
+                        {"id": 101, "type": "A", "data": {"subdomain": "mail", "value": "10.0.0.5"}},
+                        {"id": 102, "type": "A", "data": {"subdomain": "minio", "value": "192.168.31.26"}},
+                    ]
+                }
+            if method == "POST" and path == "/domains/byteburners.ru/dns-records":
+                body = kw.get("json") or {}
+                # Эмулируем требование сначала зарегистрировать поддомен home
+                if body.get("subdomain") == "home" and not any(
+                    c[0] == "POST" and c[1] == "/domains/byteburners.ru/subdomains/home" for c in calls
+                ):
+                    raise dns_api.DnsError("Timeweb ответил 404: Subdomain not found")
+                return {"dns_record": {"id": 201}}
+            return {}
+
+    tw = _MockTimeweb("tok")
+
+    # 1) Новый поддомен home — сначала ловит 404, сам создаёт /subdomains/home и повторяет POST
+    ok1, msg1 = tw.upsert("home.byteburners.ru", "A", "192.168.31.26")
+    assert ok1 is True and "создана" in msg1
+    assert any(c[0] == "POST" and c[1] == "/domains/byteburners.ru/subdomains/home" for c in calls)
+
+    # 2) Существующий поддомен mail с другим IP — удаляет id=101 и создаёт новую запись
+    ok2, msg2 = tw.upsert("mail.byteburners.ru", "A", "192.168.31.26")
+    assert ok2 is True and "обновлена" in msg2
+    assert any(c[0] == "DELETE" and c[1] == "/domains/byteburners.ru/dns-records/101" for c in calls)
+
+    # 3) Существующий поддомен minio с тем же самым IP — лишних DELETE/POST не делает
+    before_len = len(calls)
+    ok3, msg3 = tw.upsert("minio.byteburners.ru", "A", "192.168.31.26")
+    assert ok3 is True and "актуальна" in msg3
+    assert all(c[0] == "GET" for c in calls[before_len:])

@@ -203,30 +203,58 @@ class TimewebDnsAdapter(DnsProvider):
 
     def list_records(self, zone: str) -> List[DnsRecord]:
         zone_clean = normalize_fqdn(zone)
-        payload = self._request(
-            "GET",
-            f"/domains/{zone_clean}/dns-records",
-            operation="list_records",
-            zone=zone_clean,
-        ) or {}
-        items = payload.get("dns_records") or []
         parsed: List[DnsRecord] = []
-        for item in items:
-            rec = self._parse_record(zone_clean, item)
-            if rec is not None:
-                parsed.append(rec)
+        total_attempts = 0
+        for page in range(self.MAX_PAGES):
+            payload = self._request(
+                "GET",
+                f"/domains/{zone_clean}/dns-records",
+                operation="list_records",
+                zone=zone_clean,
+                params={"limit": self.PER_PAGE, "offset": page * self.PER_PAGE},
+            ) or {}
+            total_attempts += self.last_attempts
+            items = payload.get("dns_records") or []
+            for item in items:
+                rec = self._parse_record(zone_clean, item)
+                if rec is not None:
+                    parsed.append(rec)
+            if len(items) < self.PER_PAGE:
+                break
+        self.last_attempts = max(1, total_attempts)
         return parsed
 
     def create_record(self, zone: str, record: DnsRecord) -> DnsRecord:
         zone_clean = normalize_fqdn(zone)
         body = self._build_payload(record)
-        resp = self._request(
-            "POST",
-            f"/domains/{zone_clean}/dns-records",
-            operation="create_record",
-            zone=zone_clean,
-            json_body=body,
-        ) or {}
+        try:
+            resp = self._request(
+                "POST",
+                f"/domains/{zone_clean}/dns-records",
+                operation="create_record",
+                zone=zone_clean,
+                json_body=body,
+            ) or {}
+        except (DnsZoneNotFoundError, DnsProviderApiError) as err:
+            if record.subdomain and record.subdomain != "@" and getattr(err, "status_code", None) in (400, 404, 422):
+                try:
+                    self._request(
+                        "POST",
+                        f"/domains/{zone_clean}/subdomains/{record.subdomain}",
+                        operation="create_subdomain",
+                        zone=zone_clean,
+                    )
+                except Exception:
+                    pass
+                resp = self._request(
+                    "POST",
+                    f"/domains/{zone_clean}/dns-records",
+                    operation="create_record",
+                    zone=zone_clean,
+                    json_body=body,
+                ) or {}
+            else:
+                raise
         dns_rec = resp.get("dns_record") if isinstance(resp.get("dns_record"), dict) else resp
         new_id = dns_rec.get("id") if isinstance(dns_rec, dict) else None
         return record.with_remote_id(str(new_id) if new_id is not None else record.remote_id)

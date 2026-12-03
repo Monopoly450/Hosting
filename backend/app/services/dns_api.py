@@ -195,8 +195,49 @@ class TimewebDns(DnsProvider):
         return self._zones
 
     def _records(self, zone: str) -> list:
-        data = self._call("GET", f"/domains/{zone}/dns-records") or {}
-        return data.get("dns_records") or []
+        records = []
+        for page in range(MAX_PAGES):
+            data = self._call(
+                "GET",
+                f"/domains/{zone}/dns-records",
+                params={"limit": self.PER_PAGE, "offset": page * self.PER_PAGE},
+            ) or {}
+            chunk = data.get("dns_records") or []
+            records.extend(chunk)
+            if len(chunk) < self.PER_PAGE:
+                break
+        return records
+
+    @staticmethod
+    def _extract_sub_and_val(rec: dict, zone: str) -> tuple:
+        nested = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+        sub_raw = nested.get("subdomain")
+        if sub_raw is None:
+            sub_raw = rec.get("subdomain")
+        sub = (str(sub_raw).strip().strip(".").lower() if sub_raw else "") or "@"
+        if sub == zone:
+            sub = "@"
+        elif sub.endswith("." + zone):
+            sub = sub[: -(len(zone) + 1)] or "@"
+        val = nested.get("value")
+        if val is None:
+            val = rec.get("value") or ""
+        return sub, str(val).strip()
+
+    def _create_with_subdomain_fallback(self, zone: str, sub: str, body: dict):
+        try:
+            self._call("POST", f"/domains/{zone}/dns-records", json=body)
+        except DnsError as err:
+            if sub != "@":
+                # В части конфигураций Timeweb требует сначала зарегистрировать
+                # поддомен через /domains/{zone}/subdomains/{sub}.
+                try:
+                    self._call("POST", f"/domains/{zone}/subdomains/{sub}")
+                except DnsError:
+                    pass
+                self._call("POST", f"/domains/{zone}/dns-records", json=body)
+            else:
+                raise err
 
     def upsert(self, fqdn: str, rtype: str, value: str):
         zone = self.zone_for(fqdn)
@@ -208,16 +249,22 @@ class TimewebDns(DnsProvider):
             body["subdomain"] = sub
 
         for rec in self._records(zone):
-            same_type = (rec.get("type") == rtype)
-            rec_sub = rec.get("subdomain") or "@"
+            same_type = str(rec.get("type") or "").upper() == rtype.upper()
+            rec_sub, rec_val = self._extract_sub_and_val(rec, zone)
             if same_type and rec_sub == sub:
+                if rec_val == str(value).strip():
+                    return True, f"запись {rtype} {fqdn} уже актуальна в Timeweb"
                 rid = rec.get("id")
-                # У Timeweb нет частичного обновления записи — пересоздаём.
-                self._call("DELETE", f"/domains/{zone}/dns-records/{rid}")
-                self._call("POST", f"/domains/{zone}/dns-records", json=body)
+                try:
+                    self._call("DELETE", f"/domains/{zone}/dns-records/{rid}")
+                except DnsError:
+                    # Fallback на v2 с полным FQDN, если v1 не принял удаление поддомена
+                    with _client(self._headers()) as c:
+                        c.request("DELETE", f"https://api.timeweb.cloud/api/v2/domains/{fqdn}/dns-records/{rid}")
+                self._create_with_subdomain_fallback(zone, sub, body)
                 return True, f"запись {rtype} {fqdn} обновлена в Timeweb"
 
-        self._call("POST", f"/domains/{zone}/dns-records", json=body)
+        self._create_with_subdomain_fallback(zone, sub, body)
         return True, f"запись {rtype} {fqdn} создана в Timeweb"
 
 
