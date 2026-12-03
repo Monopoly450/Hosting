@@ -106,7 +106,11 @@ install -d -o root -g root -m 0700 /var/lib/aegis
 
 # Unit пересоздаётся при каждом upgrade. ExecStop не отсоединит loop, если
 # деактивация VG не удалась из-за всё ещё открытого тома.
-log "Настройка службы автоподключения loop-устройства с Direct I/O..."
+# Direct I/O намеренно отключён (--direct-io=off): на 512-байтном loop поверх
+# 4K-блоков ext4 и виртуальных дисков Hyper-V VHDX (Ubuntu 24.04, ядро 6.8)
+# чтение хвоста разреженного образа при сканировании LVM вызывает ошибки
+# O_DIRECT ("I/O error, dev loop0, sector ... op 0x0:(READ)").
+log "Настройка службы автоподключения loop-устройства (buffered I/O)..."
 cat <<'EOF' > /etc/systemd/system/aegis-lvm-loop.service
 [Unit]
 Description=Setup loop device for Aegis LVM Storage
@@ -116,7 +120,7 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/bash -c "(losetup -j /var/lib/aegis/lvm-storage.img | grep -q . || losetup -fP --direct-io=on /var/lib/aegis/lvm-storage.img) && udevadm settle && (vgchange -ay vg-aegis || true)"
+ExecStart=/bin/bash -c 'if ! losetup -j /var/lib/aegis/lvm-storage.img | grep -q .; then losetup -fP --direct-io=off /var/lib/aegis/lvm-storage.img; fi; LOOP_DEV=$$(losetup -j /var/lib/aegis/lvm-storage.img | cut -d: -f1 | head -n1); if [ -n "$$LOOP_DEV" ]; then losetup --direct-io=off "$$LOOP_DEV" || true; fi; udevadm settle && (vgchange -ay vg-aegis || true)'
 ExecStop=/bin/bash -c 'if vgs vg-aegis >/dev/null 2>&1; then vgchange -an vg-aegis || exit 1; fi; LOOP_DEV=$$(losetup -j /var/lib/aegis/lvm-storage.img | cut -d: -f1 | head -n1); if [ -n "$$LOOP_DEV" ]; then losetup -d "$$LOOP_DEV"; fi'
 
 [Install]
@@ -159,6 +163,8 @@ LOOP_COUNT=$(printf '%s\n' "$LOOP_LINES" | awk -F: 'NF {count++} END {print coun
 LOOP_DEV=$(printf '%s\n' "$LOOP_LINES" | awk -F: 'NR == 1 {print $1}')
 [ "$LOOP_COUNT" -eq 1 ] && [ -n "$LOOP_DEV" ] || \
     error "Для $IMAGE ожидался ровно один loop, найдено: $LOOP_COUNT."
+# Переводим уже подключённый loop в buffered-режим на лету (без остановки VG и ребута).
+losetup --direct-io=off "$LOOP_DEV" || true
 
 if vgs "$VG" &>/dev/null; then
     PV_COUNT=$(pvs --noheadings -o vg_name | awk -v vg="$VG" '$1 == vg {count++} END {print count+0}')

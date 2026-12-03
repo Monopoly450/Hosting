@@ -111,6 +111,18 @@ def test_lvm_rollout_checks_use_supported_release_selector():
             assert "-l release=openebs-lvm" in command
 
 
+def test_lvm_loop_disables_direct_io_for_4k_hyperv_sparse_backing():
+    """На Ubuntu 24.04 (Linux 6.8) поверх 4K VHDX/ext4 разреженный образ с
+    Direct I/O на 512-байтном loop0 даёт 'I/O error, dev loop0, sector ...
+    op 0x0:(READ)' при каждом сканировании LVM. Служба и скрипт обновления
+    должны явно выключать Direct I/O (--direct-io=off), в том числе на лету
+    для уже подключённого loop0."""
+    lvm = _lvm_sh()
+    assert "--direct-io=on" not in lvm
+    assert "losetup -fP --direct-io=off /var/lib/aegis/lvm-storage.img" in lvm
+    assert 'losetup --direct-io=off "$LOOP_DEV"' in lvm
+
+
 def test_installer_no_longer_mentions_cloudflare():
     """Туннель и выбор DNS-провайдера убраны из установщика по просьбе
     владельца: настройка требовала похода в чужую панель и ничего не давала
