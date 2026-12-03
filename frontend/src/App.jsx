@@ -1235,6 +1235,7 @@ const App = () => {
       )}
 
               {showCreateVM && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowCreateVM(false)}>
                   <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                     <div className="slide-over-header">
@@ -1466,6 +1467,7 @@ const App = () => {
                     </form>
                   </div>
                 </div>
+                </Portal>
               )}
 
     </div>
@@ -1513,6 +1515,7 @@ const ChangePasswordModal = ({ onClose }) => {
   };
 
   return (
+    <Portal>
     <div className="slide-over-overlay" onClick={onClose}>
       <div className="slide-over-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '400px' }}>
         <div className="slide-over-header">
@@ -1564,6 +1567,7 @@ const ChangePasswordModal = ({ onClose }) => {
         </form>
       </div>
     </div>
+    </Portal>
   );
 };
 
@@ -1638,6 +1642,7 @@ const TwoFactorModal = ({ onClose }) => {
   };
 
   return (
+    <Portal>
     <div className="slide-over-overlay" onClick={onClose}>
       <div className="slide-over-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '440px' }}>
         <div className="slide-over-header">
@@ -1715,6 +1720,7 @@ const TwoFactorModal = ({ onClose }) => {
         </div>
       </div>
     </div>
+    </Portal>
   );
 };
 

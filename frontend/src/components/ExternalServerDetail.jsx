@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, RefreshCw, Cpu, HardDrive, ShieldAlert, Terminal, Activity, Layers, ListFilter } from 'lucide-react';
+import Portal from './Portal';
 
 const ExternalServerDetail = ({ serverId, onClose }) => {
   const [data, setData] = useState(null);
@@ -110,6 +111,7 @@ const ExternalServerDetail = ({ serverId, onClose }) => {
 
   if (loading && !data) {
     return (
+      <Portal>
       <div className="console-modal-backdrop">
         <div className="console-container" style={{ maxWidth: '600px', padding: '40px', textAlign: 'center' }}>
           <div className="spinner" style={{ margin: '0 auto 20px' }} />
@@ -119,11 +121,13 @@ const ExternalServerDetail = ({ serverId, onClose }) => {
           </p>
         </div>
       </div>
+      </Portal>
     );
   }
 
   if (error && !data) {
     return (
+      <Portal>
       <div className="console-modal-backdrop">
         <div className="console-container" style={{ maxWidth: '500px', padding: '40px', textAlign: 'center', color: 'var(--danger)' }}>
           <ShieldAlert size={44} style={{ margin: '0 auto 15px' }} />
@@ -135,6 +139,7 @@ const ExternalServerDetail = ({ serverId, onClose }) => {
           </div>
         </div>
       </div>
+      </Portal>
     );
   }
 
@@ -145,6 +150,7 @@ const ExternalServerDetail = ({ serverId, onClose }) => {
   };
 
   return (
+    <Portal>
     <div className="console-modal-backdrop">
       <div className="console-container" style={{ width: '95vw', maxWidth: '1000px', height: '85vh', display: 'flex', flexDirection: 'column' }}>
         
@@ -483,6 +489,7 @@ const ExternalServerDetail = ({ serverId, onClose }) => {
 
       </div>
     </div>
+    </Portal>
   );
 };
 

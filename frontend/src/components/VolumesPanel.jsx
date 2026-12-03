@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { HardDrive, Plus, Trash2, Link2, Unlink, Info, X } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import Portal from './Portal';
 import NetworkDiskStatus from './NetworkDiskStatus';
 import OperationProgressBar from './OperationProgressBar';
 import { networkDiskState } from '../utils/networkDisks';
@@ -266,6 +267,7 @@ export default function VolumesPanel() {
             )}
 
             {showCreateModal && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowCreateModal(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -330,9 +332,11 @@ export default function VolumesPanel() {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
 
             {showAttachModal && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowAttachModal(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -380,6 +384,7 @@ export default function VolumesPanel() {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
         </div>
     );

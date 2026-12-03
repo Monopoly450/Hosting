@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip as RechartsTooltip } from 'recharts';
 import CustomSelect from './CustomSelect';
+import Portal from './Portal';
 import OperationProgressBar from './OperationProgressBar';
 
 const STACKS = [
@@ -698,6 +699,7 @@ export default function DeploymentsPanel() {
 
             {/* ПОДРОБНАЯ ПАНЕЛЬ КОНСОЛИ ДЕПЛОЯ (Drawer/Slide-over) */}
             {selectedDep && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setSelectedDep(null)}>
                     <div className="slide-over-content" style={{ maxWidth: '800px', width: '100%' }} onClick={e => e.stopPropagation()}>
 
@@ -975,10 +977,12 @@ export default function DeploymentsPanel() {
                         </div>
                     </div>
                 </div>
+                </Portal>
             )}
 
             {/* СОЗДАНИЕ НОВОГО ДЕПЛОЯ */}
             {showCreate && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowCreate(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -1049,6 +1053,7 @@ export default function DeploymentsPanel() {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
         </div>
     );

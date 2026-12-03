@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, Server, ShieldAlert, Key, Network, ArrowRight } from 'lucide-react';
+import Portal from './Portal';
 
 const ConnectServerModal = ({ onClose, onSuccess }) => {
   const [name, setName] = useState('');
@@ -62,6 +63,7 @@ const ConnectServerModal = ({ onClose, onSuccess }) => {
   };
 
   return (
+    <Portal>
     <div className="slide-over-overlay" onClick={onClose}>
       <div className="slide-over-content" onClick={e => e.stopPropagation()}>
         <div className="slide-over-header">
@@ -250,6 +252,7 @@ const ConnectServerModal = ({ onClose, onSuccess }) => {
         </form>
       </div>
     </div>
+    </Portal>
   );
 };
 

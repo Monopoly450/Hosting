@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Mail, Plus, Trash2, Key, Info, Copy, X } from 'lucide-react';
+import Portal from './Portal';
+import OperationProgressBar from './OperationProgressBar';
 
 export default function MailPanel() {
     const [mailboxes, setMailboxes] = useState([]);
@@ -264,6 +266,7 @@ export default function MailPanel() {
             </div>
 
             {showCreateModal && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowCreateModal(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -302,6 +305,13 @@ export default function MailPanel() {
                                         placeholder="Сложный пароль"
                                     />
                                 </div>
+                                {submitting && (
+                                    <OperationProgressBar
+                                        active={true}
+                                        label="Создание почтового ящика и настройка хранилища писем..."
+                                        style={{ marginTop: '12px' }}
+                                    />
+                                )}
                             </div>
 
                             <div className="slide-over-actions">
@@ -315,6 +325,7 @@ export default function MailPanel() {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
         </div>
     );

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Settings, X, AlertTriangle } from 'lucide-react';
 import DiskStorageNotice from './DiskStorageNotice';
+import Portal from './Portal';
 import { quantityGi, settingsError } from '../utils/vmSettings';
 
 const VMEditModal = ({ vm, onClose, onSaveSuccess }) => {
@@ -40,6 +41,7 @@ const VMEditModal = ({ vm, onClose, onSaveSuccess }) => {
   };
 
   return (
+    <Portal>
     <div className="console-modal-backdrop">
       <div className="console-container" style={{ maxWidth: '500px' }}>
         <div className="console-header">
@@ -138,6 +140,7 @@ const VMEditModal = ({ vm, onClose, onSaveSuccess }) => {
         </form>
       </div>
     </div>
+    </Portal>
   );
 };
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import RFB from '@novnc/novnc';
 import { X, RefreshCw, AlertCircle, Monitor } from 'lucide-react';
+import Portal from './Portal';
 
 const VncConsole = ({ name, username, password, onClose, isInline = false }) => {
   const canvasContainerRef = useRef(null);
@@ -200,6 +201,7 @@ const VncConsole = ({ name, username, password, onClose, isInline = false }) => 
   }
 
   return (
+    <Portal>
     <div className="console-modal-backdrop">
       <div className="console-container">
         <div className="console-header">
@@ -259,6 +261,7 @@ const VncConsole = ({ name, username, password, onClose, isInline = false }) => 
         </div>
       </div>
     </div>
+    </Portal>
   );
 };
 

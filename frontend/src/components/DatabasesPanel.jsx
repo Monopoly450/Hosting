@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Database, Plus, Trash2, Key, Info, Copy, Eye, EyeOff, X, Link2, Unlink, Plug, ArrowLeft, Terminal, Code2, Server, Check, User, Activity, Play, FileSpreadsheet, HardDrive, Cpu, RefreshCw, Download } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import Portal from './Portal';
 import OperationProgressBar from './OperationProgressBar';
 
 export default function DatabasesPanel() {
@@ -1068,6 +1069,7 @@ export default function DatabasesPanel() {
             )}
 
             {showCreateModal && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowCreateModal(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -1129,9 +1131,11 @@ export default function DatabasesPanel() {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
 
             {showBindModal && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowBindModal(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -1172,6 +1176,7 @@ export default function DatabasesPanel() {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
         </div>
     );

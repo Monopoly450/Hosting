@@ -525,14 +525,15 @@ const ClusterPanel = ({ vms, onRefreshVms }) => {
 
       {/* Slide-over Side Panel for Cluster Creation */}
       {showCreate && (
+        <Portal>
         <div className="slide-over-overlay" onClick={() => setShowCreate(false)}>
           <div className="slide-over-content" onClick={e => e.stopPropagation()}>
             <div className="slide-over-header">
               <h2>Создание нового кластера</h2>
-              <button className="btn-icon" onClick={() => setShowCreate(false)}><X size={20} /></button>
+              <button className="btn-close" onClick={() => setShowCreate(false)} type="button"><X size={18} /></button>
             </div>
             
-            <form onSubmit={handleCreateCluster} style={{ display: 'flex', flexDirection: 'column', height: 'calc(100% - 77px)' }}>
+            <form onSubmit={handleCreateCluster}>
               <div className="slide-over-body">
                 {/* Ресурсы хоста — до отправки формы, а не после отказа.
                     Кластер запрашивает СУММУ всех своих ВМ: по отдельности
@@ -867,7 +868,7 @@ const ClusterPanel = ({ vms, onRefreshVms }) => {
               </div>
 
               <div className="slide-over-actions">
-                <button type="button" className="btn" onClick={() => setShowCreate(false)}>Отмена</button>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowCreate(false)}>Отмена</button>
                 <button type="submit" className="btn btn-primary" disabled={!clusterName || clusterVms.length === 0}>
                   Создать и Запустить
                 </button>
@@ -875,6 +876,7 @@ const ClusterPanel = ({ vms, onRefreshVms }) => {
             </form>
           </div>
         </div>
+        </Portal>
       )}
 
       {showAttach && (

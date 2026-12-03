@@ -1125,7 +1125,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   display: flex;
   justify-content: center;
   align-items: center;
-  z-index: 1000;
+  z-index: 1200;
   padding: 16px;
   animation: fadeIn var(--transition-fast) forwards;
 }
@@ -1184,26 +1184,43 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 .slide-over-overlay {
   position: fixed;
   inset: 0;
+  width: 100vw;
+  height: 100vh;
   background-color: rgba(15, 16, 40, 0.5);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   display: flex;
   justify-content: flex-end;
-  z-index: 1000;
+  z-index: 1200;
   animation: fadeIn 0.2s ease-out;
 }
 .slide-over-content {
   background-color: var(--bg-surface);
   width: 100%;
-  max-width: 500px;
-  height: 100%;
-  box-shadow: var(--shadow-xl);
-  border-left: 1px solid var(--border-subtle);
+  max-width: 520px;
+  height: 100vh;
+  max-height: 100vh;
+  box-shadow: -16px 0 48px rgba(15, 23, 42, 0.22);
+  border-left: 1px solid var(--border-default);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   animation: slideInRight var(--transition-slow) cubic-bezier(0.16, 1, 0.3, 1);
 }
-.slide-over-body { flex: 1; overflow-y: auto; padding: 24px; }
+.slide-over-content > form:not(.slide-over-body) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  height: auto !important;
+}
+.slide-over-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px;
+}
 .slide-over-header {
   /* min-height, а не height: у части панелей под заголовком есть вторая строка
      (репозиторий и ветка деплоя) — при жёсткой высоте она вылезала за рамку.
@@ -1231,7 +1248,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   display: flex;
   justify-content: center;
   align-items: center;
-  z-index: 1000;
+  z-index: 1200;
   animation: fadeIn 0.2s ease-out;
 }
 .console-container {
@@ -1282,6 +1299,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 }
 
 .slide-over-actions {
+  flex-shrink: 0;
   padding: 18px 24px;
   border-top: 1px solid var(--border-subtle);
   display: flex;
@@ -1570,9 +1588,9 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 
 /* =========================== Animations =========================== */
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-@keyframes fadeInUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes slideUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes slideInRight { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes fadeInUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes slideUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: none; } }
+@keyframes slideInRight { from { transform: translateX(100%); } to { transform: none; } }
 @keyframes slideInLeft { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: translateX(0); } }
 @keyframes modalPop { from { opacity: 0; transform: scale(0.94) translateY(12px); } to { opacity: 1; transform: scale(1) translateY(0); } }
 @keyframes modal-appear { from { opacity: 0; transform: scale(0.95) translateY(10px); } to { opacity: 1; transform: scale(1) translateY(0); } }
@@ -1818,9 +1836,10 @@ body,
     box-shadow 160ms ease;
 }
 
-/* View / Tab Page Entrance */
+/* View / Tab Page Entrance — без fill-mode forwards/both и с transform: none в конце,
+   чтобы контейнер вкладки никогда не создавал containing block для position: fixed! */
 .tab-view-enter {
-  animation: tabViewEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tabViewEnter 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes tabViewEnter {
   from {
@@ -1829,14 +1848,14 @@ body,
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 @keyframes selectPop {
   0% { transform: scale(0.95); }
   55% { transform: scale(1.025); }
-  100% { transform: scale(1); }
+  100% { transform: none; }
 }
 
 @keyframes optionSlideIn {

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { FolderOpen, Plus, Trash2, Key, Info, Copy, Eye, EyeOff, Upload, Download, ArrowLeft, File, X, Check, Server, Code2, Terminal, Plug, HardDrive, FileText, FileImage, FileArchive, FileVideo, ExternalLink } from 'lucide-react';
+import Portal from './Portal';
 import OperationProgressBar from './OperationProgressBar';
 
 export default function S3Panel() {
@@ -623,6 +624,7 @@ export default function S3Panel() {
             )}
 
             {showCreateModal && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowCreateModal(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -672,6 +674,7 @@ export default function S3Panel() {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
         </div>
     );

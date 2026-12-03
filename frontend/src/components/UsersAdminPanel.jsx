@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Pencil, Trash2 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import Portal from './Portal';
 
 export default function UsersAdminPanel({ apiToken, apiUrl }) {
     const [users, setUsers] = useState([]);
@@ -238,6 +239,7 @@ export default function UsersAdminPanel({ apiToken, apiUrl }) {
             )}
 
             {showCreateModal && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setShowCreateModal(false)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -349,9 +351,11 @@ export default function UsersAdminPanel({ apiToken, apiUrl }) {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
 
             {editingUser && (
+                <Portal>
                 <div className="slide-over-overlay" onClick={() => setEditingUser(null)}>
                     <div className="slide-over-content" onClick={e => e.stopPropagation()}>
                         <div className="slide-over-header">
@@ -433,6 +437,7 @@ export default function UsersAdminPanel({ apiToken, apiUrl }) {
                         </form>
                     </div>
                 </div>
+                </Portal>
             )}
         </div>
     );

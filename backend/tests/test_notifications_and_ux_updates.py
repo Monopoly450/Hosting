@@ -348,3 +348,25 @@ def test_collect_active_tasks_tracks_vm_import_and_deployments(sqlite_db, monkey
     assert len(active) == 1
     assert active[0]["title"] == "Импорт образа ВМ «nnnn»"
     assert active[0]["progress"] == 12.1
+
+
+def test_all_slide_overs_and_modals_are_wrapped_in_portal():
+    """Все боковые панели (.slide-over-overlay) и модалки (.modal-overlay, .console-modal-backdrop)
+    обязаны рендериться через <Portal>, иначе любой transform у родителя ломает position: fixed."""
+    import glob
+    import re
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    jsx_files = glob.glob(os.path.join(repo_root, "frontend/src/**/*.jsx"), recursive=True)
+    assert jsx_files
+
+    overlay_re = re.compile(r'className="(?:slide-over-overlay|modal-overlay|console-modal-backdrop)"')
+    for path in jsx_files:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        for idx, line in enumerate(lines):
+            if overlay_re.search(line):
+                prev_window = "".join(lines[max(0, idx - 3): idx + 1])
+                assert "<Portal>" in prev_window, (
+                    f"{os.path.relpath(path, repo_root)}:{idx + 1} использует fixed-оверлей без <Portal>"
+                )
