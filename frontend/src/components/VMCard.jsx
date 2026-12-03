@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Square, RotateCw, Monitor, Cpu, HardDrive, Network, Trash2, Copy, X } from 'lucide-react';
+import { Play, Square, RotateCw, Monitor, Cpu, HardDrive, Network, Trash2, Copy, X, AlertTriangle } from 'lucide-react';
 import Portal from './Portal';
 
 const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
@@ -54,11 +54,12 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
     try {
       const response = await fetch(`/api/vms/${vm.name}/${action}`, { method: 'POST' });
       if (!response.ok) {
-        const err = await response.json();
+        const err = await response.json().catch(() => ({}));
         throw new Error(err.detail || `Ошибка ${action}`);
       }
       if (onActionSuccess) onActionSuccess();
     } catch (err) {
+      if (onActionSuccess) onActionSuccess();
       alert(`Ошибка: ${err.message}`);
     } finally {
       setActionLoading(null);
@@ -128,9 +129,9 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
 
   const getBadgeClass = (status) => {
     if (status === 'Running') return isReady ? 'badge-success' : 'badge-warning';
-    if (status === 'Stopped') return 'badge-danger';
+    if (status === 'Stopped' || status === 'Error') return 'badge-danger';
     if (status === 'Stopping') return 'badge-warning';
-    if (status === 'Starting' || status === 'Provisioning' || status === 'Scheduled') return 'badge-info animate-pulse';
+    if (status === 'Starting' || status === 'Provisioning' || status === 'Scheduled' || status === 'Scheduling') return 'badge-info animate-pulse';
     return 'badge-info';
   };
 
@@ -142,7 +143,7 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
     if (norm === 'importing') return `Импорт ${vm.import_progress || ''}`;
     if (norm === 'starting') return 'Запуск...';
     if (norm === 'stopping') return 'Выключение...';
-    if (norm === 'scheduled') return 'Планирование...';
+    if (norm === 'scheduled' || norm === 'scheduling') return 'Планирование...';
     if (norm === 'pending') return 'В очереди...';
     if (norm === 'error') return 'Ошибка';
     return status;
@@ -219,6 +220,12 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
 
       {/* Metrics or Import Progress */}
       <div style={{ flex: 1 }}>
+        {vm.status === 'Error' && vm.error_message && (
+          <div style={{ marginBottom: '16px', padding: '10px 12px', borderRadius: 'var(--radius-md)', background: 'var(--status-danger-bg)', color: 'var(--status-danger)', fontSize: '0.76rem', display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+            <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <span style={{ lineHeight: 1.4 }}>{vm.error_message}</span>
+          </div>
+        )}
         {vm.status === 'Importing' && (
           <div style={{ marginBottom: '16px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '6px' }}>
@@ -257,8 +264,8 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
 
       {/* Actions */}
       <div className="vm-card-actions" style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span className="text-muted" style={{ fontSize: '0.75rem' }}>
-          {isReady ? 'Доступно ➔' : vm.status === 'Stopped' ? 'Остановлена' : (vm.status === 'Stopping' ? 'Выключение...' : 'Загрузка...')}
+        <span className="text-muted" style={{ fontSize: '0.75rem', color: vm.status === 'Error' ? 'var(--status-danger)' : undefined }}>
+          {isReady ? 'Доступно ➔' : vm.status === 'Stopped' ? 'Остановлена' : vm.status === 'Error' ? 'Ошибка запуска' : (vm.status === 'Stopping' ? 'Выключение...' : 'Загрузка...')}
         </span>
         <div style={{ display: 'flex', gap: '8px' }}>
           <button
@@ -272,16 +279,26 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
           <button
             className="btn btn-secondary btn-icon"
             onClick={handleDelete}
-            disabled={vm.status !== 'Stopped' || actionLoading !== null}
-            title="Удалить можно только выключенную ВМ"
+            disabled={(vm.status !== 'Stopped' && vm.status !== 'Error') || actionLoading !== null}
+            title="Удалить можно выключенную ВМ или ВМ с ошибкой"
             style={{ 
-              color: vm.status !== 'Stopped' ? 'var(--text-muted)' : '#ef4444', 
-              borderColor: vm.status !== 'Stopped' ? 'var(--border-subtle)' : '#fee2e2',
-              cursor: vm.status !== 'Stopped' ? 'not-allowed' : 'pointer'
+              color: (vm.status !== 'Stopped' && vm.status !== 'Error') ? 'var(--text-muted)' : '#ef4444', 
+              borderColor: (vm.status !== 'Stopped' && vm.status !== 'Error') ? 'var(--border-subtle)' : '#fee2e2',
+              cursor: (vm.status !== 'Stopped' && vm.status !== 'Error') ? 'not-allowed' : 'pointer'
             }}
           >
             {actionLoading === 'delete' ? <span className="spinner"/> : <Trash2 size={14}/>}
           </button>
+          {vm.status === 'Error' && vm.desired_state === 'Running' && (
+            <button
+              className="btn btn-secondary btn-icon"
+              onClick={(e) => { e.stopPropagation(); handleAction('stop'); }}
+              disabled={actionLoading !== null}
+              title="Сбросить ошибку и выключить ВМ"
+            >
+              {actionLoading === 'stop' ? <span className="spinner"/> : <Square size={14}/>}
+            </button>
+          )}
           {vm.status !== 'Running' ? (
             <button 
               className="btn btn-primary"

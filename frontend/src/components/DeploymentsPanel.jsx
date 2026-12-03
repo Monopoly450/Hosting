@@ -1,5 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Rocket, Plus, Trash2, X, Github, GitBranch, ExternalLink, Copy, Check, Server, Cpu, Terminal, Package, RefreshCw, Activity, Settings, Calendar, Globe, Layers, Shield, Network } from 'lucide-react';
+import {
+    Rocket, Plus, Trash2, X, Github, GitBranch, ExternalLink, Copy, Check,
+    Server, Cpu, Terminal, Package, RefreshCw, Activity, Settings, Globe,
+    Layers, Network, HardDrive, Play, Square, AlertTriangle
+} from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip as RechartsTooltip } from 'recharts';
 import CustomSelect from './CustomSelect';
 
@@ -14,11 +18,46 @@ const STACKS = [
 
 const DEFAULT_PORTS = { compose: 3000, dockerfile: 8080, node: 3000, python: 8000, static: 80, custom: 3000 };
 
-// Деплой из маркетплейса не имеет ни репозитория, ни ветки: бэкенд пишет туда
-// синтетическое marketplace://<id> и прочерк. Без этой развилки в карточке
-// висела оранжевая «ссылка» в никуда и ветка «-» рядом с иконкой git.
 const isMarketplace = (d) => d.stack === 'marketplace';
 const marketplaceAppId = (d) => (d.repo_url || '').replace('marketplace://', '');
+
+export function getDeploymentStatusMeta(status, isBuildingOverride = false) {
+    if (isBuildingOverride) {
+        return { label: 'Сборка...', badgeClass: 'badge-warning animate-pulse' };
+    }
+    const norm = (status || '').toLowerCase();
+    if (norm === 'building' || norm === 'deploying') {
+        return { label: 'Сборка...', badgeClass: 'badge-warning animate-pulse' };
+    }
+    if (norm === 'running') {
+        return { label: 'Запущена', badgeClass: 'badge-success' };
+    }
+    if (norm === 'stopped') {
+        return { label: 'Остановлена', badgeClass: 'badge-danger' };
+    }
+    if (norm === 'starting') {
+        return { label: 'Запуск...', badgeClass: 'badge-info animate-pulse' };
+    }
+    if (norm === 'stopping') {
+        return { label: 'Выключение...', badgeClass: 'badge-warning' };
+    }
+    if (norm === 'provisioning') {
+        return { label: 'Создание...', badgeClass: 'badge-info animate-pulse' };
+    }
+    if (norm === 'importing') {
+        return { label: 'Импорт...', badgeClass: 'badge-info animate-pulse' };
+    }
+    if (norm === 'scheduled' || norm === 'scheduling') {
+        return { label: 'Планирование...', badgeClass: 'badge-info animate-pulse' };
+    }
+    if (norm === 'pending') {
+        return { label: 'В очереди...', badgeClass: 'badge-info animate-pulse' };
+    }
+    if (norm === 'error') {
+        return { label: 'Ошибка', badgeClass: 'badge-danger' };
+    }
+    return { label: status || 'Неизвестно', badgeClass: 'badge-info' };
+}
 
 export default function DeploymentsPanel() {
     const [deps, setDeps] = useState([]);
@@ -27,6 +66,7 @@ export default function DeploymentsPanel() {
     const [showCreate, setShowCreate] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [copied, setCopied] = useState(null);
+    const [vmPowerLoading, setVmPowerLoading] = useState(null);
 
     // Подробная консоль деплоя
     const [selectedDep, setSelectedDep] = useState(null);
@@ -34,8 +74,9 @@ export default function DeploymentsPanel() {
     const [logsContent, setLogsContent] = useState('');
     const [loadingLogs, setLoadingLogs] = useState(false);
     const [metricsHistory, setMetricsHistory] = useState([]);
+    const [liveVmMetrics, setLiveVmMetrics] = useState(null);
     const [loadingMetrics, setLoadingMetrics] = useState(false);
-    const [redeploying, setRedeploying] = useState(false);
+    const [redeployingId, setRedeployingId] = useState(null);
 
     // Форма создания
     const [name, setName] = useState('');
@@ -59,11 +100,6 @@ export default function DeploymentsPanel() {
             if (!res.ok) throw new Error((await res.json()).detail || 'Ошибка загрузки деплоев');
             const data = await res.json();
             setDeps(data);
-
-            // Если сейчас открыта панель управления конкретным деплоем, обновим объект
-            // в стейте. Обязательно через функциональную форму: обычное чтение
-            // selectedDep взялось бы из замыкания на момент запуска запроса, и ответ,
-            // прилетевший после закрытия панели, открывал бы её заново.
             setSelectedDep(prev => (prev ? data.find(d => d.id === prev.id) || prev : null));
             setError('');
         } catch (e) {
@@ -73,9 +109,6 @@ export default function DeploymentsPanel() {
         }
     };
 
-    // Пустой массив зависимостей важен: с [selectedDep] каждый ответ подставлял
-    // новый объект из JSON, эффект перезапускался и сразу дёргал fetchDeps снова —
-    // при открытой панели это был бесконечный цикл запросов вместо опроса раз в 5с.
     useEffect(() => {
         fetchDeps();
         const t = setInterval(fetchDeps, 5000);
@@ -129,19 +162,37 @@ export default function DeploymentsPanel() {
         }
     };
 
+    const handleVmPower = async (dep, action) => {
+        if (!dep.vm_name) return;
+        setVmPowerLoading(`${dep.id}-${action}`);
+        try {
+            const res = await fetch(`/api/vms/${dep.vm_name}/${action}`, { method: 'POST', headers: headers() });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.detail || `Ошибка ${action}`);
+            }
+            await fetchDeps();
+        } catch (e) {
+            alert(`Ошибка: ${e.message}`);
+            await fetchDeps();
+        } finally {
+            setVmPowerLoading(null);
+        }
+    };
+
     const handleRedeploy = async (id) => {
         if (!confirm('Пересобрать и перезапустить приложение? Система скачает свежий код из выбранной ветки GitHub.')) return;
-        setRedeploying(true);
+        setRedeployingId(id);
         try {
             const res = await fetch(`/api/deployments/${id}/redeploy`, { method: 'POST', headers: headers() });
             if (!res.ok) throw new Error((await res.json()).detail || 'Ошибка запуска передеплоя');
-            alert('Сборка запущена! Прогресс сборки можно смотреть во вкладке "Логи".');
+            await fetchDeps();
             setConsoleTab('logs');
             fetchLogs(id);
         } catch (e) {
             alert(`Ошибка: ${e.message}`);
         } finally {
-            setRedeploying(false);
+            setRedeployingId(null);
         }
     };
 
@@ -160,31 +211,93 @@ export default function DeploymentsPanel() {
         }
     };
 
-    const fetchMetrics = async (vmName) => {
+    const fetchMetrics = async (depObj, silent = false) => {
+        const vmName = depObj?.vm_name;
         if (!vmName) return;
-        setLoadingMetrics(true);
+        if (!silent) setLoadingMetrics(true);
+        const ramTotalMb = Math.max(1, (depObj.memory_gb || 2) * 1024);
+        const cpuCores = Math.max(1, depObj.cpu_cores || 2);
         try {
-            const res = await fetch(`/api/vms/${vmName}/metrics/history`, { headers: headers() });
-            if (!res.ok) throw new Error('Ошибка получения истории метрик');
-            const data = await res.json();
-            const formatted = data.map(item => ({
-                time: new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-                cpu: parseFloat(item.cpu_usage_percent.toFixed(1)),
-                memory: parseFloat(item.memory_usage_percent.toFixed(1)),
-            }));
-            setMetricsHistory(formatted);
+            const [histRes, liveRes] = await Promise.all([
+                fetch(`/api/vms/${vmName}/metrics/history?range_hours=1`, { headers: headers() }),
+                fetch(`/api/vms/${vmName}/metrics`, { headers: headers() }),
+            ]);
+
+            let liveCpuPct = depObj.cpu_usage_percent ?? null;
+            let liveMemMb = depObj.memory_usage_mb ?? null;
+            let liveMemPct = depObj.memory_usage_percent ?? null;
+
+            if (liveRes.ok) {
+                const liveJson = await liveRes.json();
+                if (liveJson && liveJson.cpu_milli !== undefined) {
+                    liveCpuPct = Math.min(100, Math.round(((liveJson.cpu_milli || 0) / (cpuCores * 1000)) * 1000) / 10);
+                    liveMemMb = Math.round((liveJson.memory_mb || 0) * 10) / 10;
+                    liveMemPct = Math.min(100, Math.round(((liveJson.memory_mb || 0) / ramTotalMb) * 1000) / 10);
+                    setLiveVmMetrics({
+                        cpuPct: liveCpuPct,
+                        memMb: liveMemMb,
+                        memPct: liveMemPct,
+                        cpuMilli: liveJson.cpu_milli || 0,
+                        status: liveJson.status || depObj.vm_status,
+                    });
+                }
+            }
+
+            if (histRes.ok) {
+                const data = await histRes.json();
+                const formatted = (Array.isArray(data) ? data : []).map((pt) => {
+                    const tsSec = Number(pt.timestamp || 0);
+                    const timeMs = tsSec > 1e12 ? tsSec : tsSec * 1000;
+                    const rawCpu = pt.cpu !== undefined ? Number(pt.cpu) : Number(pt.cpu_usage_percent || 0);
+                    const cpuNorm = Math.min(100, Math.max(0, Math.round((rawCpu / cpuCores) * 10) / 10));
+                    const memMbVal = pt.memory_mb !== undefined ? Number(pt.memory_mb) : 0;
+                    const memPctVal = pt.memory_usage_percent !== undefined
+                        ? Number(pt.memory_usage_percent)
+                        : Math.min(100, Math.round((memMbVal / ramTotalMb) * 1000) / 10);
+                    return {
+                        time: new Date(timeMs).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                        cpu: cpuNorm,
+                        memory: memPctVal,
+                        memoryMb: Math.round(memMbVal * 10) / 10,
+                    };
+                });
+
+                if (formatted.length > 0) {
+                    setMetricsHistory(formatted);
+                } else if (liveCpuPct !== null && (depObj.vm_status === 'Running' || depObj.status === 'Running' || depObj.status === 'Building')) {
+                    const nowLabel = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                    setMetricsHistory(prev => {
+                        const pt = { time: nowLabel, cpu: liveCpuPct || 0, memory: liveMemPct || 0, memoryMb: liveMemMb || 0 };
+                        const next = [...prev, pt].slice(-30);
+                        return next.length === 1 ? [pt, pt] : next;
+                    });
+                }
+            }
         } catch (err) {
-            console.error(err);
+            console.error('Error loading deployment metrics:', err);
         } finally {
-            setLoadingMetrics(false);
+            if (!silent) setLoadingMetrics(false);
         }
     };
 
-    const openConsole = (dep) => {
+    useEffect(() => {
+        if (!selectedDep || consoleTab !== 'metrics') return;
+        fetchMetrics(selectedDep, false);
+        const timer = setInterval(() => fetchMetrics(selectedDep, true), 5000);
+        return () => clearInterval(timer);
+    }, [selectedDep?.id, selectedDep?.vm_name, consoleTab]);
+
+    const openConsole = (dep, initialTab = 'overview') => {
         setSelectedDep(dep);
-        setConsoleTab('overview');
+        setConsoleTab(initialTab);
         setLogsContent('');
         setMetricsHistory([]);
+        setLiveVmMetrics(null);
+        if (initialTab === 'logs') {
+            fetchLogs(dep.id);
+        } else if (initialTab === 'metrics') {
+            fetchMetrics(dep, false);
+        }
     };
 
     const onTabChange = (tab) => {
@@ -192,7 +305,7 @@ export default function DeploymentsPanel() {
         if (tab === 'logs' && selectedDep) {
             fetchLogs(selectedDep.id);
         } else if (tab === 'metrics' && selectedDep) {
-            fetchMetrics(selectedDep.vm_name);
+            fetchMetrics(selectedDep, false);
         }
     };
 
@@ -203,16 +316,24 @@ export default function DeploymentsPanel() {
     };
 
     const statusBadge = (d) => {
-        if (d.status === 'Running') return <span className="badge badge-success"><span className="status-dot" /> Работает</span>;
-        if (d.status === 'Error') return <span className="badge badge-danger"><span className="status-dot" /> Ошибка</span>;
-        return <span className="badge badge-warning"><span className="status-dot" /> Разворачивается…</span>;
+        const meta = getDeploymentStatusMeta(d.status, redeployingId === d.id);
+        return (
+            <span className={`badge ${meta.badgeClass}`}>
+                <span className="status-dot" /> {meta.label}
+            </span>
+        );
     };
+
+    const effectiveCpuPct = liveVmMetrics?.cpuPct ?? selectedDep?.cpu_usage_percent ?? 0;
+    const effectiveMemPct = liveVmMetrics?.memPct ?? selectedDep?.memory_usage_percent ?? 0;
+    const effectiveMemMb = liveVmMetrics?.memMb ?? selectedDep?.memory_usage_mb ?? 0;
+    const selectedIsRunning = selectedDep && (selectedDep.vm_status === 'Running' || selectedDep.status === 'Running' || selectedDep.status === 'Building');
 
     return (
         <div className="panel-container">
             <div className="panel-header">
                 <div>
-                    <p className="panel-subtitle">Каждый деплой разворачивается на своей выделенной виртуальной машине</p>
+                    <p className="panel-subtitle">Каждое приложение разворачивается на собственной изолированной виртуальной машине</p>
                 </div>
                 <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
                     <Plus size={16} /> Новый деплой
@@ -230,75 +351,308 @@ export default function DeploymentsPanel() {
                     <p className="text-muted">Укажите репозиторий GitHub — система поднимет отдельную ВМ, склонирует код и запустит приложение.</p>
                 </div>
             ) : (
-                <div className="grid-cols-3 stagger">
-                    {deps.map(d => (
-                        <div key={d.id} className="glass-card accent-top" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                    <div className="connect-tile-icon" style={{ width: '40px', height: '40px' }}><Rocket size={20} /></div>
-                                    <div>
-                                        <div style={{ fontWeight: 700, color: 'var(--text-heading)', fontSize: '1.05rem' }}>{d.name}</div>
-                                        <div className="text-muted" style={{ fontSize: '0.75rem' }}>{d.stack_label}</div>
+                <div
+                    className="stagger"
+                    style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 460px), 1fr))',
+                        gap: '20px',
+                    }}
+                >
+                    {deps.map(d => {
+                        const vmRunning = d.vm_status === 'Running';
+                        const cpuPct = d.cpu_usage_percent ?? 0;
+                        const memPct = d.memory_usage_percent ?? 0;
+                        const memMb = d.memory_usage_mb ?? 0;
+                        return (
+                            <div
+                                key={d.id}
+                                className="glass-card accent-top"
+                                style={{
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '16px',
+                                    padding: '22px',
+                                }}
+                            >
+                                {/* Top Header */}
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
+                                        <div
+                                            className="connect-tile-icon"
+                                            style={{
+                                                width: '44px',
+                                                height: '44px',
+                                                borderRadius: '12px',
+                                                flexShrink: 0,
+                                                background: isMarketplace(d)
+                                                    ? 'rgba(16, 185, 129, 0.14)'
+                                                    : 'rgba(249, 115, 22, 0.14)',
+                                                color: isMarketplace(d)
+                                                    ? 'var(--status-success)'
+                                                    : 'var(--accent-primary)',
+                                            }}
+                                        >
+                                            {isMarketplace(d) ? <Package size={20} /> : <Rocket size={20} />}
+                                        </div>
+                                        <div style={{ minWidth: 0 }}>
+                                            <div style={{ fontWeight: 700, color: 'var(--text-heading)', fontSize: '1.12rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                {d.name}
+                                            </div>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '3px', fontSize: '0.76rem' }}>
+                                                <span style={{ padding: '2px 8px', borderRadius: '999px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                                    {d.stack_label}
+                                                </span>
+                                                <span className="text-muted">порт {d.app_port}</span>
+                                                {d.owner_username && (
+                                                    <span style={{ color: 'var(--accent-primary)', fontWeight: 500 }}>· 👤 {d.owner_username}</span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div style={{ flexShrink: 0 }}>
+                                        {statusBadge(d)}
                                     </div>
                                 </div>
-                                {statusBadge(d)}
-                            </div>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.82rem' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
-                                    {isMarketplace(d) ? (
-                                        <><Package size={14} /> <span>{marketplaceAppId(d)}</span></>
-                                    ) : (
-                                        <>
-                                            <Github size={14} />
-                                            <a href={d.repo_url} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-primary)', textDecoration: 'none', wordBreak: 'break-all' }}>
-                                                {d.repo_url.replace('https://', '')}
+                                {/* Error banner if VM failed (e.g. OOM) */}
+                                {d.status === 'Error' && d.status_reason && (
+                                    <div
+                                        style={{
+                                            padding: '10px 12px',
+                                            borderRadius: 'var(--radius-md)',
+                                            background: 'var(--status-danger-bg)',
+                                            color: 'var(--status-danger)',
+                                            fontSize: '0.78rem',
+                                            display: 'flex',
+                                            alignItems: 'flex-start',
+                                            gap: '8px',
+                                        }}
+                                    >
+                                        <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                                        <span>{d.status_reason}</span>
+                                    </div>
+                                )}
+
+                                {/* Source & URL Strip */}
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '10px',
+                                        padding: '12px 14px',
+                                        borderRadius: 'var(--radius-md)',
+                                        background: 'var(--bg-surface)',
+                                        border: '1px solid var(--border-subtle)',
+                                        fontSize: '0.82rem',
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)', minWidth: 0 }}>
+                                            {isMarketplace(d) ? (
+                                                <>
+                                                    <Package size={14} color="var(--status-success)" />
+                                                    <span>Образ: <strong style={{ color: 'var(--text-heading)' }}>{marketplaceAppId(d)}</strong></span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Github size={14} style={{ flexShrink: 0 }} />
+                                                    <a
+                                                        href={d.repo_url}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        style={{ color: 'var(--accent-primary)', textDecoration: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}
+                                                    >
+                                                        {d.repo_url.replace('https://', '')}
+                                                    </a>
+                                                </>
+                                            )}
+                                        </div>
+                                        {!isMarketplace(d) && (
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: 'var(--font-mono)', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                                <GitBranch size={12} /> {d.branch}
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    {d.app_url && (
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
+                                            <Globe size={14} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
+                                            <a
+                                                href={d.app_url}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                style={{
+                                                    flex: 1,
+                                                    minWidth: 0,
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis',
+                                                    whiteSpace: 'nowrap',
+                                                    fontFamily: 'var(--font-mono)',
+                                                    fontSize: '0.8rem',
+                                                    color: 'var(--text-heading)',
+                                                    textDecoration: 'none',
+                                                    fontWeight: 600,
+                                                }}
+                                            >
+                                                {d.app_url}
                                             </a>
-                                        </>
+                                            <button
+                                                type="button"
+                                                className="btn-icon"
+                                                onClick={() => copy(d.app_url, `url-${d.id}`)}
+                                                title="Скопировать ссылку"
+                                            >
+                                                {copied === `url-${d.id}` ? <Check size={14} color="var(--status-success)" /> : <Copy size={14} />}
+                                            </button>
+                                            <a
+                                                href={d.app_url}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className="btn btn-secondary btn-sm"
+                                                style={{ padding: '4px 10px', fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}
+                                            >
+                                                <ExternalLink size={12} /> Открыть
+                                            </a>
+                                        </div>
                                     )}
                                 </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
-                                    {isMarketplace(d)
-                                        ? <><Network size={14} /> порт {d.app_port}</>
-                                        : <><GitBranch size={14} /> {d.branch} · порт {d.app_port}</>}
+
+                                {/* VM Resources & Live Load */}
+                                <div
+                                    style={{
+                                        display: 'grid',
+                                        gridTemplateColumns: 'repeat(4, 1fr)',
+                                        gap: '8px',
+                                        padding: '10px 12px',
+                                        borderRadius: 'var(--radius-md)',
+                                        background: 'var(--bg-surface)',
+                                        border: '1px solid var(--border-subtle)',
+                                        textAlign: 'center',
+                                    }}
+                                >
+                                    <div>
+                                        <div className="text-muted" style={{ fontSize: '0.68rem' }}>ВМ</div>
+                                        <div style={{ fontWeight: 600, fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.vm_name || ''}>
+                                            {d.vm_name || '—'}
+                                        </div>
+                                    </div>
+                                    <div style={{ borderLeft: '1px solid var(--border-subtle)' }}>
+                                        <div className="text-muted" style={{ fontSize: '0.68rem' }}>IP</div>
+                                        <div style={{ fontWeight: 600, fontSize: '0.8rem', fontFamily: 'var(--font-mono)' }}>
+                                            {d.ip || '—'}
+                                        </div>
+                                    </div>
+                                    <div style={{ borderLeft: '1px solid var(--border-subtle)' }}>
+                                        <div className="text-muted" style={{ fontSize: '0.68rem' }}>CPU / ОЗУ</div>
+                                        <div style={{ fontWeight: 600, fontSize: '0.8rem' }}>
+                                            {d.cpu_cores} яд. · {d.memory_gb} ГБ
+                                        </div>
+                                    </div>
+                                    <div style={{ borderLeft: '1px solid var(--border-subtle)' }}>
+                                        <div className="text-muted" style={{ fontSize: '0.68rem' }}>Диск</div>
+                                        <div style={{ fontWeight: 600, fontSize: '0.8rem' }}>
+                                            {d.disk_gb} ГБ
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {vmRunning && (
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                        <div>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', marginBottom: '4px' }}>
+                                                <span className="text-muted" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                    <Cpu size={12} /> CPU
+                                                </span>
+                                                <span style={{ fontWeight: 600 }}>{cpuPct}%</span>
+                                            </div>
+                                            <div className="progress-track" style={{ height: '5px' }}>
+                                                <div className="progress-fill primary" style={{ width: `${Math.min(100, cpuPct)}%` }} />
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', marginBottom: '4px' }}>
+                                                <span className="text-muted" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                    <HardDrive size={12} /> ОЗУ
+                                                </span>
+                                                <span style={{ fontWeight: 600 }}>
+                                                    {memMb > 0 ? `${Math.round(memMb)} МБ (${memPct}%)` : `${memPct}%`}
+                                                </span>
+                                            </div>
+                                            <div className="progress-track" style={{ height: '5px' }}>
+                                                <div className="progress-fill success" style={{ width: `${Math.min(100, memPct)}%` }} />
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Footer Actions */}
+                                <div style={{ display: 'flex', gap: '8px', marginTop: 'auto', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)', alignItems: 'center', flexWrap: 'wrap' }}>
+                                    <button
+                                        className="btn btn-primary btn-sm"
+                                        onClick={() => openConsole(d, 'overview')}
+                                        style={{ padding: '7px 13px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                    >
+                                        <Terminal size={14} /> Управление
+                                    </button>
+                                    <button
+                                        className="btn btn-secondary btn-sm"
+                                        onClick={() => openConsole(d, 'metrics')}
+                                        style={{ padding: '7px 12px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                    >
+                                        <Activity size={14} /> Нагрузка
+                                    </button>
+                                    {d.vm_name && (
+                                        vmRunning ? (
+                                            <button
+                                                className="btn btn-secondary btn-sm"
+                                                onClick={() => handleVmPower(d, 'stop')}
+                                                disabled={vmPowerLoading !== null}
+                                                title="Остановить виртуальную машину деплоя"
+                                                style={{ padding: '7px 10px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                            >
+                                                {vmPowerLoading === `${d.id}-stop` ? <span className="spinner" /> : <><Square size={12} /> Стоп</>}
+                                            </button>
+                                        ) : (
+                                            <button
+                                                className="btn btn-secondary btn-sm"
+                                                onClick={() => handleVmPower(d, 'start')}
+                                                disabled={vmPowerLoading !== null}
+                                                title="Запустить виртуальную машину деплоя"
+                                                style={{ padding: '7px 10px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                            >
+                                                {vmPowerLoading === `${d.id}-start` ? <span className="spinner" /> : <><Play size={12} /> Старт</>}
+                                            </button>
+                                        )
+                                    )}
+                                    <button
+                                        className="btn btn-danger btn-sm"
+                                        onClick={() => handleDelete(d.id)}
+                                        style={{ marginLeft: 'auto', padding: '7px 10px' }}
+                                        title="Удалить деплой и выделенную ВМ"
+                                    >
+                                        <Trash2 size={14} />
+                                    </button>
                                 </div>
                             </div>
-
-                            {d.app_url && (
-                                <a href={d.app_url} target="_blank" rel="noreferrer" className="btn btn-secondary" style={{ justifyContent: 'space-between', gap: '10px' }}>
-                                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}><ExternalLink size={14} /> Открыть приложение</span>
-                                    {/* .btn режет по overflow: hidden, поэтому адрес сжимаем сами
-                                        с многоточием — иначе на узкой карточке он обрубался посреди порта. */}
-                                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', color: 'var(--text-muted)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.app_url.replace('http://', '')}</span>
-                                </a>
-                            )}
-
-                            <div style={{ display: 'flex', gap: '8px', marginTop: 'auto', paddingTop: '6px', alignItems: 'center' }}>
-                                <button className="btn btn-primary btn-sm" onClick={() => openConsole(d)} style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    <Terminal size={14} /> Управление
-                                </button>
-                                <button className="btn btn-danger btn-sm" onClick={() => handleDelete(d.id)} style={{ marginLeft: 'auto' }}>
-                                    <Trash2 size={14} />
-                                </button>
-                            </div>
-                        </div>
-                    ))}
+                        );
+                    })}
                 </div>
             )}
 
             {/* ПОДРОБНАЯ ПАНЕЛЬ КОНСОЛИ ДЕПЛОЯ (Drawer/Slide-over) */}
             {selectedDep && (
                 <div className="slide-over-overlay" onClick={() => setSelectedDep(null)}>
-                    <div className="slide-over-content" style={{ maxWidth: '760px', width: '100%' }} onClick={e => e.stopPropagation()}>
-                        
+                    <div className="slide-over-content" style={{ maxWidth: '800px', width: '100%' }} onClick={e => e.stopPropagation()}>
+
                         {/* Header */}
                         <div className="slide-over-header">
                             <div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                                     <h2 style={{ margin: 0 }}>{selectedDep.name}</h2>
                                     {statusBadge(selectedDep)}
                                 </div>
-                                <p className="text-muted" style={{ fontSize: '0.8rem', margin: '4px 0 0 0', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <p className="text-muted" style={{ fontSize: '0.8rem', margin: '4px 0 0 0', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                     {isMarketplace(selectedDep) ? (
                                         <><Package size={14} /> Приложение из маркетплейса: <strong>{marketplaceAppId(selectedDep)}</strong></>
                                     ) : (
@@ -313,32 +667,31 @@ export default function DeploymentsPanel() {
                         </div>
 
                         {/* Tabs Navigation */}
-                        <div style={{ display: 'flex', gap: '6px', borderBottom: '1px solid var(--border-subtle)', padding: '0 24px', background: 'var(--bg-surface-hover)' }}>
-                            <button className={`tab-btn ${consoleTab === 'overview' ? 'active' : ''}`} onClick={() => onTabChange('overview')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'overview' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'overview' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem' }}>
+                        <div style={{ display: 'flex', gap: '6px', borderBottom: '1px solid var(--border-subtle)', padding: '0 24px', background: 'var(--bg-surface-hover)', overflowX: 'auto' }}>
+                            <button className={`tab-btn ${consoleTab === 'overview' ? 'active' : ''}`} onClick={() => onTabChange('overview')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'overview' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'overview' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
                                 <Server size={14} /> Обзор
                             </button>
-                            <button className={`tab-btn ${consoleTab === 'logs' ? 'active' : ''}`} onClick={() => onTabChange('logs')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'logs' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'logs' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem' }}>
+                            <button className={`tab-btn ${consoleTab === 'logs' ? 'active' : ''}`} onClick={() => onTabChange('logs')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'logs' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'logs' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
                                 <Terminal size={14} /> Логи сборки & работы
                             </button>
-                            <button className={`tab-btn ${consoleTab === 'metrics' ? 'active' : ''}`} onClick={() => onTabChange('metrics')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'metrics' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'metrics' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem' }}>
-                                <Activity size={14} /> Нагрузка (Prometheus)
+                            <button className={`tab-btn ${consoleTab === 'metrics' ? 'active' : ''}`} onClick={() => onTabChange('metrics')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'metrics' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'metrics' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
+                                <Activity size={14} /> Нагрузка
                             </button>
-                            <button className={`tab-btn ${consoleTab === 'settings' ? 'active' : ''}`} onClick={() => onTabChange('settings')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'settings' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'settings' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem' }}>
+                            <button className={`tab-btn ${consoleTab === 'settings' ? 'active' : ''}`} onClick={() => onTabChange('settings')} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '12px 16px', background: 'none', border: 'none', borderBottom: consoleTab === 'settings' ? '2px solid var(--accent-primary)' : '2px solid transparent', color: consoleTab === 'settings' ? 'var(--text-heading)' : 'var(--text-muted)', fontWeight: 600, cursor: 'pointer', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
                                 <Settings size={14} /> Управление
                             </button>
                         </div>
 
-                        {/* Tab Content */}
-                        {/* flex-колонка, чтобы вкладки логов и нагрузки могли занять всю
-                            доступную высоту вместо фиксированных пикселей. */}
                         <div className="slide-over-body" style={{ flex: 1, padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-                            
+
                             {/* OVERVIEW TAB */}
                             {consoleTab === 'overview' && (
-                                /* Один поток на всю ширину, а не две колонки: правая колонка
-                                   со спецификацией была вдвое короче левой, обзор обрывался
-                                   на середине панели и выглядел сломанным. */
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                                    {selectedDep.status === 'Error' && selectedDep.status_reason && (
+                                        <div className="alert alert-danger" style={{ margin: 0 }}>
+                                            {selectedDep.status_reason}
+                                        </div>
+                                    )}
                                     <div className="glass-card" style={{ padding: '16px' }}>
                                         <h3 className="section-title" style={{ fontSize: '0.95rem', margin: '0 0 12px 0' }}><Globe size={16}/> Ссылка приложения</h3>
                                         {selectedDep.app_url ? (
@@ -373,13 +726,12 @@ export default function DeploymentsPanel() {
 
                                     <div className="glass-card" style={{ padding: '16px', background: 'var(--card-bg-subtle)' }}>
                                         <h3 className="section-title" style={{ fontSize: '0.95rem', margin: '0 0 14px 0' }}><Layers size={16}/> Спецификация ВМ</h3>
-                                        {/* Плитки вместо строк «метка — значение»: на всю ширину панели
-                                            строки растягивались, оставляя провал между меткой и значением. */}
                                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '14px', fontSize: '0.85rem' }}>
                                             {[
                                                 { label: 'Имя ВМ', value: selectedDep.vm_name || '—' },
-                                                { label: 'Статус ВМ', value: selectedDep.vm_status || '—', color: selectedDep.vm_status === 'Running' ? 'var(--status-success)' : 'var(--text-muted)' },
+                                                { label: 'Статус ВМ', value: getDeploymentStatusMeta(selectedDep.vm_status || selectedDep.status).label, color: selectedDep.vm_status === 'Running' ? 'var(--status-success)' : (selectedDep.vm_status === 'Error' ? 'var(--status-danger)' : 'var(--text-muted)') },
                                                 { label: 'IP ВМ', value: selectedDep.ip || '—', mono: true },
+                                                { label: 'Ресурсы', value: `${selectedDep.cpu_cores || 2} vCPU · ${selectedDep.memory_gb || 2} ГБ ОЗУ · ${selectedDep.disk_gb || 20} ГБ` },
                                                 { label: 'Стек', value: selectedDep.stack_label },
                                                 { label: 'Внутренний порт', value: selectedDep.app_port, mono: true },
                                                 { label: 'Владелец', value: selectedDep.owner_username || '—' },
@@ -396,8 +748,6 @@ export default function DeploymentsPanel() {
 
                             {/* LOGS TAB */}
                             {consoleTab === 'logs' && (
-                                /* flex: 1 вместо height: 480px — иначе на всю высоту панели
-                                   логи занимали половину, а под ними оставалась пустота. */
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, minHeight: '320px' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
                                         <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Включает логи клонирования Git, установки пакетов и работы запущенного контейнера/службы.</span>
@@ -425,39 +775,86 @@ export default function DeploymentsPanel() {
                                 </div>
                             )}
 
-                            {/* METRICS (PROMETHEUS) TAB */}
+                            {/* METRICS TAB */}
                             {consoleTab === 'metrics' && (
-                                /* Как и логи, тянется на всю высоту: график в 320px посреди
-                                   высокой панели оставлял под собой пустое место. */
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1, minHeight: '320px' }}>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1, minHeight: '360px' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>История нагрузки CPU и памяти на выделенной виртуальной машине (данные из Prometheus).</span>
-                                        <button className="btn btn-secondary btn-sm" onClick={() => fetchMetrics(selectedDep.vm_name)} disabled={loadingMetrics} style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                                            Текущее потребление ресурсов выделенной ВМ «{selectedDep.vm_name}» и динамика за последний час.
+                                        </span>
+                                        <button className="btn btn-secondary btn-sm" onClick={() => fetchMetrics(selectedDep, false)} disabled={loadingMetrics} style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                                             <RefreshCw size={14} className={loadingMetrics ? 'spinner' : ''} /> Обновить
                                         </button>
                                     </div>
-                                    <div className="glass-card" style={{ padding: '20px', flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-                                        {loadingMetrics ? (
+
+                                    {/* Live Gauges */}
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+                                        <div className="glass-card" style={{ padding: '14px 16px' }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                                                <span className="text-muted" style={{ fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                    <Cpu size={14} color="var(--accent-primary)" /> Нагрузка CPU
+                                                </span>
+                                                <span style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-heading)' }}>
+                                                    {selectedIsRunning ? `${effectiveCpuPct}%` : 'Выкл.'}
+                                                </span>
+                                            </div>
+                                            <div className="progress-track" style={{ height: '6px', marginBottom: '6px' }}>
+                                                <div className="progress-fill primary" style={{ width: `${selectedIsRunning ? Math.min(100, effectiveCpuPct) : 0}%` }} />
+                                            </div>
+                                            <div className="text-muted" style={{ fontSize: '0.73rem' }}>
+                                                Выделено: {selectedDep.cpu_cores || 2} vCPU
+                                            </div>
+                                        </div>
+
+                                        <div className="glass-card" style={{ padding: '14px 16px' }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                                                <span className="text-muted" style={{ fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                    <HardDrive size={14} color="var(--status-success)" /> Память (ОЗУ)
+                                                </span>
+                                                <span style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-heading)' }}>
+                                                    {selectedIsRunning ? `${effectiveMemPct}%` : 'Выкл.'}
+                                                </span>
+                                            </div>
+                                            <div className="progress-track" style={{ height: '6px', marginBottom: '6px' }}>
+                                                <div className="progress-fill success" style={{ width: `${selectedIsRunning ? Math.min(100, effectiveMemPct) : 0}%` }} />
+                                            </div>
+                                            <div className="text-muted" style={{ fontSize: '0.73rem' }}>
+                                                {selectedIsRunning
+                                                    ? `${Math.round(effectiveMemMb)} МБ из ${(selectedDep.memory_gb || 2) * 1024} МБ (${selectedDep.memory_gb || 2} ГБ)`
+                                                    : `Выделено: ${selectedDep.memory_gb || 2} ГБ`}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Prometheus / Live History Chart */}
+                                    <div className="glass-card" style={{ padding: '20px', flex: 1, display: 'flex', flexDirection: 'column', minHeight: '240px' }}>
+                                        {loadingMetrics && metricsHistory.length === 0 ? (
                                             <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', flex: 1 }}><div className="spinner spinner-lg" /></div>
+                                        ) : !selectedIsRunning && metricsHistory.length === 0 ? (
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 1, textAlign: 'center', color: 'var(--text-muted)' }}>
+                                                Виртуальная машина сейчас не запущена ({getDeploymentStatusMeta(selectedDep.vm_status || selectedDep.status).label}). Запустите её, чтобы видеть график нагрузки.
+                                            </div>
                                         ) : metricsHistory.length === 0 ? (
-                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 1, textAlign: 'center', color: 'var(--text-muted)' }}>История метрик пуста (возможно, ВМ только запустилась).</div>
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 1, textAlign: 'center', color: 'var(--text-muted)' }}>
+                                                Сбор первых точек метрик виртуальной машины...
+                                            </div>
                                         ) : (
-                                            <div style={{ flex: 1, minHeight: 0, width: '100%' }}>
+                                            <div style={{ flex: 1, minHeight: '200px', width: '100%' }}>
                                                 <ResponsiveContainer width="100%" height="100%">
-                                                    <AreaChart data={metricsHistory} margin={{ top: 5, right: 0, left: -20, bottom: 0 }}>
+                                                    <AreaChart data={metricsHistory} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
                                                         <defs>
                                                             <linearGradient id="colorCpu" x1="0" y1="0" x2="0" y2="1">
-                                                                <stop offset="5%" stopColor="var(--accent-primary)" stopOpacity={0.3}/>
+                                                                <stop offset="5%" stopColor="var(--accent-primary)" stopOpacity={0.32}/>
                                                                 <stop offset="95%" stopColor="var(--accent-primary)" stopOpacity={0}/>
                                                             </linearGradient>
                                                             <linearGradient id="colorMem" x1="0" y1="0" x2="0" y2="1">
-                                                                <stop offset="5%" stopColor="var(--status-success)" stopOpacity={0.3}/>
+                                                                <stop offset="5%" stopColor="var(--status-success)" stopOpacity={0.32}/>
                                                                 <stop offset="95%" stopColor="var(--status-success)" stopOpacity={0}/>
                                                             </linearGradient>
                                                         </defs>
-                                                        <XAxis dataKey="time" style={{ fontSize: '9px', fill: 'var(--text-muted)' }} />
+                                                        <XAxis dataKey="time" style={{ fontSize: '10px', fill: 'var(--text-muted)' }} />
                                                         <YAxis domain={[0, 100]} tickLine={false} axisLine={false} style={{ fontSize: '10px', fill: 'var(--text-muted)' }} />
-                                                        <RechartsTooltip 
+                                                        <RechartsTooltip
                                                             contentStyle={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)' }}
                                                             labelStyle={{ color: 'var(--text-secondary)', marginBottom: '4px', fontSize: '0.8rem' }}
                                                             itemStyle={{ fontSize: '0.85rem', fontWeight: 500 }}
@@ -476,9 +873,6 @@ export default function DeploymentsPanel() {
                             {consoleTab === 'settings' && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                                     {isMarketplace(selectedDep) ? (
-                                        /* Передеплой тянет git pull в /opt/app — у приложения из
-                                           маркетплейса нет ни репозитория, ни этого каталога, так
-                                           что кнопка гарантированно возвращала ошибку git. */
                                         <div className="glass-card" style={{ padding: '20px', borderLeft: '4px solid var(--status-info)' }}>
                                             <h3 className="section-title" style={{ fontSize: '1rem', margin: '0 0 8px 0' }}><Package size={16}/> Обновление приложения</h3>
                                             <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: 0, lineHeight: '1.5' }}>
@@ -489,11 +883,11 @@ export default function DeploymentsPanel() {
                                         <div className="glass-card" style={{ padding: '20px', borderLeft: '4px solid var(--accent-primary)' }}>
                                             <h3 className="section-title" style={{ fontSize: '1rem', margin: '0 0 8px 0' }}><RefreshCw size={16}/> Переразвернуть приложение</h3>
                                             <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: '0 0 16px 0', lineHeight: '1.5' }}>
-                                                Система подключится к ВМ деплоя по SSH, выполнит команду <code>git pull</code> из вашей ветки, скачает свежие коммиты и перезапустит контейнеры или системную службу приложения. Удобно для обновления бота или сайта при отправке изменений в GitHub.
+                                                Система подключится к ВМ деплоя по SSH, выполнит команду <code>git pull</code> из вашей ветки, скачает свежие коммиты и перезапустит контейнеры или системную службу приложения. Во время пересборки статус переключится на «Сборка...».
                                             </p>
-                                            <button className="btn btn-primary" onClick={() => handleRedeploy(selectedDep.id)} disabled={redeploying} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                <RefreshCw size={14} className={redeploying ? 'spinner' : ''} />
-                                                {redeploying ? 'Переразвертывание...' : 'Переразвернуть из GitHub'}
+                                            <button className="btn btn-primary" onClick={() => handleRedeploy(selectedDep.id)} disabled={redeployingId !== null} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <RefreshCw size={14} className={redeployingId === selectedDep.id ? 'spinner' : ''} />
+                                                {redeployingId === selectedDep.id ? 'Сборка...' : 'Переразвернуть из GitHub'}
                                             </button>
                                         </div>
                                     )}

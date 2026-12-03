@@ -21,7 +21,7 @@ def compute_static_ip(vm_id: int) -> str:
     return f"172.20.0.{30 + (int(vm_id) % 200)}"
 
 import logging
-from fastapi import APIRouter, HTTPException, Depends, status, Query
+from fastapi import APIRouter, HTTPException, Depends, status, Query, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Optional, Dict
 from app.core.k8s_client import K8sClient
@@ -1334,6 +1334,10 @@ def get_vm_details(name: str, client: K8sClient = Depends(get_k8s_client), curre
                 # S3-отката dataVolumeTemplates отсутствуют, но настройка есть.
                 vm_data["disk_gb"] = db_vm.disk_gb
                 vm_data["memory_gb"] = db_vm.memory_gb
+                if db_vm.status == "Error" and db_vm.error_message and not vm_data.get("error_message"):
+                    vm_data["error_message"] = db_vm.error_message
+                    if vm_data.get("status") in ("Stopped", "Scheduled", "Scheduling", "Starting", "Pending"):
+                        vm_data["status"] = "Error"
                 
                 # Парсим JSON портов
                 import json
@@ -1807,8 +1811,58 @@ def delete_vm(name: str, force: bool = False, client: K8sClient = Depends(get_k8
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def _verify_host_ram_for_vm_start(db, db_vm, name: str, current_user: User, request: Optional[Request], action_label: str) -> None:
+    """Проверяет, что на сервере достаточно свободной ОЗУ для запуска ВМ.
+    При нехватке переводит ВМ в статус Error, шлёт уведомление и возвращает 400."""
+    if not db_vm or (db_vm.memory_gb or 0) <= 0:
+        return
+    from app.core.capacity import host_totals
+    host = host_totals()
+    if host.get("ram_gb", 0) <= 0:
+        return
+    free_ram_gb = round(max(0.0, host["ram_gb"] - host["ram_used_gb"]), 2)
+    if db_vm.memory_gb > free_ram_gb:
+        err_text = (
+            f"Недостаточно оперативной памяти для запуска ВМ «{name}»: "
+            f"требуется {db_vm.memory_gb} ГБ, сейчас свободно {free_ram_gb} ГБ "
+            f"(всего на сервере {host['ram_gb']} ГБ)."
+        )
+        db_vm.status = "Error"
+        db_vm.error_message = err_text
+        db.commit()
+        try:
+            from app.core.diagnostics import emit_notification, log_detailed_error
+            path_str = request.url.path if request is not None else f"/api/vms/{name}/start"
+            diag = log_detailed_error(
+                logger,
+                operation=f"{action_label} «{name}»",
+                detail=err_text,
+                status_code=400,
+                method="POST",
+                path=path_str,
+                username=current_user.username,
+            )
+            emit_notification(
+                title=f"Не удалось запустить ВМ «{name}»: нехватка ОЗУ",
+                message=err_text,
+                level="error",
+                category="vm",
+                owner_id=db_vm.owner_id,
+                username=current_user.username,
+                operation=f"{action_label} «{name}» (POST {path_str})",
+                location=diag.get("location"),
+                details=err_text,
+                db=db,
+            )
+            if request is not None:
+                request.state.skip_auto_notification = True
+        except Exception:
+            pass
+        raise HTTPException(status_code=400, detail=err_text)
+
+
 @router.post("/{name}/start")
-def start_vm(name: str, client: K8sClient = Depends(get_k8s_client), current_user: User = Depends(get_current_user)):
+def start_vm(name: str, request: Request, client: K8sClient = Depends(get_k8s_client), current_user: User = Depends(get_current_user)):
     check_vm_ownership(name, current_user)
     try:
         client.ensure_no_backup_operation(name)
@@ -1820,8 +1874,19 @@ def start_vm(name: str, client: K8sClient = Depends(get_k8s_client), current_use
     try:
         db_vm = db.query(VMTask).filter(VMTask.name == name).first()
         if db_vm:
+            already_running = False
+            try:
+                cur_vm = client.get_vm(name)
+                already_running = cur_vm.get("status") == "Running"
+            except Exception:
+                already_running = False
+            if not already_running:
+                _verify_host_ram_for_vm_start(db, db_vm, name, current_user, request, "Запуск ВМ")
             db_vm.status = "Starting"
+            db_vm.error_message = None
             db.commit()
+    except HTTPException:
+        raise
     except Exception as db_err:
         logger.error(f"Failed to set VM {name} status to Starting in DB: {db_err}")
     finally:
@@ -1842,11 +1907,14 @@ def stop_vm(name: str, client: K8sClient = Depends(get_k8s_client), current_user
         raise HTTPException(status_code=409, detail=str(e))
     from app.db import SessionLocal
     from app.models.models import VMTask
+    was_error = False
     db = SessionLocal()
     try:
         db_vm = db.query(VMTask).filter(VMTask.name == name).first()
         if db_vm:
-            db_vm.status = "Stopping"
+            was_error = db_vm.status == "Error"
+            db_vm.status = "Stopped" if was_error else "Stopping"
+            db_vm.error_message = None
             db.commit()
     except Exception as db_err:
         logger.error(f"Failed to set VM {name} status to Stopping in DB: {db_err}")
@@ -1855,10 +1923,12 @@ def stop_vm(name: str, client: K8sClient = Depends(get_k8s_client), current_user
     try:
         return client.stop_vm(name)
     except Exception as e:
+        if was_error:
+            return {"status": "stopped", "name": name}
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/{name}/restart")
-def restart_vm(name: str, client: K8sClient = Depends(get_k8s_client), current_user: User = Depends(get_current_user)):
+def restart_vm(name: str, request: Request, client: K8sClient = Depends(get_k8s_client), current_user: User = Depends(get_current_user)):
     check_vm_ownership(name, current_user)
     try:
         client.ensure_no_backup_operation(name)
@@ -1870,8 +1940,19 @@ def restart_vm(name: str, client: K8sClient = Depends(get_k8s_client), current_u
     try:
         db_vm = db.query(VMTask).filter(VMTask.name == name).first()
         if db_vm:
+            already_running = False
+            try:
+                cur_vm = client.get_vm(name)
+                already_running = cur_vm.get("status") == "Running"
+            except Exception:
+                already_running = False
+            if not already_running:
+                _verify_host_ram_for_vm_start(db, db_vm, name, current_user, request, "Перезапуск ВМ")
             db_vm.status = "Starting"
+            db_vm.error_message = None
             db.commit()
+    except HTTPException:
+        raise
     except Exception as db_err:
         logger.error(f"Failed to set VM {name} status to Starting in DB: {db_err}")
     finally:
@@ -2031,12 +2112,20 @@ def get_vm_metrics_history(name: str, range_hours: int = Query(1, ge=1, le=24), 
     end_time = int(time.time())
     start_time = end_time - (range_hours * 3600)
     
-    # 1. Запрос CPU
-    cpu_query = f'sum(rate(container_cpu_usage_seconds_total{{namespace="default",pod=~"virt-launcher-{name}-.*",container="compute"}}[2m])) * 100'
+    # 1. Запрос CPU (с фолбэком на kubevirt_vmi_* и все контейнеры пода virt-launcher)
+    cpu_query = (
+        f'sum(rate(container_cpu_usage_seconds_total{{namespace="default",pod=~"virt-launcher-{name}-.*",container="compute"}}[2m])) * 100 '
+        f'or sum(rate(kubevirt_vmi_cpu_usage_seconds_total{{namespace="default",name="{name}"}}[2m])) * 100 '
+        f'or sum(rate(container_cpu_usage_seconds_total{{namespace="default",pod=~"virt-launcher-{name}-.*",container!="",container!="POD"}}[2m])) * 100'
+    )
     cpu_data = client.query_prometheus(cpu_query, start_time, end_time, step="30s")
     
     # 2. Запрос RAM
-    ram_query = f'container_memory_working_set_bytes{{namespace="default",pod=~"virt-launcher-{name}-.*",container="compute"}}'
+    ram_query = (
+        f'max(container_memory_working_set_bytes{{namespace="default",pod=~"virt-launcher-{name}-.*",container="compute"}}) '
+        f'or max(kubevirt_vmi_memory_resident_bytes{{namespace="default",name="{name}"}}) '
+        f'or sum(container_memory_working_set_bytes{{namespace="default",pod=~"virt-launcher-{name}-.*",container!="",container!="POD"}})'
+    )
     ram_data = client.query_prometheus(ram_query, start_time, end_time, step="30s")
     
     # Форматируем данные для фронтенда
@@ -2070,6 +2159,20 @@ def get_vm_metrics_history(name: str, range_hours: int = Query(1, ge=1, le=24), 
                     
     # Превращаем в отсортированный список
     history_list = sorted(formatted_points.values(), key=lambda x: x["timestamp"])
+    if not history_list:
+        # Если Prometheus недоступен или ещё не успел собрать точки, отдаём текущую метрику из metrics.k8s.io
+        try:
+            live = client.get_vm_metrics(name)
+            if live and live.get("status") == "Running":
+                cpu_pct = round(float(live.get("cpu_milli", 0.0)) / 10.0, 2)
+                mem_mb = round(float(live.get("memory_mb", 0.0)), 2)
+                now_ts = (end_time // 30) * 30
+                history_list = [
+                    {"timestamp": now_ts - 30, "cpu": cpu_pct, "memory_mb": mem_mb},
+                    {"timestamp": now_ts, "cpu": cpu_pct, "memory_mb": mem_mb},
+                ]
+        except Exception:
+            pass
     return history_list
 
 @router.post("/{name}/backup")

@@ -19,9 +19,14 @@ def list_containers(client: HostDockerClient = Depends(get_docker_client)):
 
 @router.post("/containers/{container_id}/{action}")
 def manage_container(container_id: str, action: str, client: HostDockerClient = Depends(get_docker_client)):
-    """Выполнить действие (start/stop/restart) над контейнером"""
-    if action not in ["start", "stop", "restart"]:
-        raise HTTPException(status_code=400, detail="Неверное действие. Допустимы: start, stop, restart")
+    """Выполнить действие (только start) над контейнером"""
+    if action in ("stop", "restart"):
+        raise HTTPException(
+            status_code=403,
+            detail="Остановка и перезапуск системных контейнеров через панель отключены.",
+        )
+    if action != "start":
+        raise HTTPException(status_code=400, detail="Неверное действие. Допустимо только: start")
         
     try:
         return client.manage_container(container_id, action)

@@ -138,14 +138,48 @@ def process_vm_task(db: Session, task_id: int):
         k8s.create_credentials_secret(task.name, username, generated_password)
         
         task.status = "Running"
+        task.error_message = None
         db.commit()
         logger.info(f"VM {task.name} created successfully.")
+        try:
+            from .core.diagnostics import emit_notification
+            emit_notification(
+                title=f"ВМ «{task.name}» создана и запущена",
+                message=f"ОС: {task.os_type}, ресурсы: {task.cpu_cores} vCPU / {task.memory_gb} ГБ ОЗУ / {task.disk_gb} ГБ диск.",
+                level="success",
+                category="vm",
+                owner_id=task.owner_id,
+                operation=f"Создание ВМ «{task.name}» в KubeVirt",
+                db=db,
+            )
+        except Exception:
+            pass
         
     except Exception as e:
-        logger.error(f"Error processing task {task_id}: {e}")
         task.status = "Error"
         task.error_message = str(e)
         db.commit()
+        try:
+            from .core.diagnostics import log_detailed_error, emit_notification
+            diag = log_detailed_error(
+                logger,
+                operation=f"Создание ВМ «{task.name}» (task_id={task_id})",
+                exc=e,
+                detail=str(e),
+            )
+            emit_notification(
+                title=f"Ошибка при создании ВМ «{task.name}»",
+                message=diag.get("how") or str(e),
+                level="error",
+                category="vm",
+                owner_id=task.owner_id,
+                operation=diag.get("operation"),
+                location=diag.get("location"),
+                details=diag.get("traceback"),
+                db=db,
+            )
+        except Exception:
+            logger.error(f"Error processing task {task_id}: {e}")
 
 def process_clone_task(db: Session, task_id: int, source_name: str):
     """Клонирует ВМ: создаёт новую с диском-копией исходной (CDI clone из PVC)."""
@@ -217,13 +251,47 @@ def process_clone_task(db: Session, task_id: int, source_name: str):
         k8s.create_credentials_secret(task.name, username, generated_password)
 
         task.status = "Running"
+        task.error_message = None
         db.commit()
         logger.info(f"VM {task.name} cloned from {source_name} successfully.")
+        try:
+            from .core.diagnostics import emit_notification
+            emit_notification(
+                title=f"Клон ВМ «{task.name}» создан из «{source_name}»",
+                message="Клонирование диска и запуск виртуальной машины успешно завершены.",
+                level="success",
+                category="vm",
+                owner_id=task.owner_id,
+                operation=f"Клонирование ВМ «{source_name}» → «{task.name}»",
+                db=db,
+            )
+        except Exception:
+            pass
     except Exception as e:
-        logger.error(f"Error cloning task {task_id} from {source_name}: {e}")
         task.status = "Error"
         task.error_message = f"Ошибка клонирования: {e}"
         db.commit()
+        try:
+            from .core.diagnostics import log_detailed_error, emit_notification
+            diag = log_detailed_error(
+                logger,
+                operation=f"Клонирование ВМ «{source_name}» → «{task.name}» (task_id={task_id})",
+                exc=e,
+                detail=str(e),
+            )
+            emit_notification(
+                title=f"Ошибка клонирования ВМ «{task.name}»",
+                message=diag.get("how") or str(e),
+                level="error",
+                category="vm",
+                owner_id=task.owner_id,
+                operation=diag.get("operation"),
+                location=diag.get("location"),
+                details=diag.get("traceback"),
+                db=db,
+            )
+        except Exception:
+            logger.error(f"Error cloning task {task_id} from {source_name}: {e}")
 
 
 def process_attach_network(db: Session, task_id: int, network_name: str):

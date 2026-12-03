@@ -34,6 +34,7 @@ import Portal from './components/Portal';
 import SidebarResizer from './components/SidebarResizer';
 import DiskStorageNotice from './components/DiskStorageNotice';
 import CreationCloudInitFields from './components/CreationCloudInitFields';
+import NotificationsBell from './components/NotificationsBell';
 import { creationName, creationError, vmCreationPayload } from './utils/vmCreation';
 
 const OS_VERSIONS = {
@@ -948,7 +949,8 @@ const App = () => {
             )}
             <div className="header-title">{getTabTitle()}</div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <NotificationsBell />
             <button 
               className="btn btn-secondary btn-icon" 
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}

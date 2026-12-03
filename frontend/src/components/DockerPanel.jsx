@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Square, RotateCw, RefreshCw, Layers, AlertTriangle } from 'lucide-react';
+import { Play, RefreshCw, Layers, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 const DockerPanel = () => {
   const [containers, setContainers] = useState([]);
@@ -117,35 +117,21 @@ const DockerPanel = () => {
                     {c.ports.length > 0 ? c.ports.join(', ') : 'Нет биндингов'}
                   </td>
                   <td style={{ padding: '16px 24px', textAlign: 'right' }}>
-                    <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                    <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', alignItems: 'center' }}>
                       {c.status !== 'running' ? (
                         <button 
-                          className="btn btn-primary btn-icon"
+                          className="btn btn-primary btn-sm"
                           onClick={() => handleAction(c.full_id, 'start')}
                           disabled={actionLoading !== null}
-                          title="Запустить"
+                          title="Запустить контейнер"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                         >
-                          {actionLoading === `${c.full_id}-start` ? <span className="spinner"/> : <Play size={14} />}
+                          {actionLoading === `${c.full_id}-start` ? <span className="spinner"/> : <><Play size={14} /> Запустить</>}
                         </button>
                       ) : (
-                        <>
-                          <button 
-                            className="btn btn-secondary btn-icon"
-                            onClick={() => handleAction(c.full_id, 'stop')}
-                            disabled={actionLoading !== null}
-                            title="Остановить"
-                          >
-                            {actionLoading === `${c.full_id}-stop` ? <span className="spinner"/> : <Square size={14} />}
-                          </button>
-                          <button 
-                            className="btn btn-secondary btn-icon"
-                            onClick={() => handleAction(c.full_id, 'restart')}
-                            disabled={actionLoading !== null}
-                            title="Перезапустить"
-                          >
-                            {actionLoading === `${c.full_id}-restart` ? <span className="spinner"/> : <RotateCw size={14} />}
-                          </button>
-                        </>
+                        <span className="text-muted" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          <CheckCircle2 size={14} color="var(--status-success)" /> Запущен
+                        </span>
                       )}
                     </div>
                   </td>

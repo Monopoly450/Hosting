@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
-from app.api import vms, host, vnc, images, docker_admin, external_servers, infra, clusters, auth, databases, s3, volumes, snapshots, mail, deployments, kubernetes as kubernetes_api, ssh_terminal, audit, tokens, backups, alerts, marketplace, registry as registry_api, domains as domains_api, projects as projects_api, dns_zones as dns_zones_api
+from app.api import vms, host, vnc, images, docker_admin, external_servers, infra, clusters, auth, databases, s3, volumes, snapshots, mail, deployments, kubernetes as kubernetes_api, ssh_terminal, audit, tokens, backups, alerts, marketplace, registry as registry_api, domains as domains_api, projects as projects_api, dns_zones as dns_zones_api, notifications as notifications_api
 import dns_manager.infrastructure.sa_models  # noqa: F401 — регистрация таблиц dns_* в Base.metadata
 from app.core.auth import verify_admin_token
 
@@ -196,30 +196,66 @@ if settings.BACKEND_CORS_ORIGINS:
 # сообщения 4xx осмысленные (квоты, валидация, TOTP_REQUIRED) и нужны клиенту.
 # Полный текст уходит в лог с коротким кодом, чтобы админ нашёл его по обращению.
 
-def _log_and_mask(request: Request, detail, exc: Exception = None) -> str:
+def _log_and_mask(request: Request, detail, exc: Exception = None, status_code: int = 500) -> str:
     error_id = uuid.uuid4().hex[:12]
     logger.error(
         "[%s] %s %s -> %s", error_id, request.method, request.url.path, detail,
         exc_info=exc is not None,
     )
+    try:
+        from app.core.audit import action_for, resolve_username
+        from app.core.diagnostics import log_detailed_error
+        diag = log_detailed_error(
+            logger,
+            operation=action_for(request.method, request.url.path),
+            exc=exc,
+            detail=detail,
+            error_id=error_id,
+            status_code=status_code,
+            method=request.method,
+            path=request.url.path,
+            username=resolve_username(request),
+            ip=request.client.host if request.client else "",
+        )
+        request.state.error_diag = diag
+    except Exception:
+        pass
     return error_id
 
 
 @app.exception_handler(HTTPException)
 async def masked_http_exception_handler(request: Request, exc: HTTPException):
     if exc.status_code >= 500:
-        error_id = _log_and_mask(request, exc.detail)
+        error_id = _log_and_mask(request, exc.detail, exc=exc, status_code=exc.status_code)
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": f"Внутренняя ошибка сервера. Код обращения: {error_id}"},
             headers=getattr(exc, "headers", None),
         )
+    if exc.status_code >= 400 and exc.detail != "TOTP_REQUIRED":
+        try:
+            from app.core.audit import action_for, resolve_username
+            from app.core.diagnostics import log_detailed_error
+            diag = log_detailed_error(
+                logger,
+                operation=action_for(request.method, request.url.path),
+                exc=exc,
+                detail=exc.detail,
+                status_code=exc.status_code,
+                method=request.method,
+                path=request.url.path,
+                username=resolve_username(request),
+                ip=request.client.host if request.client else "",
+            )
+            request.state.error_diag = diag
+        except Exception:
+            pass
     return await http_exception_handler(request, exc)
 
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    error_id = _log_and_mask(request, repr(exc), exc)
+    error_id = _log_and_mask(request, repr(exc), exc=exc, status_code=500)
     return JSONResponse(
         status_code=500,
         content={"detail": f"Внутренняя ошибка сервера. Код обращения: {error_id}"},
@@ -253,6 +289,7 @@ app.include_router(registry_api.router, prefix=f"{settings.API_V1_STR}/registry"
 app.include_router(domains_api.router, prefix=f"{settings.API_V1_STR}/domains", tags=["domains"])
 app.include_router(projects_api.router, prefix=f"{settings.API_V1_STR}/projects", tags=["projects"])
 app.include_router(dns_zones_api.router, prefix=f"{settings.API_V1_STR}/dns-zones", tags=["dns-zones"])
+app.include_router(notifications_api.router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
 
 # Опциональное монтирование автономного Django 4.2 интерфейса (/dns-manager/)
 try:
@@ -275,28 +312,73 @@ _audit_tasks = set()
 async def audit_middleware(request, call_next):
     response = await call_next(request)
     try:
-        if request.method in ("POST", "PUT", "DELETE", "PATCH") and request.url.path.startswith(settings.API_V1_STR):
-            from app.core.audit import build_audit_entry_data
-            # Собираем нужные данные СИНХРОННО (пока request жив), пишем в БД — в потоке
-            data = build_audit_entry_data(request, response.status_code)
-            task = _asyncio.create_task(_asyncio.to_thread(_write_audit, data))
-            _audit_tasks.add(task)
-            task.add_done_callback(_audit_tasks.discard)
+        path = request.url.path
+        if path.startswith(settings.API_V1_STR) and not path.startswith(f"{settings.API_V1_STR}/notifications"):
+            is_mutating = request.method in ("POST", "PUT", "DELETE", "PATCH")
+            is_server_error = response.status_code >= 500
+            if is_mutating or is_server_error:
+                from app.core.audit import build_audit_entry_data
+                # Собираем нужные данные СИНХРОННО (пока request жив), пишем в БД — в потоке
+                data = build_audit_entry_data(request, response.status_code)
+                skip_notif = bool(getattr(request.state, "skip_auto_notification", False))
+                task = _asyncio.create_task(_asyncio.to_thread(_write_audit, data, is_mutating, skip_notif))
+                _audit_tasks.add(task)
+                task.add_done_callback(_audit_tasks.discard)
     except Exception:
         pass
     return response
 
 
-def _write_audit(data: dict):
+def _write_audit(data: dict, write_audit_row: bool = True, skip_notif: bool = False):
     try:
         from app.db import SessionLocal
         from app.models.models import AuditLog
+        from app.core.diagnostics import category_for_path, emit_notification
         db = SessionLocal()
         try:
-            db.add(AuditLog(**data))
-            db.commit()
-            from app.core.audit import prune_old_audit
-            prune_old_audit(db)
+            if write_audit_row:
+                db.add(AuditLog(**data))
+                db.commit()
+                from app.core.audit import prune_old_audit
+                prune_old_audit(db)
+
+            if not skip_notif:
+                path = data.get("path") or ""
+                status_code = int(data.get("status_code") or 200)
+                action = data.get("action") or f"{data.get('method')} {path}"
+                username = data.get("username") or "system"
+                cat = category_for_path(path)
+                # Пропускаем промежуточный 401 при двухфакторном входе (TOTP_REQUIRED)
+                if status_code == 401 and path == "/api/auth/login" and not data.get("error_message"):
+                    return
+                if status_code < 400:
+                    lvl = "info" if cat == "auth" else "success"
+                    emit_notification(
+                        title=action,
+                        message=f"Выполнено пользователем {username}",
+                        level=lvl,
+                        category=cat,
+                        username=username,
+                        operation=f"{action} ({data.get('method')} {path})",
+                        db=db,
+                    )
+                else:
+                    lvl = "error" if status_code >= 500 or status_code in (400, 409, 422, 502, 503) else "warning"
+                    err_msg = data.get("error_message") or f"Код ответа HTTP {status_code}"
+                    dedup = f"5xx:{data.get('method')}:{path}" if not write_audit_row else None
+                    emit_notification(
+                        title=f"Ошибка: {action}",
+                        message=err_msg,
+                        level=lvl,
+                        category=cat,
+                        username=username,
+                        operation=f"{action} ({data.get('method')} {path})",
+                        location=data.get("error_location"),
+                        details=data.get("details"),
+                        dedup_key=dedup,
+                        dedup_minutes=5,
+                        db=db,
+                    )
         finally:
             db.close()
     except Exception:

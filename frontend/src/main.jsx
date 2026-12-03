@@ -26,6 +26,15 @@ window.fetch = async (url, options = {}) => {
     localStorage.removeItem('aegis_username');
     window.location.reload();
   }
+  const method = (options.method || 'GET').toUpperCase();
+  const urlStr = typeof url === 'string' ? url : String(url || '');
+  if (!options._skipNotifTrigger && !urlStr.includes('/api/notifications')) {
+    if (method !== 'GET' || response.status >= 500) {
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('aegis-notifications-refresh'));
+      }, 350);
+    }
+  }
   return response;
 };
 

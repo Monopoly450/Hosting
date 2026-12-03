@@ -628,7 +628,30 @@ class K8sClient:
                 }
             except ApiException as e:
                 logger.warning(f"Ошибка получения raw-метрик для {pod_name}: {e}")
-                return {"cpu_usage_milli": 0, "memory_bytes": 0, "status": "Running (No Metrics)"}
+                # Fallback на Prometheus, если metrics-server недоступен
+                try:
+                    cpu_q = f'sum(rate(container_cpu_usage_seconds_total{{namespace="{namespace}",pod="{pod_name}",container!="",container!="POD"}}[2m]))'
+                    ram_q = f'sum(container_memory_working_set_bytes{{namespace="{namespace}",pod="{pod_name}",container!="",container!="POD"}})'
+                    cpu_prom = self.query_prometheus(cpu_q)
+                    ram_prom = self.query_prometheus(ram_q)
+                    cpu_cores_used = 0.0
+                    mem_b = 0
+                    if cpu_prom and cpu_prom.get("status") == "success":
+                        res = cpu_prom.get("data", {}).get("result", [])
+                        if res:
+                            cpu_cores_used = float(res[0].get("value", [0, 0])[1])
+                    if ram_prom and ram_prom.get("status") == "success":
+                        res = ram_prom.get("data", {}).get("result", [])
+                        if res:
+                            mem_b = int(float(res[0].get("value", [0, 0])[1]))
+                    return {
+                        "cpu_milli": round(cpu_cores_used * 1000, 2),
+                        "memory_bytes": mem_b,
+                        "memory_mb": round(mem_b / (1024 * 1024), 2),
+                        "status": "Running",
+                    }
+                except Exception:
+                    return {"cpu_milli": 0, "memory_bytes": 0, "memory_mb": 0, "status": "Running (No Metrics)"}
                 
         except Exception as e:
             logger.error(f"Не удалось получить метрики для VM {name}: {e}")
@@ -2125,9 +2148,11 @@ class K8sClient:
 
         # Получаем данные из запущенного инстанса (VMI)
         status = "Stopped"
+        error_message = None
         ips = []
         node_name = ""
         creation_timestamp = vm["metadata"].get("creationTimestamp")
+        pod_items = []
         
         if import_phase:
             status = "Importing"
@@ -2157,8 +2182,9 @@ class K8sClient:
                     namespace=namespace,
                     label_selector=f"kubevirt.io/domain={name}"
                 )
-                if pods.items:
-                    pod_ip = pods.items[0].status.pod_ip
+                pod_items = list(getattr(pods, "items", None) or [])
+                if pod_items:
+                    pod_ip = pod_items[0].status.pod_ip
                     if pod_ip and pod_ip not in ips:
                         ips.append(pod_ip)
             except Exception as e:
@@ -2188,8 +2214,24 @@ class K8sClient:
         else:
             if running_desired:
                 status = "Starting"
+                try:
+                    pods = self.core_api.list_namespaced_pod(
+                        namespace=namespace,
+                        label_selector=f"kubevirt.io/domain={name}"
+                    )
+                    pod_items = list(getattr(pods, "items", None) or [])
+                except Exception:
+                    pod_items = []
             else:
                 status = "Stopped"
+
+        # Если ВМ не может запланироваться из-за нехватки ОЗУ / CPU (Unschedulable / Insufficient memory / OOMKilled),
+        # выставляем статус Error вместо бесконечного «Планирование...» (Scheduling / Scheduled).
+        if status not in ("Stopping", "Stopped"):
+            sched_err = self._detect_vm_oom_or_schedule_error(vm, vmi, pod_items)
+            if sched_err:
+                status = "Error"
+                error_message = sched_err
 
         # Если машина выключена и ips пуст, берем из аннотации
         if not ips:
@@ -2257,6 +2299,36 @@ class K8sClient:
                                     app_int_port = int_p
                         except Exception:
                             pass
+
+                    if status == "Error" and error_message:
+                        if db_vm.status != "Error" or db_vm.error_message != error_message:
+                            db_vm.status = "Error"
+                            db_vm.error_message = error_message
+                            db.commit()
+                        try:
+                            from app.core.diagnostics import emit_notification
+                            emit_notification(
+                                title=f"Ошибка запуска ВМ «{name}»: нехватка ресурсов",
+                                message=error_message,
+                                level="error",
+                                category="vm",
+                                owner_id=db_vm.owner_id,
+                                operation=f"Планирование и запуск ВМ «{name}» в KubeVirt",
+                                location="app/core/k8s_client.py → _parse_vm_object()",
+                                details=error_message,
+                                dedup_key=f"vm-sched-err:{name}",
+                                dedup_minutes=10,
+                                db=db,
+                            )
+                        except Exception:
+                            pass
+                    elif status == "Stopped" and db_vm.status == "Error" and db_vm.error_message:
+                        status = "Error"
+                        error_message = db_vm.error_message
+                    elif status == "Running" and (db_vm.status == "Error" or db_vm.error_message):
+                        db_vm.status = "Running"
+                        db_vm.error_message = None
+                        db.commit()
             finally:
                 db.close()
         except Exception:
@@ -2282,6 +2354,7 @@ class K8sClient:
             "namespace": namespace,
             "desired_state": "Running" if running_desired else "Stopped",
             "status": status,
+            "error_message": error_message,
             "import_progress": import_progress,
             "os_type": os_type,
             "cpu_cores": cpu_cores,
@@ -2310,6 +2383,61 @@ class K8sClient:
                 ) else None
             ),
         }
+
+    @staticmethod
+    def _detect_vm_oom_or_schedule_error(vm: dict, vmi: dict | None, pod_items: list) -> str | None:
+        """Определяет сбой планирования ВМ из-за нехватки ОЗУ/CPU или OOMKilled."""
+        for pod in pod_items or []:
+            p_status = getattr(pod, "status", None)
+            if not p_status:
+                continue
+            for cond in getattr(p_status, "conditions", None) or []:
+                c_status = str(getattr(cond, "status", "") or "")
+                c_reason = str(getattr(cond, "reason", "") or "")
+                c_msg = str(getattr(cond, "message", "") or "")
+                low = c_msg.lower()
+                if "insufficient memory" in low or "outofmemory" in low:
+                    return (
+                        "Недостаточно оперативной памяти на сервере для запуска ВМ "
+                        "(Kubernetes: Insufficient memory). Освободите ОЗУ или уменьшите память ВМ."
+                    )
+                if "insufficient cpu" in low:
+                    return (
+                        "Недостаточно свободных ядер CPU на сервере для запуска ВМ "
+                        "(Kubernetes: Insufficient cpu)."
+                    )
+                if c_reason == "Unschedulable" and c_status == "False":
+                    return f"Не удалось запланировать запуск ВМ на сервере: {c_msg}"
+
+            for cs in getattr(p_status, "container_statuses", None) or []:
+                for holder in (getattr(cs, "state", None), getattr(cs, "last_state", None)):
+                    term = getattr(holder, "terminated", None)
+                    if term and str(getattr(term, "reason", "") or "") == "OOMKilled":
+                        return "Виртуальная машина аварийно завершена из-за нехватки оперативной памяти (OOMKilled)."
+
+        for obj in (vmi, vm):
+            if not isinstance(obj, dict):
+                continue
+            for cond in (obj.get("status") or {}).get("conditions") or []:
+                if not isinstance(cond, dict):
+                    continue
+                c_status = str(cond.get("status") or "")
+                c_reason = str(cond.get("reason") or "")
+                c_msg = str(cond.get("message") or "")
+                low = c_msg.lower()
+                if "insufficient memory" in low or "outofmemory" in low or "oomkilled" in low:
+                    return (
+                        "Недостаточно оперативной памяти на сервере для запуска ВМ "
+                        "(Insufficient memory). Освободите ОЗУ или уменьшите память ВМ."
+                    )
+                if "insufficient cpu" in low:
+                    return (
+                        "Недостаточно свободных ядер CPU на сервере для запуска ВМ "
+                        "(Insufficient cpu)."
+                    )
+                if c_reason == "Unschedulable" and c_status == "False":
+                    return f"Не удалось запланировать запуск ВМ на сервере: {c_msg}"
+        return None
 
     def ensure_network_isolation(self):
         """Гарантирует, что мосты Multus не могут общаться друг с другом на L3, но разрешает локальный бриджинг"""

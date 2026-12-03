@@ -259,9 +259,12 @@ class AuditLog(Base):
     ip = Column(String)                     # с какого IP
     method = Column(String)                 # HTTP-метод
     path = Column(String)                   # путь запроса
-    action = Column(String)                 # человекочитаемое действие
+    action = Column(String)                 # человекочитаемое действие (во время чего)
     status_code = Column(Integer)           # код ответа
     success = Column(Boolean, default=True)
+    error_location = Column(String, nullable=True)  # где именно произошла ошибка (файл:строка -> функция)
+    error_message = Column(Text, nullable=True)     # как именно произошла ошибка
+    details = Column(Text, nullable=True)           # подробности / стектрейс / код обращения
 
 
 class ApiToken(Base):
@@ -385,3 +388,22 @@ class AlertRule(Base):
     last_state_change = Column(DateTime, nullable=True)
     last_notified = Column(DateTime, nullable=True)
     last_error = Column(String, nullable=True)
+
+
+class SystemNotification(Base):
+    """Центр уведомлений хостинга в шапке панели (колокольчик рядом со сменой темы)."""
+    __tablename__ = "system_notifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    username = Column(String, nullable=True, index=True)
+    level = Column(String, nullable=False, default="info")       # info | success | warning | error
+    category = Column(String, nullable=False, default="system")  # vm | disk | domain | deploy | database | s3 | backup | auth | system
+    title = Column(String, nullable=False)
+    message = Column(Text, nullable=True)
+    operation = Column(String, nullable=True)                    # во время чего
+    location = Column(String, nullable=True)                     # где именно (файл:строка -> функция)
+    details = Column(Text, nullable=True)                      # как происходила ошибка / стектрейс
+    dedup_key = Column(String, nullable=True, index=True)
+    is_read = Column(Boolean, default=False, index=True)

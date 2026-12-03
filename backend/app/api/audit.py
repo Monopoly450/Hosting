@@ -35,6 +35,9 @@ def list_audit(
                 "action": r.action,
                 "status_code": r.status_code,
                 "success": r.success,
+                "error_location": r.error_location,
+                "error_message": r.error_message,
+                "details": r.details,
             }
             for r in rows
         ]

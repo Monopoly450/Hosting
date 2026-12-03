@@ -66,6 +66,25 @@ MIGRATION_STATEMENTS = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret VARCHAR;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN DEFAULT FALSE;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_backup_codes TEXT;",
+    # Подробная диагностика ошибок в журнале аудита и таблица уведомлений хостинга
+    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS error_location VARCHAR;",
+    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS error_message TEXT;",
+    "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS details TEXT;",
+    """CREATE TABLE IF NOT EXISTS system_notifications (
+        id SERIAL PRIMARY KEY,
+        created_at TIMESTAMP DEFAULT NOW(),
+        owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        username VARCHAR,
+        level VARCHAR NOT NULL DEFAULT 'info',
+        category VARCHAR NOT NULL DEFAULT 'system',
+        title VARCHAR NOT NULL,
+        message TEXT,
+        operation VARCHAR,
+        location VARCHAR,
+        details TEXT,
+        dedup_key VARCHAR,
+        is_read BOOLEAN DEFAULT FALSE
+    );""",
 ]
 
 

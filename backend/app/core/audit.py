@@ -55,7 +55,17 @@ _RULES = [
     ("DELETE", r"^/api/s3/\d+$",                     "Удаление S3-бакета"),
     ("POST",   r"^/api/s3/\d+/upload$",             "Загрузка файла в S3"),
     ("POST",   r"^/api/volumes$",                     "Создание сетевого диска"),
+    ("POST",   r"^/api/volumes/\d+/attach$",          "Подключение сетевого диска к ВМ"),
+    ("POST",   r"^/api/volumes/\d+/detach$",          "Отключение сетевого диска от ВМ"),
+    ("POST",   r"^/api/volumes/\d+/resize$",          "Изменение размера сетевого диска"),
     ("DELETE", r"^/api/volumes/\d+$",               "Удаление сетевого диска"),
+    ("POST",   r"^/api/host/storage-pool",           "Настройка пула сетевых дисков (LVM)"),
+    ("POST",   r"^/api/docker/containers/[^/]+/start$", "Запуск системного контейнера Docker"),
+    ("POST",   r"^/api/mail$",                       "Создание почтового ящика"),
+    ("DELETE", r"^/api/mail/\d+$",                   "Удаление почтового ящика"),
+    ("POST",   r"^/api/dns-zones",                   "Синхронизация / изменение DNS-зоны Timeweb"),
+    ("PUT",    r"^/api/dns-zones",                   "Обновление записи / настроек DNS Timeweb"),
+    ("DELETE", r"^/api/dns-zones",                   "Удаление DNS-зоны или записи Timeweb"),
     ("POST",   r"^/api/deployments$",                "Создание деплоя приложения"),
     ("POST",   r"^/api/marketplace/deploy$",          "Деплой приложения из маркетплейса"),
     ("POST",   r"^/api/projects$",                      "Создание проекта"),
@@ -110,6 +120,7 @@ def action_for(method: str, path: str) -> str:
 def build_audit_entry_data(request, status_code: int) -> dict:
     """Собирает данные события аудита из запроса (синхронно, пока request жив)."""
     path = request.url.path
+    diag = getattr(getattr(request, "state", None), "error_diag", None) or {}
     return {
         "username": resolve_username(request),
         "ip": request.client.host if request.client else "unknown",
@@ -118,6 +129,9 @@ def build_audit_entry_data(request, status_code: int) -> dict:
         "action": action_for(request.method, path),
         "status_code": status_code,
         "success": status_code < 400,
+        "error_location": diag.get("location") if status_code >= 400 else None,
+        "error_message": diag.get("how") if status_code >= 400 else None,
+        "details": diag.get("traceback") or diag.get("log_block") if status_code >= 400 else None,
     }
 
 

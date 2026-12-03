@@ -94,7 +94,14 @@ export default function AuditPanel() {
                                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{fmt(r.timestamp)}</td>
                                     <td><span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 600 }}><User size={14} /> {r.username}</span></td>
                                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{r.ip}</td>
-                                    <td>{r.action}</td>
+                                    <td>
+                                        <div>{r.action}</div>
+                                        {!r.success && r.error_location && (
+                                            <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--status-danger)', marginTop: '2px' }}>
+                                                📍 {r.error_location}
+                                            </div>
+                                        )}
+                                    </td>
                                     <td>
                                         {r.success
                                             ? <span className="badge badge-success"><CheckCircle2 size={12} /> {r.status_code}</span>
@@ -115,7 +122,7 @@ export default function AuditPanel() {
             {selectedRow && (
                 <Portal>
                     <div className="modal-overlay" onClick={() => setSelectedRow(null)}>
-                        <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
+                        <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '640px' }}>
                             <div className="modal-header">
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                     <ScrollText size={20} style={{ color: 'var(--accent)' }} />
@@ -161,6 +168,41 @@ export default function AuditPanel() {
                                         <span className="text-muted" style={{ fontSize: '0.78rem', display: 'block', marginBottom: '3px' }}>Время события</span>
                                         <span style={{ fontSize: '0.85rem' }}>{fmt(selectedRow.timestamp)}</span>
                                     </div>
+                                    {!selectedRow.success && (selectedRow.error_location || selectedRow.error_message || selectedRow.details) && (
+                                        <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                            <div style={{ fontWeight: 700, fontSize: '0.85rem', color: 'var(--status-danger)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <AlertTriangle size={16} /> Подробная диагностика ошибки
+                                            </div>
+                                            <div>
+                                                <span className="text-muted" style={{ fontSize: '0.75rem', display: 'block', marginBottom: '2px' }}>Во время чего происходила ошибка</span>
+                                                <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>{selectedRow.action} ({selectedRow.method} {selectedRow.path})</span>
+                                            </div>
+                                            {selectedRow.error_location && (
+                                                <div>
+                                                    <span className="text-muted" style={{ fontSize: '0.75rem', display: 'block', marginBottom: '2px' }}>Где именно в коде</span>
+                                                    <code style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', display: 'block', padding: '8px', background: 'rgba(239, 68, 68, 0.1)', color: 'var(--status-danger)', borderRadius: '6px', wordBreak: 'break-all' }}>
+                                                        {selectedRow.error_location}
+                                                    </code>
+                                                </div>
+                                            )}
+                                            {selectedRow.error_message && (
+                                                <div>
+                                                    <span className="text-muted" style={{ fontSize: '0.75rem', display: 'block', marginBottom: '2px' }}>Как именно произошла (причина)</span>
+                                                    <div style={{ fontSize: '0.82rem', padding: '8px', background: 'rgba(0,0,0,0.18)', borderRadius: '6px', wordBreak: 'break-word' }}>
+                                                        {selectedRow.error_message}
+                                                    </div>
+                                                </div>
+                                            )}
+                                            {selectedRow.details && (
+                                                <div>
+                                                    <span className="text-muted" style={{ fontSize: '0.75rem', display: 'block', marginBottom: '2px' }}>Полный стектрейс</span>
+                                                    <pre style={{ margin: 0, maxHeight: '200px', overflow: 'auto', padding: '10px', background: 'var(--terminal-bg)', color: 'var(--terminal-fg)', fontFamily: 'var(--font-mono)', fontSize: '0.72rem', borderRadius: '6px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                                                        {selectedRow.details}
+                                                    </pre>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
                             <div className="modal-actions">

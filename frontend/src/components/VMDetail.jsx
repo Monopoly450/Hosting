@@ -255,10 +255,15 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
     setActionLoading(action);
     try {
       const response = await fetch(`/api/vms/${vmName}/${action}`, { method: 'POST' });
-      if (!response.ok) throw new Error(`Действие ${action} завершилось ошибкой.`);
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.detail || `Действие ${action} завершилось ошибкой.`);
+      }
       await fetchVmDetails();
       if (onActionSuccess) onActionSuccess();
     } catch (err) {
+      await fetchVmDetails();
+      if (onActionSuccess) onActionSuccess();
       alert(`Ошибка: ${err.message}`);
     } finally {
       setActionLoading(null);
@@ -438,7 +443,7 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '8px' }}>
               <h2 style={{ margin: 0, fontSize: '1.6rem', color: 'var(--text-heading)' }}>{vm.name}</h2>
-              <span className={`badge badge-${vm.status === 'Running' ? 'success' : (['starting', 'importing', 'stopping', 'scheduled', 'pending', 'provisioning'].includes(vm.status?.toLowerCase()) ? 'warning' : 'danger')}`} style={{ padding: '6px 12px', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span className={`badge badge-${vm.status === 'Running' ? 'success' : (['starting', 'importing', 'stopping', 'scheduled', 'scheduling', 'pending', 'provisioning'].includes(vm.status?.toLowerCase()) ? 'warning' : 'danger')}`} style={{ padding: '6px 12px', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span className="status-dot"></span>
                 {(() => {
                   const norm = vm.status?.toLowerCase();
@@ -446,7 +451,7 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
                   if (norm === 'stopped') return 'Остановлена';
                   if (norm === 'starting') return 'Запуск...';
                   if (norm === 'stopping') return 'Выключение...';
-                  if (norm === 'scheduled') return 'Планирование...';
+                  if (norm === 'scheduled' || norm === 'scheduling') return 'Планирование...';
                   if (norm === 'pending') return 'В очереди...';
                   if (norm === 'provisioning') return 'Создание...';
                   if (norm === 'importing') return 'Импорт...';
@@ -468,11 +473,19 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             {vm.status !== 'Running' ? (
-              <button className="btn btn-primary" onClick={() => handlePowerAction('start')}
-                      disabled={actionLoading !== null || backupLocked}
-                      title={backupLocked ? 'Дождитесь завершения текущей операции с диском' : undefined}>
-                {actionLoading === 'start' ? <span className="spinner"/> : <><Play size={14} /> Start</>}
-              </button>
+              <>
+                <button className="btn btn-primary" onClick={() => handlePowerAction('start')}
+                        disabled={actionLoading !== null || backupLocked}
+                        title={backupLocked ? 'Дождитесь завершения текущей операции с диском' : undefined}>
+                  {actionLoading === 'start' ? <span className="spinner"/> : <><Play size={14} /> Start</>}
+                </button>
+                {vm.status === 'Error' && vm.desired_state === 'Running' && (
+                  <button className="btn btn-secondary" onClick={() => handlePowerAction('stop')}
+                          disabled={actionLoading !== null || backupLocked}>
+                    {actionLoading === 'stop' ? <span className="spinner"/> : <><Square size={14} /> Stop</>}
+                  </button>
+                )}
+              </>
             ) : (
               <>
                 <button className="btn btn-secondary" onClick={() => handlePowerAction('stop')}
@@ -519,6 +532,15 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
           </div>
         </div>
       </div>
+
+      {vm.status === 'Error' && vm.error_message && (
+        <div className="alert alert-danger" style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+          <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+          <div>
+            <strong>Ошибка запуска виртуальной машины:</strong> {vm.error_message}
+          </div>
+        </div>
+      )}
 
       {backupLocked && (
         <div className="alert alert-info">

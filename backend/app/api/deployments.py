@@ -53,10 +53,17 @@ class DeploymentResponse(BaseModel):
     vm_name: Optional[str] = None
     status: str
     vm_status: Optional[str] = None
+    status_reason: Optional[str] = None
     ip: Optional[str] = None
     app_url: Optional[str] = None
     ssh_command: Optional[str] = None
     owner_username: str
+    cpu_cores: int = 2
+    memory_gb: int = 2
+    disk_gb: int = 20
+    cpu_usage_percent: Optional[float] = None
+    memory_usage_mb: Optional[float] = None
+    memory_usage_percent: Optional[float] = None
 
 
 _GIT_URL_RE = re.compile(r"^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$")
@@ -201,75 +208,164 @@ def _get_host() -> str:
 
 
 def _enrich(dep: AppDeployment, owner_name: str, request=None) -> DeploymentResponse:
-    """Дополняет запись деплоя живым статусом ВМ, IP и внешним URL.
+    """Дополняет запись деплоя живым статусом ВМ, нагрузкой, IP и внешним URL.
 
     request нужен, чтобы ссылки указывали на тот адрес, по которому открыта
     панель (см. host_for_links)."""
+    import datetime
+
     vm_status = None
+    db_vm_status = None
+    status_reason = None
     ip = None
     app_url = None
     ssh_command = None
     ext_app_port = None
+    cpu_cores = 2
+    memory_gb = 2
+    disk_gb = 20
+    cpu_usage_percent = None
+    memory_usage_mb = None
+    memory_usage_percent = None
+    bound_domain_url = None
+
+    db2 = SessionLocal()
+    try:
+        from app.models.models import Domain
+        dom_q = db2.query(Domain).filter(
+            Domain.dns_ok == True,  # noqa: E712
+            Domain.ownership_ok == True,  # noqa: E712
+        )
+        bound_dom = dom_q.filter(
+            Domain.target_type == "deployment",
+            Domain.target_id == dep.id,
+        ).first()
+        if not bound_dom and dep.vm_id:
+            bound_dom = dom_q.filter(
+                Domain.target_type == "vm",
+                Domain.target_id == dep.vm_id,
+            ).first()
+        if bound_dom:
+            bound_domain_url = f"https://{bound_dom.domain}"
+
+        vmt = None
+        if dep.vm_id:
+            vmt = db2.query(VMTask).filter(VMTask.id == dep.vm_id).first()
+        elif dep.vm_name:
+            vmt = db2.query(VMTask).filter(VMTask.name == dep.vm_name).first()
+        if vmt:
+            cpu_cores = vmt.cpu_cores or 2
+            memory_gb = vmt.memory_gb or 2
+            disk_gb = vmt.disk_gb or 20
+            db_vm_status = vmt.status
+            status_reason = vmt.error_message
+            if vmt.ports_config:
+                try:
+                    for p in json.loads(vmt.ports_config):
+                        if p.get("int_port") == dep.app_port:
+                            ext_app_port = p.get("ext_port")
+                except Exception:
+                    pass
+    finally:
+        db2.close()
+
     if dep.vm_name:
         try:
             from app.core.k8s_client import K8sClient
             from app.core.netutils import pick_external_ip
-            vm = K8sClient().get_vm(dep.vm_name)
+            k8s = K8sClient()
+            vm = k8s.get_vm(dep.vm_name)
             vm_status = vm.get("status")
+            if vm.get("error_message"):
+                status_reason = vm.get("error_message")
             ips = vm.get("ips", [])
             ip = pick_external_ip(ips) if ips else None
             ssh_port = vm.get("ssh_port")
             host = host_for_links(request)
             if ssh_port:
                 ssh_command = f"ssh ubuntu@{host} -p {ssh_port}"
-            # Внешний порт приложения хранится в ports_config ВМ (int_port == app_port)
-            bound_domain_url = None
-            if dep.vm_id or dep.id:
-                db2 = SessionLocal()
-                try:
-                    from app.models.models import Domain
-                    dom_q = db2.query(Domain).filter(
-                        Domain.dns_ok == True,  # noqa: E712
-                        Domain.ownership_ok == True,  # noqa: E712
-                    )
-                    bound_dom = dom_q.filter(
-                        Domain.target_type == "deployment",
-                        Domain.target_id == dep.id,
-                    ).first()
-                    if not bound_dom and dep.vm_id:
-                        bound_dom = dom_q.filter(
-                            Domain.target_type == "vm",
-                            Domain.target_id == dep.vm_id,
-                        ).first()
-                    if bound_dom:
-                        bound_domain_url = f"https://{bound_dom.domain}"
-                    if dep.vm_id:
-                        vmt = db2.query(VMTask).filter(VMTask.id == dep.vm_id).first()
-                        if vmt and vmt.ports_config:
-                            for p in json.loads(vmt.ports_config):
-                                if p.get("int_port") == dep.app_port:
-                                    ext_app_port = p.get("ext_port")
-                finally:
-                    db2.close()
             if bound_domain_url:
                 app_url = bound_domain_url
             elif ext_app_port:
                 app_url = f"http://{host}:{ext_app_port}"
-        except Exception as e:
-            logger.warning(f"enrich deployment {dep.name}: {e}")
 
+            if vm_status == "Running":
+                try:
+                    live = k8s.get_vm_metrics(dep.vm_name)
+                    if live and live.get("status") == "Running":
+                        cpu_milli = float(live.get("cpu_milli", 0.0) or 0.0)
+                        mem_mb = float(live.get("memory_mb", 0.0) or 0.0)
+                        cpu_usage_percent = round(min(100.0, (cpu_milli / max(1, cpu_cores * 1000)) * 100.0), 1)
+                        memory_usage_mb = round(mem_mb, 1)
+                        memory_usage_percent = round(min(100.0, (mem_mb / max(1, memory_gb * 1024)) * 100.0), 1)
+                except Exception:
+                    pass
+        except Exception as e:
+            if _is_vm_missing(e) and db_vm_status in ("Pending", "Provisioning", "Error"):
+                vm_status = db_vm_status
+            else:
+                logger.warning(f"enrich deployment {dep.name}: {e}")
+
+    # Вычисляем актуальный статус:
+    # - когда идёт сборка приложения внутри ВМ (cloud-init или redeploy) -> "Building" ("Сборка...")
+    # - в остальное время статус синхронизирован со статусом выделенной ВМ
     status_val = dep.status
-    if vm_status == "Running" and status_val == "Deploying":
-        status_val = "Running"
-    elif vm_status == "Error":
+    if vm_status == "Error" or db_vm_status == "Error":
         status_val = "Error"
+    elif dep.status == "Building":
+        if vm_status in ("Stopped", "Stopping", "Error"):
+            status_val = vm_status
+        else:
+            status_val = "Building"
+    elif dep.status == "Deploying":
+        if vm_status == "Running":
+            app_ready = False
+            if ip:
+                try:
+                    from app.core.netutils import port_is_open
+                    app_ready = port_is_open(ip, dep.app_port, timeout=0.4)
+                except Exception:
+                    app_ready = False
+            age_sec = (
+                (datetime.datetime.utcnow() - dep.created_at).total_seconds()
+                if dep.created_at else 9999
+            )
+            if app_ready or age_sec > 600:
+                status_val = "Running"
+                try:
+                    db3 = SessionLocal()
+                    try:
+                        row = db3.query(AppDeployment).filter(AppDeployment.id == dep.id).first()
+                        if row and row.status == "Deploying":
+                            row.status = "Running"
+                            db3.commit()
+                    finally:
+                        db3.close()
+                except Exception:
+                    pass
+            else:
+                status_val = "Building"
+        elif vm_status:
+            status_val = vm_status
+        elif db_vm_status:
+            status_val = db_vm_status
+        else:
+            status_val = "Building"
+    else:
+        if vm_status:
+            status_val = vm_status
+        elif db_vm_status:
+            status_val = db_vm_status
 
     return DeploymentResponse(
         id=dep.id, name=dep.name, repo_url=dep.repo_url, branch=dep.branch,
         stack=dep.stack, stack_label=STACK_LABELS.get(dep.stack, dep.stack),
         app_port=dep.app_port, run_command=dep.run_command, vm_name=dep.vm_name,
-        status=status_val, vm_status=vm_status, ip=ip, app_url=app_url,
-        ssh_command=ssh_command, owner_username=owner_name,
+        status=status_val, vm_status=vm_status or db_vm_status, status_reason=status_reason,
+        ip=ip, app_url=app_url, ssh_command=ssh_command, owner_username=owner_name,
+        cpu_cores=cpu_cores, memory_gb=memory_gb, disk_gb=disk_gb,
+        cpu_usage_percent=cpu_usage_percent, memory_usage_mb=memory_usage_mb,
+        memory_usage_percent=memory_usage_percent,
     )
 
 
@@ -597,6 +693,8 @@ def redeploy_app(dep_id: int, current_user: User = Depends(get_current_user)):
             raise HTTPException(status_code=500, detail=f"Ошибка подключения по SSH: {e}")
 
         try:
+            dep.status = "Building"
+            db.commit()
             app_dir = "/opt/app"
             commands = [
                 f"cd {app_dir} && git fetch --all && git reset --hard origin/{dep.branch}"
