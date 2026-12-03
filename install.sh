@@ -163,7 +163,25 @@ EOF
     systemctl reset-failed dnsmasq 2>/dev/null || true
 }
 
+prepare_host_dns_resilience() {
+    # В виртуальных средах за NAT (особенно Hyper-V Default Switch и домашние
+    # роутеры) встроенный DNS-прокси шлюза теряет UDP-пакеты при одновременной
+    # загрузке десятков слоёв Docker/K3s ("lookup ... on 127.0.0.53:53: i/o timeout").
+    # Добавляем публичные резолверы в systemd-resolved, чтобы стаб 127.0.0.53
+    # и контейнеры сборки не зависели от одного нестабильного NAT-шлюза.
+    if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+        mkdir -p /etc/systemd/resolved.conf.d
+        cat <<'EOF' > /etc/systemd/resolved.conf.d/aegis-dns.conf
+[Resolve]
+DNS=8.8.8.8 1.1.1.1
+FallbackDNS=9.9.9.9 8.8.4.4
+EOF
+        systemctl restart systemd-resolved 2>/dev/null || true
+    fi
+}
+
 step "Установка системных пакетов"
+prepare_host_dns_resilience
 # Если предыдущий запуск прервался на полунастроенном пакете dnsmasq — лечим его
 # конфиг ДО первого вызова apt-get, иначе dpkg повторит старт со старым конфигом.
 if [ -f /etc/default/dnsmasq ] || dpkg -s dnsmasq &>/dev/null; then
@@ -1046,7 +1064,40 @@ log "Автозапуск настроен: мост поднимется и п�
 
 step "Сборка и запуск панели управления"
 chmod 600 "${PROJECT_DIR}/.env" 2>/dev/null || true
-docker compose up -d --build
+
+# Тянем внешние образы и собираем локальные по очереди с повторами, а не все 10
+# сервисов разом: параллельная загрузка 100+ слоёв одновременно со сборкой 4
+# Dockerfile перегружает DNS/NAT виртуальных коммутаторов (Hyper-V Default Switch)
+# и срывает установку на одиночном "lookup ... i/o timeout".
+for pull_svc in db rabbitmq mariadb mailserver webmail; do
+    log "Загрузка образа сервиса ${pull_svc}..."
+    pull_ok=false
+    for attempt in 1 2 3 4; do
+        if docker compose pull "$pull_svc"; then
+            pull_ok=true
+            break
+        fi
+        warn "Сбой загрузки ${pull_svc} (попытка ${attempt}/4), повтор через $((attempt * 4)) с..."
+        sleep $((attempt * 4))
+    done
+    [ "$pull_ok" = true ] || error "Не удалось скачать образ ${pull_svc} после 4 попыток. Проверьте доступ к Docker Hub и перезапустите скрипт."
+done
+
+for build_svc in backend frontend aegis-orchestrator minio; do
+    log "Сборка локального образа ${build_svc}..."
+    build_ok=false
+    for attempt in 1 2 3; do
+        if docker compose build "$build_svc"; then
+            build_ok=true
+            break
+        fi
+        warn "Сбой сборки ${build_svc} (попытка ${attempt}/3), повтор через $((attempt * 5)) с..."
+        sleep $((attempt * 5))
+    done
+    [ "$build_ok" = true ] || error "Не удалось собрать образ ${build_svc} после 3 попыток."
+done
+
+docker compose up -d
 log "Панель запущена."
 
 # Ждём, пока бэкенд реально поднимется, а не просто «контейнер создан».
@@ -1087,7 +1138,15 @@ fi
 # scripts/add-domain.sh, и тогда всё уже готово.
 if [ -d "${PROJECT_DIR}/aegis-caddy" ]; then
     log "Сборка образа прокси доменов (xcaddy, первый раз — пара минут)..."
-    if docker build -t aegis-caddy:local "${PROJECT_DIR}/aegis-caddy" >/dev/null 2>&1; then
+    caddy_ok=false
+    for attempt in 1 2; do
+        if docker build -t aegis-caddy:local "${PROJECT_DIR}/aegis-caddy" >/dev/null 2>&1; then
+            caddy_ok=true
+            break
+        fi
+        sleep 5
+    done
+    if [ "$caddy_ok" = true ]; then
         log "Образ aegis-caddy:local собран."
     else
         warn "Не удалось собрать образ aegis-caddy:local. Домены заработают позже —"

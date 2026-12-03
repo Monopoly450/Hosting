@@ -337,12 +337,16 @@ def check_ownership(domain: str, token: str) -> tuple:
     # отвечал на некоторые запросы 3+ секунды (см. build_caddyfile/
     # propagation_delay). Публичные резолверы обычно терпеливее и не путают
     # "сервер не ответил вовремя" с NXDOMAIN.
-    resolver = dns.resolver.Resolver(configure=False)
-    resolver.nameservers = ["1.1.1.1", "8.8.8.8"]
-    resolver.timeout = 5
-    resolver.lifetime = 10
+    if hasattr(dns.resolver, "Resolver"):
+        resolver = dns.resolver.Resolver(configure=False)
+        resolver.nameservers = ["1.1.1.1", "8.8.8.8"]
+        resolver.timeout = 5
+        resolver.lifetime = 10
+        resolve_fn = resolver.resolve
+    else:
+        resolve_fn = dns.resolver.resolve
     try:
-        answers = resolver.resolve(name, "TXT")
+        answers = resolve_fn(name, "TXT")
     except Exception as e:
         return False, f"TXT-запись {name} не найдена: {e}"
 

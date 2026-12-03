@@ -40,6 +40,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    image: aegis-backend:local
+    pull_policy: build
     container_name: hosting-backend
     network_mode: host
     cap_add:
@@ -114,6 +116,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    image: aegis-backend:local
+    pull_policy: build
     container_name: hosting-worker
     network_mode: host
     cap_add:
@@ -172,6 +176,8 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+    image: aegis-frontend:local
+    pull_policy: build
     container_name: hosting-frontend
     network_mode: host
     restart: unless-stopped
@@ -187,6 +193,8 @@ services:
     build:
       context: ./aegis-orchestrator
       dockerfile: Dockerfile
+    image: aegis-orchestrator:local
+    pull_policy: build
     container_name: aegis-orchestrator
     network_mode: host
     restart: unless-stopped

@@ -63,6 +63,8 @@ def test_backend_mc_download_is_pinned_and_verified_for_target_architecture(arch
 def test_backend_and_worker_share_the_verified_mc_image_build():
     services = _compose()["services"]
     assert services["backend"]["build"] == services["worker"]["build"]
+    assert services["backend"]["image"] == services["worker"]["image"] == "aegis-backend:local"
+    assert services["backend"]["pull_policy"] == services["worker"]["pull_policy"] == "build"
 
 
 @pytest.mark.parametrize("service", ["backend", "worker"])
@@ -129,6 +131,8 @@ def test_python311_annotations_and_systemd_working_dir():
     assert "port=0" in install_src
     assert "#bind-interfaces" in install_src
     assert "systemctl reset-failed dnsmasq" in install_src
+    assert "/etc/systemd/resolved.conf.d/aegis-dns.conf" in install_src
+    assert 'docker compose pull "$pull_svc"' in install_src
 
     builtins_set = set(dir(__import__("builtins")))
     errors = []
