@@ -365,12 +365,13 @@ def build_caddyfile(entries: list, email: str = "") -> str:
         lines.append("\t\theader_up X-Forwarded-Host {host}")
         lines.append("\t\theader_up X-Forwarded-Port 443")
         # Приложения в ВМ (Nextcloud, WordPress, Grafana и др.) изначально знают
-        # только свой локальный IP:порт из cloud-init и при первом заходе по
-        # домену могут ответить 301/302 Location на http://192.168.x.x:280xx или
-        # http://172.20.0.x:8081. Переписываем такие редиректы на HTTPS-домен.
-        lines.append('\t\theader_down Location "^https?://([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+|localhost)(:[0-9]+)?(/.*)?$" "https://{host}$3"')
-        lines.append('\t\theader_down Location "^https?://{host}:[0-9]+(/.*)?$" "https://{host}$1"')
-        lines.append('\t\theader_down Location "^http://{host}(/.*)?$" "https://{host}$1"')
+        # только свой локальный адрес:порт из cloud-init (например,
+        # http://192.168.31.26:28004 или http://home.example.com:28004) и при
+        # заходе по домену могут ответить 301/302 Location на него.
+        # ВАЖНО: в первом аргументе header_down (Go RE2 regexp) нельзя писать
+        # плейсхолдеры {host} — Caddy подставляет их только во втором аргументе.
+        lines.append('\t\theader_down Location "^https?://[^/]+:[0-9]+(/.*)?$" "https://{host}$1"')
+        lines.append('\t\theader_down Location "^https?://([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+|localhost)(/.*)?$" "https://{host}$2"')
         lines.append("\t}")
         lines.append("}")
         lines.append("")
@@ -825,15 +826,23 @@ def sync_domain_to_vm_app(domain: str, vm_ip: str, password: str) -> bool:
         "changed=0; "
         "if [ -f /opt/app/.env ]; then "
         f"  if ! grep -qxF 'PUBLIC_URL=https://{domain}' /opt/app/.env 2>/dev/null; then "
-        f"    sed -i '/^PUBLIC_HOST=/d;/^PUBLIC_URL=/d' /opt/app/.env; "
+        "    sed -i '/^PUBLIC_HOST=/d;/^PUBLIC_URL=/d' /opt/app/.env; "
         f"    printf 'PUBLIC_HOST=%s\\nPUBLIC_URL=%s\\n' {q_dom} {q_url} >> /opt/app/.env; "
         "    changed=1; "
         "  fi; "
         "fi; "
         "if grep -qi 'nextcloud:' /opt/app/docker-compose.yml 2>/dev/null; then "
+        "  if grep -qE 'OVERWRITEHOST:|OVERWRITEPROTOCOL:[[:space:]]*http' /opt/app/docker-compose.yml 2>/dev/null; then "
+        "    sed -i '/OVERWRITEHOST:/d;/OVERWRITEPROTOCOL:/d' /opt/app/docker-compose.yml; "
+        "    if ! grep -q 'TRUSTED_PROXIES:' /opt/app/docker-compose.yml; then "
+        "      sed -i 's/NEXTCLOUD_TRUSTED_DOMAINS:.*/NEXTCLOUD_TRUSTED_DOMAINS: \"${PUBLIC_HOST} localhost\"\\n      TRUSTED_PROXIES: \"10.0.0.0\\/8 172.16.0.0\\/12 192.168.0.0\\/16 127.0.0.1\\/32\"/' /opt/app/docker-compose.yml; "
+        "    fi; "
+        "    cd /opt/app && (docker compose up -d >/dev/null 2>&1 || docker-compose up -d >/dev/null 2>&1 || true); "
+        "  fi; "
         f"  printf '%s' '{php_b64}' | base64 -d > /opt/app/z-aegis-proxy.config.php; "
         "  cid=$(cd /opt/app && (docker compose ps -q app 2>/dev/null || docker-compose ps -q app 2>/dev/null) | head -n1); "
         "  if [ -n \"$cid\" ]; then "
+        "    docker exec \"$cid\" rm -f /var/www/html/config/reverse-proxy.config.php >/dev/null 2>&1 || true; "
         "    docker cp /opt/app/z-aegis-proxy.config.php \"$cid:/var/www/html/config/z-aegis-proxy.config.php\" && "
         "    docker exec \"$cid\" chown www-data:www-data /var/www/html/config/z-aegis-proxy.config.php || true; "
         f"    docker exec -u www-data \"$cid\" php occ config:system:set overwritehost --value={q_dom} >/dev/null 2>&1 || true; "
@@ -851,8 +860,11 @@ def sync_domain_to_vm_app(domain: str, vm_ip: str, password: str) -> bool:
         target = jump = None
         try:
             target, jump = insp.open(timeout=6)
-            cmd = remote_script if ssh_user == "root" else f"sudo -n bash -c {shlex.quote(remote_script)}"
-            _stdin, stdout, _stderr = target.exec_command(f"bash -c {shlex.quote(cmd)}", timeout=25)
+            cmd = remote_script if ssh_user == "root" else (
+                f"sudo -n bash -c {shlex.quote(remote_script)} || "
+                f"printf '%s\\n' {shlex.quote(password)} | sudo -S bash -c {shlex.quote(remote_script)}"
+            )
+            _stdin, stdout, _stderr = target.exec_command(f"bash -c {shlex.quote(cmd)}", timeout=40)
             code = stdout.channel.recv_exit_status()
             if code == 0:
                 logger.info(f"Настройки домена {domain} синхронизированы с приложением в ВМ {vm_ip}.")
@@ -937,8 +949,8 @@ def apply_config(db, k8s=None, *, force_vm_sync: bool = False) -> dict:
         logger.error(f"Не удалось собрать конфиг Caddy: {e}")
         return {"applied": False, "reason": str(e)}
     try:
-        ensure_caddy(docker_client, caddyfile)
         schedule_domain_vm_sync(db, k8s, force=force_vm_sync)
+        ensure_caddy(docker_client, caddyfile)
         return {"applied": True, "sites": len(entries)}
     except Exception as e:
         logger.error(f"Не удалось применить конфиг Caddy: {e}")

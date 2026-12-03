@@ -344,9 +344,12 @@ def lvm_storage_allocations_gb(k8s) -> dict:
         if is_lvm_storage_class(pvc.spec.storage_class_name):
             meta = getattr(pvc, "metadata", None)
             annotations = (getattr(meta, "annotations", None) or {}) if meta else {}
-            # Временный prime-<uid> PVC у CDI создаётся для того же целевого тома
-            # (cdi.kubevirt.io/storage.populatedFor) и не должен считаться дважды.
-            name = annotations.get("cdi.kubevirt.io/storage.populatedFor") or meta.name
+            # Временные prime-<uid> и *-scratch PVC от CDI относятся к тому же
+            # целевому тому и не должны удваивать занятое место в пуле.
+            raw_name = meta.name
+            if raw_name.endswith("-scratch"):
+                raw_name = raw_name[:-8]
+            name = annotations.get("cdi.kubevirt.io/storage.populatedFor") or raw_name
             size = float(parse_quantity(
                 pvc.spec.resources.requests["storage"])) / 1024 ** 3
             allocations[name] = max(size, allocations.get(name, 0.0))

@@ -1358,11 +1358,17 @@ def test_vm_card_matches_domains_by_vm_id():
 
 def test_caddyfile_rewrites_local_ip_port_redirects_to_https_domain():
     """Приложения маркетплейса (Nextcloud, WordPress) изначально знают свой
-    локальный IP:порт и могли редиректить браузер с https://domain на
-    http://192.168.x.x:280xx. Прокси обязан передавать X-Forwarded-Host и
-    переписывать такие Location-заголовки обратно на HTTPS-домен."""
+    локальный адрес:порт и могли редиректить браузер с https://domain на
+    http://192.168.x.x:280xx или http://home.example.com:280xx. В шаблоне RE2
+    (первый аргумент header_down) не должно быть {host}, иначе caddy reload падает."""
+    import re
     cfg = d.build_caddyfile([
         {"domain": "nextcloud.byteburners.ru", "upstream": "172.20.0.14:8081"},
     ])
     assert "header_up X-Forwarded-Host {host}" in cfg
-    assert 'header_down Location "^https?://([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+|localhost)(:[0-9]+)?(/.*)?$" "https://{host}$3"' in cfg
+    assert 'header_down Location "^https?://[^/]+:[0-9]+(/.*)?$" "https://{host}$1"' in cfg
+    for line in cfg.splitlines():
+        if "header_down Location" in line:
+            pattern = line.split('"')[1]
+            assert "{" not in pattern and "}" not in pattern
+            re.compile(pattern)

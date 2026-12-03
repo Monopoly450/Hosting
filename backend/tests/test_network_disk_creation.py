@@ -42,14 +42,19 @@ def create_env(db_env, monkeypatch):
     return factory, k8s, NS(id=1, role="admin", username="one")
 
 
-def test_new_network_disk_uses_lvm_block_without_changing_default_vm_storage(create_env):
+def test_new_network_disk_uses_direct_lvm_pvc_without_cdi_scratch_or_changing_default_vm_storage(create_env):
     factory, k8s, user = create_env
+    k8s.core_api.list_node.return_value = NS(items=[NS(metadata=NS(name="hosting"))])
     result = volumes.create_volume(volumes.VolumeCreateRequest(name="new", size_gb=2), k8s, user)
     assert result.size_gb == 2
-    body = k8s.custom_api.create_namespaced_custom_object.call_args.kwargs["body"]
-    assert body["spec"]["storage"]["storageClassName"] == "openebs-lvm"
-    assert body["spec"]["storage"]["volumeMode"] == "Block"
-    assert body["spec"]["storage"]["resources"]["requests"]["storage"] == "2Gi"
+    pvc_body = k8s.core_api.create_namespaced_persistent_volume_claim.call_args.kwargs["body"]
+    assert pvc_body["kind"] == "PersistentVolumeClaim"
+    assert pvc_body["spec"]["storageClassName"] == "openebs-lvm"
+    assert pvc_body["spec"]["volumeMode"] == "Filesystem"
+    assert pvc_body["spec"]["resources"]["requests"]["storage"] == "2Gi"
+    assert pvc_body["metadata"]["annotations"]["volume.kubernetes.io/selected-node"] == "hosting"
+    # Для LVM сетевого диска CDI DataVolume НЕ создаётся, чтобы не плодить *-scratch 2x PVC
+    k8s.custom_api.create_namespaced_custom_object.assert_not_called()
     with factory() as db:
         assert db.query(UserVolume).one().name == "vol-1-new"
     k8s.create_pvc("vm-default", 20)
@@ -100,6 +105,7 @@ def test_network_disks_never_fall_back_to_local_path(create_env, monkeypatch, mi
         volumes.create_volume(volumes.VolumeCreateRequest(name="new", size_gb=2), k8s, user)
     assert exc.value.status_code in (400, 503)
     k8s.custom_api.create_namespaced_custom_object.assert_not_called()
+    k8s.core_api.create_namespaced_persistent_volume_claim.assert_not_called()
     with factory() as db:
         assert db.query(UserVolume).count() == 0
 
@@ -144,14 +150,16 @@ def test_vm_creation_never_uses_or_checks_lvm_pool_even_with_legacy_env(create_e
         assert dvt["spec"]["storage"]["storageClassName"] == "local-path"
 
 
-def test_hotplug_uses_scsi_bus_serial_and_immediate_bind(create_env):
-    """KubeVirt не подключает bus=virtio на лету к работающей ВМ — только bus=scsi.
-    А временный prime-PVC от CDI с аннотацией populatedFor не должен удваивать
-    занятое место в LVM-пуле."""
+def test_hotplug_uses_scsi_bus_serial_and_deduplicates_scratch_and_prime_pvcs(create_env):
+    """KubeVirt подключает к работающей ВМ только bus=scsi, а временные
+    prime-* и *-scratch PVC от старых CDI DataVolume не должны удваивать
+    занятое место в LVM-пуле (1 ГБ диск не должен превращаться в 2 ГБ)."""
     factory, k8s, user = create_env
-    volumes.create_volume(volumes.VolumeCreateRequest(name="shared", size_gb=2), k8s, user)
-    dv_body = k8s.custom_api.create_namespaced_custom_object.call_args.kwargs["body"]
-    assert dv_body["metadata"]["annotations"]["cdi.kubevirt.io/storage.bind.immediate.requested"] == "true"
+    k8s.core_api.list_node.return_value = NS(items=[NS(metadata=NS(name="hosting"))])
+    volumes.create_volume(volumes.VolumeCreateRequest(name="shared", size_gb=1), k8s, user)
+    pvc_body = k8s.core_api.create_namespaced_persistent_volume_claim.call_args.kwargs["body"]
+    assert pvc_body["kind"] == "PersistentVolumeClaim"
+    assert pvc_body["metadata"]["annotations"]["volume.kubernetes.io/selected-node"] == "hosting"
 
     k8s.api_client = MagicMock()
     k8s.api_client.configuration.api_key = {}
@@ -162,8 +170,11 @@ def test_hotplug_uses_scsi_bus_serial_and_immediate_bind(create_env):
 
     prime_pvc = NS(
         metadata=NS(name="prime-12345", annotations={"cdi.kubevirt.io/storage.populatedFor": "vol-1-shared"}),
-        spec=NS(storage_class_name="openebs-lvm", resources=NS(requests={"storage": "2Gi"})),
+        spec=NS(storage_class_name="openebs-lvm", resources=NS(requests={"storage": "1Gi"})),
     )
-    target_pvc = pvc("vol-1-shared", "openebs-lvm", "2Gi")
-    k8s.core_api.list_namespaced_persistent_volume_claim.return_value = NS(items=[target_pvc, prime_pvc])
-    assert cap.lvm_storage_allocations_gb(k8s) == {"vol-1-shared": 2.0}
+    scratch_pvc = pvc("vol-1-shared-scratch", "openebs-lvm", "1Gi")
+    target_pvc = pvc("vol-1-shared", "openebs-lvm", "1Gi")
+    k8s.core_api.list_namespaced_persistent_volume_claim.return_value = NS(
+        items=[target_pvc, prime_pvc, scratch_pvc]
+    )
+    assert cap.lvm_storage_allocations_gb(k8s) == {"vol-1-shared": 1.0}

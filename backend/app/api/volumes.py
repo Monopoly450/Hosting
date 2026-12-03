@@ -93,11 +93,34 @@ def mount_hotplug_disk_in_guest(vm_ip: str, username: str, password: str,
 
     script = (
         "set -e; "
+        "modprobe virtio_scsi 2>/dev/null || true; "
         f"SER={q_ser}; MNT={q_mnt}; DEV=''; "
-        "for _ in $(seq 1 30); do "
+        "for _ in $(seq 1 45); do "
+        "  for h in /sys/class/scsi_host/host*; do "
+        "    [ -w \"$h/scan\" ] && echo '- - -' > \"$h/scan\" 2>/dev/null || true; "
+        "  done; "
         "  for cand in \"/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_${SER}\" /dev/disk/by-id/*\"${SER}\"*; do "
         "    if [ -b \"$cand\" ]; then DEV=$(readlink -f \"$cand\"); break 2; fi; "
         "  done; "
+        "  LS_DEV=$(lsblk -rnpo NAME,SERIAL,TYPE 2>/dev/null | awk -v s=\"$SER\" '$3==\"disk\" && $2==s {print $1; exit}'); "
+        "  if [ -n \"$LS_DEV\" ] && [ -b \"$LS_DEV\" ]; then DEV=\"$LS_DEV\"; break; fi; "
+        "  for sysb in /sys/block/sd*; do "
+        "    [ -e \"$sysb\" ] || continue; "
+        "    bname=$(basename \"$sysb\"); "
+        "    vpd=$(tr -d '\\000\\r\\n ' < \"$sysb/device/vpd_pg80\" 2>/dev/null || cat \"$sysb/serial\" 2>/dev/null || true); "
+        "    case \"$vpd\" in *\"$SER\"*) if [ -b \"/dev/$bname\" ]; then DEV=\"/dev/$bname\"; break 2; fi ;; esac; "
+        "  done; "
+        "  UNM=''; CNT=0; "
+        "  for sysb in /sys/block/sd*; do "
+        "    [ -e \"$sysb\" ] || continue; "
+        "    bname=$(basename \"$sysb\"); "
+        "    vend=$(cat \"$sysb/device/vendor\" 2>/dev/null || true); "
+        "    case \"$vend\" in *QEMU*) ;; *) continue ;; esac; "
+        "    ls \"$sysb\"/\"$bname\"[0-9]* >/dev/null 2>&1 && continue; "
+        "    findmnt -rn -S \"/dev/$bname\" >/dev/null 2>&1 && continue; "
+        "    UNM=\"/dev/$bname\"; CNT=$((CNT+1)); "
+        "  done; "
+        "  if [ \"$CNT\" -eq 1 ] && [ -b \"$UNM\" ]; then DEV=\"$UNM\"; break; fi; "
         "  sleep 1; "
         "done; "
         "[ -n \"$DEV\" ] && [ -b \"$DEV\" ] || exit 1; "
@@ -127,7 +150,7 @@ def mount_hotplug_disk_in_guest(vm_ip: str, username: str, password: str,
                 f"sudo -n bash -c {shlex.quote(script)} || "
                 f"printf '%s\\n' {shlex.quote(password)} | sudo -S bash -c {shlex.quote(script)}"
             )
-            _stdin, stdout, _stderr = target.exec_command(f"bash -c {shlex.quote(inner)}", timeout=40)
+            _stdin, stdout, _stderr = target.exec_command(f"bash -c {shlex.quote(inner)}", timeout=60)
             if stdout.channel.recv_exit_status() == 0:
                 logger.info(f"Сетевой диск {safe_ser} смонтирован в {vm_ip}:/mnt/{safe_mnt}")
                 return True
@@ -313,9 +336,17 @@ def attach_volume(vol_id: int, vm_name: str, client: K8sClient = Depends(get_k8s
         if current_user.role != "admin" and vm.owner_id != current_user.id:
             raise HTTPException(status_code=403, detail="Доступ запрещен: Вы не являетесь владельцем этой виртуальной машины.")
 
-        # Горячее подключение в KubeVirt
+        # Горячее подключение в KubeVirt (с предварительной проверкой/ремонтом PVC)
         clean_vol_name = re.sub(r"[^a-zA-Z0-9-]", "", re.sub(r"^vol-\d+-", "", vol.name))
         try:
+            if hasattr(client, "ensure_hotplug_pvc_ready"):
+                client.ensure_hotplug_pvc_ready(
+                    vol.name,
+                    vol.size_gb,
+                    vm_name=vm.name,
+                    storage_class=settings.NETWORK_STORAGE_CLASS,
+                )
+                _invalidate_lvm_metrics_cache()
             client.add_vm_volume(vm.name, vol.name, volume_name=clean_vol_name)
         except Exception as e:
             logger.error(f"Failed to hotplug volume {vol.name} to VM {vm.name}: {e}")

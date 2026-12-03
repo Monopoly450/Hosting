@@ -2497,10 +2497,63 @@ class K8sClient:
             logger.error(f"Error querying Prometheus: {e}")
             return None
 
+    def _single_node_name(self) -> str | None:
+        """Имя единственной ноды в одноузловом кластере K3s (или None в мультиноде)."""
+        try:
+            nodes = getattr(self, "core_api", None) and self.core_api.list_node()
+            items = getattr(nodes, "items", None) or []
+            if len(items) == 1:
+                name = getattr(getattr(items[0], "metadata", None), "name", None)
+                if isinstance(name, str) and name:
+                    return name
+        except Exception:
+            pass
+        return None
+
     def create_pvc(self, name: str, size_gb: int, namespace: str = "default", *, storage_class: str = None):
-        """Создает DataVolume в Kubernetes для автоматического создания disk.img и поддержки NFS/LVM"""
+        """Создаёт том хранения в Kubernetes.
+
+        Для LVM-пула сетевых дисков (openebs-lvm) создаём прямой Kubernetes
+        PersistentVolumeClaim в режиме Filesystem без обёртки CDI DataVolume:
+        1) CDI DataVolume для пустого диска (source: blank) создаёт второй
+           временный *-scratch PVC того же размера (удваивая расход пула: 1 ГБ -> 2 ГБ)
+           и зависает в ImportScheduled/Pending, блокируя hotplug в KubeVirt;
+        2) в режиме Filesystem virt-handler монтирует disk.img поверх LVM-тома
+           без упирания в cgroup v2 BPF / AppArmor на K3s + Ubuntu 24.04, а гость
+           всё так же получает блочный SCSI-диск /dev/sdX.
+        """
         from app.core.capacity import system_storage_class, is_lvm_storage_class
         storage_class = storage_class or system_storage_class(settings.STORAGE_CLASS)
+
+        if is_lvm_storage_class(storage_class):
+            annotations = {}
+            node_name = self._single_node_name()
+            if node_name:
+                annotations["volume.kubernetes.io/selected-node"] = node_name
+            pvc_body = {
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": name,
+                    "namespace": namespace,
+                    **({"annotations": annotations} if annotations else {}),
+                },
+                "spec": {
+                    "accessModes": ["ReadWriteOnce"],
+                    "storageClassName": storage_class,
+                    "volumeMode": "Filesystem",
+                    "resources": {
+                        "requests": {
+                            "storage": f"{size_gb}Gi"
+                        }
+                    }
+                }
+            }
+            return self.core_api.create_namespaced_persistent_volume_claim(
+                namespace=namespace,
+                body=pvc_body,
+            )
+
         volume_mode = "Block"
         access_mode = "ReadWriteOnce"
         # NFS не поддерживает режим Block и требует ReadWriteMany для живой миграции
@@ -2512,22 +2565,13 @@ class K8sClient:
             volume_mode = "Filesystem"
             access_mode = "ReadWriteOnce"
 
-        metadata = {
-            "name": name,
-            "namespace": namespace,
-        }
-        if is_lvm_storage_class(storage_class):
-            # openebs-lvm использует WaitForFirstConsumer: без немедленного бинда
-            # пустой DataVolume висит в Pending/WaitForFirstConsumer, пока к нему
-            # не подключится под, что задерживает hotplug в работающую ВМ.
-            metadata["annotations"] = {
-                "cdi.kubevirt.io/storage.bind.immediate.requested": "true",
-            }
-
         body = {
             "apiVersion": "cdi.kubevirt.io/v1beta1",
             "kind": "DataVolume",
-            "metadata": metadata,
+            "metadata": {
+                "name": name,
+                "namespace": namespace,
+            },
             "spec": {
                 "source": {
                     "blank": {}
@@ -2552,21 +2596,133 @@ class K8sClient:
             body=body
         )
 
-    def delete_pvc(self, name: str, namespace: str = "default"):
-        """Удаляет DataVolume и соответствующий PVC из Kubernetes"""
+    def ensure_hotplug_pvc_ready(self, pvc_name: str, size_gb: int, vm_name: str,
+                                 storage_class: str, namespace: str = "default") -> None:
+        """Гарантирует, что сетевой PVC связан (Bound) и не заблокирован зависшим
+        CDI DataVolume перед вызовом KubeVirt addvolume."""
+        import time as _time
+
+        node_name = None
         try:
-            return self.custom_api.delete_namespaced_custom_object(
+            vmi = self.custom_api.get_namespaced_custom_object(
+                group="kubevirt.io", version="v1", namespace=namespace,
+                plural="virtualmachineinstances", name=vm_name,
+            )
+            if isinstance(vmi, dict):
+                cand = (vmi.get("status") or {}).get("nodeName")
+                if isinstance(cand, str) and cand:
+                    node_name = cand
+        except Exception:
+            pass
+        if not node_name:
+            node_name = self._single_node_name()
+
+        # 1. Если том был создан старой версией через CDI DataVolume и завис до Succeeded,
+        # пересоздаём его как чистый PersistentVolumeClaim (заодно убирая *-scratch том).
+        recreate_needed = False
+        try:
+            dv = self.custom_api.get_namespaced_custom_object(
+                group="cdi.kubevirt.io", version="v1beta1", namespace=namespace,
+                plural="datavolumes", name=pvc_name,
+            )
+            if isinstance(dv, dict):
+                dv_phase = (dv.get("status") or {}).get("phase")
+                if dv_phase and dv_phase != "Succeeded":
+                    logger.warning(
+                        f"DataVolume {pvc_name} завис в фазе {dv_phase} — "
+                        "пересоздаю как прямой PersistentVolumeClaim для hotplug."
+                    )
+                    recreate_needed = True
+        except Exception:
+            pass
+
+        if recreate_needed:
+            self.delete_pvc(pvc_name, namespace=namespace)
+            for _ in range(30):
+                try:
+                    self.core_api.read_namespaced_persistent_volume_claim(pvc_name, namespace)
+                    _time.sleep(0.5)
+                except ApiException as err:
+                    if err.status == 404:
+                        break
+                except Exception:
+                    break
+            annotations = {"volume.kubernetes.io/selected-node": node_name} if node_name else {}
+            self.core_api.create_namespaced_persistent_volume_claim(
+                namespace=namespace,
+                body={
+                    "apiVersion": "v1",
+                    "kind": "PersistentVolumeClaim",
+                    "metadata": {
+                        "name": pvc_name,
+                        "namespace": namespace,
+                        **({"annotations": annotations} if annotations else {}),
+                    },
+                    "spec": {
+                        "accessModes": ["ReadWriteOnce"],
+                        "storageClassName": storage_class,
+                        "volumeMode": "Filesystem",
+                        "resources": {"requests": {"storage": f"{size_gb}Gi"}},
+                    },
+                },
+            )
+        else:
+            # На случай осиротевшего *-scratch PVC от старого импортера — убираем его.
+            try:
+                self.core_api.delete_namespaced_persistent_volume_claim(f"{pvc_name}-scratch", namespace)
+            except Exception:
+                pass
+
+        # 2. Если PVC ещё в Pending (WaitForFirstConsumer без selected-node), назначаем ноду ВМ
+        try:
+            pvc = self.core_api.read_namespaced_persistent_volume_claim(pvc_name, namespace)
+            phase = getattr(getattr(pvc, "status", None), "phase", None)
+            if phase == "Pending" and node_name:
+                anns = getattr(getattr(pvc, "metadata", None), "annotations", None) or {}
+                if not anns.get("volume.kubernetes.io/selected-node"):
+                    self.core_api.patch_namespaced_persistent_volume_claim(
+                        name=pvc_name,
+                        namespace=namespace,
+                        body={"metadata": {"annotations": {"volume.kubernetes.io/selected-node": node_name}}},
+                    )
+                for _ in range(30):
+                    pvc = self.core_api.read_namespaced_persistent_volume_claim(pvc_name, namespace)
+                    if getattr(getattr(pvc, "status", None), "phase", None) == "Bound":
+                        break
+                    _time.sleep(0.5)
+        except Exception as err:
+            logger.debug(f"Проверка готовности PVC {pvc_name}: {err}")
+
+    def delete_pvc(self, name: str, namespace: str = "default"):
+        """Удаляет PersistentVolumeClaim (и legacy DataVolume / scratch PVC, если были)."""
+        last_err = None
+        try:
+            self.custom_api.delete_namespaced_custom_object(
                 group="cdi.kubevirt.io",
                 version="v1beta1",
                 namespace=namespace,
                 plural="datavolumes",
-                name=name
+                name=name,
             )
-        except Exception as e:
+        except ApiException as err:
+            if err.status != 404:
+                last_err = err
+        except Exception as err:
+            last_err = err
+
+        for claim_name in (f"{name}-scratch", name):
             try:
-                return self.core_api.delete_namespaced_persistent_volume_claim(name, namespace)
-            except Exception:
-                raise e
+                self.core_api.delete_namespaced_persistent_volume_claim(claim_name, namespace)
+                last_err = None
+            except ApiException as err:
+                if err.status != 404 and claim_name == name:
+                    last_err = err
+            except Exception as err:
+                if claim_name == name:
+                    last_err = err
+
+        if last_err is not None:
+            raise last_err
 
     def add_vm_volume(self, vm_name: str, pvc_name: str, volume_name: str, namespace: str = "default"):
         """Горячее подключение (hotplug) тома PVC к виртуальной машине KubeVirt.
