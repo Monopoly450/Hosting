@@ -76,7 +76,7 @@ const ConnectServerModal = ({ onClose, onSuccess }) => {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+        <form onSubmit={handleSubmit}>
           <div className="slide-over-body" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             
             <div style={{

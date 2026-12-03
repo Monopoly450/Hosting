@@ -310,7 +310,7 @@ export default function NotificationsBell() {
               </div>
 
               {/* Drawer Body */}
-              <div key={tab} className="tab-view-enter" style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div key={tab} className="notif-drawer-body tab-view-enter">
                 {/* Live Active Tasks Section (shown in 'all' when non-empty, or always in 'active') */}
                 {(tab === 'active' || (tab === 'all' && activeTasks.length > 0)) && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>

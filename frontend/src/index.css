@@ -162,6 +162,8 @@ body {
 .app-layout {
   display: flex;
   height: 100vh;
+  height: 100dvh;
+  height: var(--app-height, 100dvh);
   overflow: hidden;
   padding: 0;
   gap: 0;
@@ -182,10 +184,12 @@ body {
   border-right: 1px solid var(--sidebar-border);
   display: flex;
   flex-direction: column;
-  padding: 24px 16px;
+  padding: 24px 16px calc(20px + env(safe-area-inset-bottom, 0px));
   flex-shrink: 0;
   box-shadow: none;
-  max-height: 100%;
+  height: 100%;
+  max-height: var(--app-height, 100dvh);
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -194,6 +198,7 @@ body {
   align-items: center;
   gap: 10px;
   padding: 0px 8px 32px 8px;
+  flex-shrink: 0;
 }
 
 .logo-icon {
@@ -220,18 +225,18 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--nav-gap);
-  flex: 1;
+  flex: 1 1 0%;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   margin-bottom: 16px;
   padding-right: 4px;
-  /* Пунктов больше, чем влезает даже на 1440x900, и нижний обрезался ровно
-     посередине строки — выглядело как дефект вёрстки, а не как «прокрути
-     дальше». Полоса прокрутки шириной 4px этого не выдавала. Затухание у
-     нижнего края читается однозначно: список продолжается. Маска исчезает,
-     когда список прокручен до конца, — так работает animation-timeline
-     прокрутки; там, где он не поддерживается, остаётся просто мягкий край. */
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent 100%);
+  padding-bottom: 24px;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent 100%);
 }
 .sidebar-nav::-webkit-scrollbar { width: 4px; }
 
@@ -241,6 +246,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--nav-gap);
+  flex-shrink: 0;
 }
 
 .nav-item {
@@ -329,9 +335,12 @@ body.resizing-sidebar * { cursor: col-resize !important; }
 /* Main Area */
 .main-area {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   position: relative;
   padding: 0;
   z-index: 1;
@@ -434,6 +443,7 @@ body.resizing-sidebar * { cursor: col-resize !important; }
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .vm-facet-toggle {
@@ -459,6 +469,9 @@ body.resizing-sidebar * { cursor: col-resize !important; }
 .vm-facet-list {
   max-height: 260px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   padding: 4px 8px 8px;
   border-top: 1px solid var(--border-subtle);
 }
@@ -984,19 +997,25 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 /* Notification Drawer ("Шторка уведомлений" — строгие прямые углы, встык как slide-over) */
 .notif-drawer-backdrop {
   position: fixed;
-  inset: 0;
+  top: var(--vv-offset-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--app-height, 100dvh);
+  max-height: var(--app-height, 100dvh);
   background: rgba(15, 23, 42, 0.32);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+  overscroll-behavior: contain;
   z-index: 1400;
   animation: fadeIn 0.18s ease-out;
 }
 .notif-drawer-sheet {
   position: fixed;
-  top: 0;
+  top: var(--vv-offset-top, 0px);
   right: 0;
-  bottom: 0;
-  height: 100%;
+  height: var(--app-height, 100dvh);
+  max-height: var(--app-height, 100dvh);
+  min-height: 0;
   width: min(450px, 100vw);
   background: var(--bg-surface);
   border-left: 1px solid var(--border-default);
@@ -1007,6 +1026,19 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   overflow: hidden;
   z-index: 1401;
   animation: slideInRight 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.notif-drawer-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  padding: 16px 20px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 .notif-segmented {
   display: grid;
@@ -1057,6 +1089,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   padding: 12px 14px;
+  flex-shrink: 0;
   transition:
     border-color 160ms ease,
     background 160ms ease,
@@ -1136,8 +1169,10 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   box-shadow: var(--shadow-xl);
   width: 100%;
   max-width: 500px;
-  max-height: 90vh;
+  max-height: calc(var(--app-height, 100dvh) - 32px);
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   border: 1px solid var(--border-subtle);
   animation: modalPop var(--transition-normal) var(--ease-spring) forwards;
 }
@@ -1183,12 +1218,16 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 /* Slide-over Side Panel */
 .slide-over-overlay {
   position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
+  top: var(--vv-offset-top, 0px);
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: var(--app-height, 100dvh);
+  max-height: var(--app-height, 100dvh);
   background-color: rgba(15, 16, 40, 0.5);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  overscroll-behavior: contain;
   display: flex;
   justify-content: flex-end;
   z-index: 1200;
@@ -1198,8 +1237,9 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   background-color: var(--bg-surface);
   width: 100%;
   max-width: 520px;
-  height: 100vh;
-  max-height: 100vh;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
   box-shadow: -16px 0 48px rgba(15, 23, 42, 0.22);
   border-left: 1px solid var(--border-default);
   display: flex;
@@ -1210,16 +1250,33 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 .slide-over-content > form:not(.slide-over-body) {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 1 1 0%;
   min-height: 0;
+  max-height: 100%;
   overflow: hidden;
   height: auto !important;
 }
 .slide-over-body {
-  flex: 1;
+  flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  padding: 24px 24px 8px;
+}
+.slide-over-body > *,
+.notif-drawer-body > * {
+  flex-shrink: 0 !important;
+}
+.slide-over-body::after,
+.notif-drawer-body::after {
+  content: '';
+  display: block;
+  flex: 0 0 calc(28px + env(safe-area-inset-bottom, 0px));
+  min-height: calc(28px + env(safe-area-inset-bottom, 0px));
+  width: 100%;
 }
 .slide-over-header {
   /* min-height, а не height: у части панелей под заголовком есть вторая строка
@@ -1300,7 +1357,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 
 .slide-over-actions {
   flex-shrink: 0;
-  padding: 18px 24px;
+  padding: 16px 24px calc(16px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border-subtle);
   display: flex;
   justify-content: flex-end;
@@ -1537,7 +1594,15 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   box-shadow: var(--shadow-lg);
   max-height: 240px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   animation: fadeInUp var(--transition-fast) both;
+}
+.custom-select-options.open-upward {
+  top: auto;
+  bottom: calc(100% + 6px);
+  transform-origin: bottom center;
 }
 .custom-select-option {
   padding: 10px 12px;
@@ -1628,10 +1693,11 @@ font { background-color: transparent !important; }
   .app-layout { padding: 0; gap: 0; }
   .sidebar {
     position: fixed;
-    top: 0; left: 0; bottom: 0;
+    top: var(--vv-offset-top, 0px);
+    left: 0;
     width: 280px;
-    height: 100vh;
-    max-height: 100vh;
+    height: var(--app-height, 100dvh);
+    max-height: var(--app-height, 100dvh);
     border-radius: 0;
     transform: translateX(-320px);
     transition: transform var(--transition-normal);
@@ -1641,7 +1707,10 @@ font { background-color: transparent !important; }
   .sidebar.open { transform: translateX(0); }
   .sidebar-overlay {
     position: fixed;
-    inset: 0;
+    top: var(--vv-offset-top, 0px);
+    left: 0;
+    right: 0;
+    height: var(--app-height, 100dvh);
     background: rgba(15, 16, 40, 0.5);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
@@ -1698,6 +1767,84 @@ font { background-color: transparent !important; }
     text-transform: uppercase !important; margin-bottom: 2px !important;
   }
   .glass-card table:not(.table-responsive table) td:last-child { font-weight: 600 !important; font-size: 0.9rem !important; }
+}
+
+/* Планшеты в портретной ориентации (iPad Air 820px, iPad Pro 11" 834px и Android-планшеты до 960px) */
+@media (min-width: 769px) and (max-width: 960px) {
+  .sidebar {
+    position: fixed;
+    top: var(--vv-offset-top, 0px);
+    left: 0;
+    width: 280px;
+    height: var(--app-height, 100dvh);
+    max-height: var(--app-height, 100dvh);
+    border-radius: 0;
+    transform: translateX(-320px);
+    transition: transform var(--transition-normal);
+    z-index: 100;
+    box-shadow: var(--shadow-xl);
+  }
+  .sidebar.open { transform: translateX(0); }
+  .sidebar-overlay {
+    position: fixed;
+    top: var(--vv-offset-top, 0px);
+    left: 0;
+    right: 0;
+    height: var(--app-height, 100dvh);
+    background: rgba(15, 16, 40, 0.5);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    z-index: 90;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--transition-normal);
+  }
+  .sidebar-overlay.open { opacity: 1; pointer-events: auto; }
+  .sidebar-resizer { display: none; }
+  .btn-menu {
+    display: flex;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    cursor: pointer;
+    padding: 8px;
+    border-radius: var(--radius-md);
+    align-items: center;
+    justify-content: center;
+    margin-right: 4px;
+  }
+  .btn-menu:hover { background-color: var(--bg-surface-hover); }
+  :root { --content-pad: 18px; }
+  .slide-over-content {
+    width: min(540px, 100vw);
+    max-width: min(540px, 100vw);
+  }
+}
+
+/* Планшеты в альбомной ориентации и невысокие экраны (например, 1024x768 с панелью вкладок браузера) */
+@media (max-height: 820px) {
+  .sidebar {
+    padding: 14px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+  .sidebar-logo {
+    padding: 0 8px 16px 8px;
+  }
+  .sidebar-nav {
+    margin-bottom: 10px;
+  }
+  .nav-item {
+    padding: 8px 12px;
+  }
+  .slide-over-header {
+    min-height: 58px;
+    padding: 12px 20px;
+  }
+  .slide-over-body {
+    padding: 18px 20px 8px;
+  }
+  .slide-over-actions {
+    padding: 12px 20px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 /* =========================== Dark Theme =========================== */

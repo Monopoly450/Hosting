@@ -1078,7 +1078,7 @@ export default function DatabasesPanel() {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleCreateDatabase} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleCreateDatabase}>
                             <div className="slide-over-body">
                                 <div className="input-group">
                                     <label className="input-label">Имя базы данных</label>
@@ -1144,7 +1144,7 @@ export default function DatabasesPanel() {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleBindVM} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleBindVM}>
                             <div className="slide-over-body">
                                 <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '20px' }}>
                                     Выберите виртуальную машину, к которой хотите привязать эту базу данных. Это поможет структурировать инфраструктуру вашего проекта.

@@ -248,7 +248,7 @@ export default function UsersAdminPanel({ apiToken, apiUrl }) {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleCreateUser} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleCreateUser}>
                             <div className="slide-over-body">
                                 <div className="input-group">
                                     <label className="input-label">Имя пользователя</label>
@@ -364,7 +364,7 @@ export default function UsersAdminPanel({ apiToken, apiUrl }) {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleEditUser} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleEditUser}>
                             <div className="slide-over-body">
                                 <div className="input-group">
                                     <label className="input-label">Новый пароль (оставьте пустым, чтобы не менять)</label>

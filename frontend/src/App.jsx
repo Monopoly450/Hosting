@@ -841,7 +841,7 @@ const App = () => {
         </div>
 
         {quotaUsage && userRole !== 'admin' && (
-          <div style={{ padding: '12px 8px', margin: '12px 0', borderTop: '1px solid var(--border-subtle)', borderBottom: '1px solid var(--border-subtle)' }}>
+          <div style={{ padding: '12px 8px', margin: '12px 0', borderTop: '1px solid var(--border-subtle)', borderBottom: '1px solid var(--border-subtle)', flexShrink: 0 }}>
             <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: '8px' }}>
               Квоты студента
             </div>
@@ -888,7 +888,7 @@ const App = () => {
           </div>
         )}
 
-        <div style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid var(--border-subtle)' }}>
+        <div style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid var(--border-subtle)', flexShrink: 0 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '16px', padding: '0 8px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span className="status-dot" style={{ backgroundColor: 'var(--status-success)', width: '8px', height: '8px' }}></span>
@@ -1244,8 +1244,8 @@ const App = () => {
                         <X size={18} />
                       </button>
                     </div>
-                    <form onSubmit={handleCreateVM} style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-                      <div className="slide-over-body" style={{ display: 'flex', flexDirection: 'column', gap: '20px', flex: 1, overflowY: 'auto' }}>
+                    <form onSubmit={handleCreateVM}>
+                      <div className="slide-over-body" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                         
                         <div className="input-group">
                           <label className="input-label">Имя виртуалки (a-z, 0-9, -)</label>

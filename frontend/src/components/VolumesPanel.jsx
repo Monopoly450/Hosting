@@ -276,7 +276,7 @@ export default function VolumesPanel() {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleCreateVolume} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleCreateVolume}>
                             <div className="slide-over-body">
                                 <div className="input-group">
                                     <label className="input-label">Имя тома</label>
@@ -345,7 +345,7 @@ export default function VolumesPanel() {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleAttachVolume} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleAttachVolume}>
                             <div className="slide-over-body">
                                 <div className="input-group">
                                     <label className="input-label">Выберите виртуальную машину</label>

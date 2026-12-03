@@ -3,7 +3,9 @@ import { ChevronDown, Check } from 'lucide-react';
 
 export default function CustomSelect({ value, onChange, options, placeholder = 'Выберите значение', className = '', style = {}, disabled = false }) {
     const [isOpen, setIsOpen] = useState(false);
+    const [openUpward, setOpenUpward] = useState(false);
     const containerRef = useRef(null);
+    const listRef = useRef(null);
 
     const selectedOption = options.find(opt => String(opt.value) === String(value));
     const displayLabel = selectedOption ? selectedOption.label : placeholder;
@@ -14,9 +16,30 @@ export default function CustomSelect({ value, onChange, options, placeholder = '
                 setIsOpen(false);
             }
         };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
+        document.addEventListener('pointerdown', handleClickOutside);
+        return () => document.removeEventListener('pointerdown', handleClickOutside);
     }, []);
+
+    useEffect(() => {
+        if (!isOpen || !containerRef.current) return;
+        const rect = containerRef.current.getBoundingClientRect();
+        const scrollParent = containerRef.current.closest('.slide-over-body, .notif-drawer-body, .modal-content');
+        const bottomBound = scrollParent
+            ? scrollParent.getBoundingClientRect().bottom
+            : (window.visualViewport?.height || window.innerHeight);
+        const topBound = scrollParent
+            ? scrollParent.getBoundingClientRect().top
+            : 0;
+        const spaceBelow = bottomBound - rect.bottom;
+        const spaceAbove = rect.top - topBound;
+        const shouldFlipUp = spaceBelow < 230 && spaceAbove > spaceBelow && spaceAbove > 150;
+        setOpenUpward(shouldFlipUp);
+        if (!shouldFlipUp && spaceBelow < 230 && listRef.current) {
+            requestAnimationFrame(() => {
+                listRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            });
+        }
+    }, [isOpen]);
 
     const handleSelect = (val) => {
         if (disabled) return;
@@ -58,7 +81,7 @@ export default function CustomSelect({ value, onChange, options, placeholder = '
             </button>
 
             {isOpen && (
-                <ul className="custom-select-options">
+                <ul ref={listRef} className={`custom-select-options ${openUpward ? 'open-upward' : ''}`}>
                     {options.map((opt) => {
                         const isSelected = String(opt.value) === String(value);
                         return (

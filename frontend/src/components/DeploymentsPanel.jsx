@@ -1010,8 +1010,8 @@ export default function DeploymentsPanel() {
                             <h2>Новый деплой из GitHub</h2>
                             <button className="btn-close" onClick={() => setShowCreate(false)} type="button"><X size={18} /></button>
                         </div>
-                        <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-                            <div className="slide-over-body" style={{ display: 'flex', flexDirection: 'column', gap: '18px', flex: 1, overflowY: 'auto' }}>
+                        <form onSubmit={handleCreate}>
+                            <div className="slide-over-body" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
                                 <div className="alert alert-info" style={{ marginBottom: 0, display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
                                     <Rocket size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
                                     <span>Будет создана отдельная Ubuntu-ВМ: система склонирует репозиторий, установит окружение и запустит приложение. Публичные репозитории — без токена.</span>

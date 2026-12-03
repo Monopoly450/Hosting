@@ -48,6 +48,29 @@ window.fetch = async (url, options = {}) => {
   }
 };
 
+// Синхронизация реальной видимой высоты экрана (visualViewport) для планшетов и iPadOS/Android:
+// на планшетах 100vh превышает реальную область просмотра из-за адресной строки, панели вкладок
+// и экранной клавиатуры, из-за чего нижняя часть боковых окон уходила за край экрана.
+if (typeof window !== 'undefined' && !window.__aegisViewportBound) {
+  window.__aegisViewportBound = true;
+  const syncViewportVars = () => {
+    const vv = window.visualViewport;
+    const h = Math.round(vv && vv.height ? vv.height : window.innerHeight);
+    const top = Math.round(vv && vv.offsetTop ? vv.offsetTop : 0);
+    if (h > 0) {
+      document.documentElement.style.setProperty('--app-height', `${h}px`);
+    }
+    document.documentElement.style.setProperty('--vv-offset-top', `${top}px`);
+  };
+  syncViewportVars();
+  window.addEventListener('resize', syncViewportVars, { passive: true });
+  window.addEventListener('orientationchange', () => setTimeout(syncViewportVars, 60), { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncViewportVars, { passive: true });
+    window.visualViewport.addEventListener('scroll', syncViewportVars, { passive: true });
+  }
+}
+
 // Глобальный тактильный отклик (ripple-волна) на любые нажатия и выборы в интерфейсе
 if (typeof window !== 'undefined' && !window.__aegisRippleBound) {
   window.__aegisRippleBound = true;

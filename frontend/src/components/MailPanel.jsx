@@ -275,7 +275,7 @@ export default function MailPanel() {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleCreateMailbox} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleCreateMailbox}>
                             <div className="slide-over-body">
                                 <div className="input-group">
                                     <label className="input-label">Email адрес</label>

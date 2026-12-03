@@ -370,3 +370,42 @@ def test_all_slide_overs_and_modals_are_wrapped_in_portal():
                 assert "<Portal>" in prev_window, (
                     f"{os.path.relpath(path, repo_root)}:{idx + 1} использует fixed-оверлей без <Portal>"
                 )
+
+
+def test_tablet_side_drawers_use_dynamic_viewport_and_touch_scroll():
+    """На планшетах (iPadOS Safari / Android Chrome) 100vh превышает видимую область
+    из-за адресной строки и экранной клавиатуры. Боковые окна обязаны опираться на
+    --app-height / 100dvh, иметь touch-прокрутку и не сжимать дочерние блоки во flex."""
+    import glob
+    import re
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with open(os.path.join(repo_root, "frontend/src/index.css"), encoding="utf-8") as fh:
+        css = re.sub(r"/\*.*?\*/", "", fh.read(), flags=re.S)
+    with open(os.path.join(repo_root, "frontend/src/main.jsx"), encoding="utf-8") as fh:
+        main_src = fh.read()
+
+    assert "visualViewport" in main_src and "--app-height" in main_src
+
+    overlay_block = css[css.index(".slide-over-overlay {"):]
+    overlay_block = overlay_block[:overlay_block.index("}")]
+    assert "var(--app-height, 100dvh)" in overlay_block
+    assert "100vh" not in overlay_block
+
+    content_block = css[css.index(".slide-over-content {"):]
+    content_block = content_block[:content_block.index("}")]
+    assert "100vh" not in content_block
+
+    body_block = css[css.index(".slide-over-body {"):]
+    body_block = body_block[:body_block.index("}")]
+    assert "-webkit-overflow-scrolling: touch" in body_block
+    assert "overscroll-behavior-y: contain" in body_block
+    assert ".slide-over-body::after" in css
+    assert "flex-shrink: 0 !important" in css
+
+    for path in glob.glob(os.path.join(repo_root, "frontend/src/**/*.jsx"), recursive=True):
+        with open(path, encoding="utf-8") as fh:
+            src = fh.read()
+        assert "height: '100%'" not in src or "<form" not in src or not re.search(
+            r"<form[^>]*height:\s*['\"]100%['\"]", src
+        ), f"{os.path.relpath(path, repo_root)} задаёт height: '100%' на <form> внутри шторки"

@@ -633,7 +633,7 @@ export default function S3Panel() {
                                 <X size={18} />
                             </button>
                         </div>
-                        <form onSubmit={handleCreateBucket} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        <form onSubmit={handleCreateBucket}>
                             <div className="slide-over-body">
                                 <div className="input-group">
                                     <label className="input-label">Имя бакета (Bucket Name)</label>
