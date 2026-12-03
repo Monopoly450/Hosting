@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Globe, Plus, Trash2, X, ShieldCheck, RefreshCw, Copy, Check, AlertTriangle, ExternalLink, Wand2, Edit3, Key } from 'lucide-react';
 import Portal from './Portal';
 import CustomSelect from './CustomSelect';
+import OperationProgressBar from './OperationProgressBar';
 
 export default function DomainsPanel() {
     const isAdmin = localStorage.getItem('aegis_role') === 'admin';
@@ -243,6 +244,14 @@ export default function DomainsPanel() {
         <div className="panel-container">
             {header}
 
+            {busy && (
+                <OperationProgressBar
+                    active={true}
+                    label="Синхронизация DNS-записей и перегенерация маршрутов прокси Caddy..."
+                    style={{ marginBottom: '16px' }}
+                />
+            )}
+
             {error && <div className="alert alert-danger">{error}</div>}
 
             {/* Инструкция по DNS */}
@@ -440,6 +449,17 @@ export default function DomainsPanel() {
                                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{d.target_port}</td>
                                     <td>
                                         {badge(d)}
+                                        {!(d.ownership_ok && d.dns_ok) && (
+                                            <div style={{ marginTop: '8px', maxWidth: '240px' }}>
+                                                <OperationProgressBar
+                                                    active={true}
+                                                    progress={verifying === d.id ? null : (d.ownership_ok ? 66 : 33)}
+                                                    label={verifying === d.id ? 'Проверка DNS и SSL...' : (d.ownership_ok ? 'Ожидание A-записи и TLS' : 'Ожидание TXT и A-записи')}
+                                                    compact={true}
+                                                    height={5}
+                                                />
+                                            </div>
+                                        )}
                                         {!auto && !d.ownership_ok && d.verification_token && (
                                             <div style={{ marginTop: '6px' }}>
                                                 <div className="text-muted" style={{ fontSize: '0.7rem' }}>TXT {d.challenge_record}</div>

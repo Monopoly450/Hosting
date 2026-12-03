@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Database, Plus, Trash2, Key, Info, Copy, Eye, EyeOff, X, Link2, Unlink, Plug, ArrowLeft, Terminal, Code2, Server, Check, User, Activity, Play, FileSpreadsheet, HardDrive, Cpu, RefreshCw, Download } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import OperationProgressBar from './OperationProgressBar';
 
 export default function DatabasesPanel() {
     const [databases, setDatabases] = useState([]);
@@ -1108,6 +1109,13 @@ export default function DatabasesPanel() {
                                     <Info size={16} style={{ marginRight: '8px', verticalAlign: 'middle', color: 'var(--accent-primary)' }} />
                                     Учетная запись с полными правами к созданной базе будет сгенерирована автоматически.
                                 </div>
+                                {submitting && (
+                                    <OperationProgressBar
+                                        active={true}
+                                        label="Развёртывание экземпляра базы данных и прав доступа..."
+                                        style={{ marginTop: '14px' }}
+                                    />
+                                )}
                             </div>
 
                             <div className="slide-over-actions">

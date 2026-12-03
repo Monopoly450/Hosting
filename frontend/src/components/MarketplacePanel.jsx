@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Store, X, Rocket, Check, Copy, AlertTriangle } from 'lucide-react';
 import Portal from './Portal';
+import OperationProgressBar from './OperationProgressBar';
 
 export default function MarketplacePanel() {
     const [catalog, setCatalog] = useState([]);
@@ -78,9 +79,15 @@ export default function MarketplacePanel() {
             {result && (
                 <div className="glass-card accent-top" style={{ marginBottom: '20px' }}>
                     <div className="section-title"><Check size={18} style={{ color: 'var(--status-success)' }} /> «{result.app}» разворачивается</div>
-                    <p className="text-muted" style={{ fontSize: '0.86rem' }}>
+                    <p className="text-muted" style={{ fontSize: '0.86rem', marginBottom: '12px' }}>
                         ВМ «{result.name}» создаётся. Когда она поднимется (обычно 1–3 минуты), приложение будет доступно по адресу:
                     </p>
+                    <OperationProgressBar
+                        active={true}
+                        progress={42}
+                        label={`Автоматическая установка и запуск «${result.app}» на ВМ «${result.name}»...`}
+                        style={{ marginBottom: '12px' }}
+                    />
                     {result.app_url && (
                         <div className="copy-field">
                             <code style={{ fontFamily: 'var(--font-mono)' }}>{result.app_url}</code>
@@ -191,6 +198,12 @@ export default function MarketplacePanel() {
                                     ))}
                                     {selected.env.some(e => e.secret) && (
                                         <p className="text-muted" style={{ fontSize: '0.76rem', margin: 0 }}>Секретные значения (пароли/токены) будут сгенерированы автоматически и показаны один раз.</p>
+                                    )}
+                                    {busy && (
+                                        <OperationProgressBar
+                                            active={true}
+                                            label="Создание выделенной ВМ и подготовка пакета установки..."
+                                        />
                                     )}
                                 </div>
                                 <div className="modal-actions">

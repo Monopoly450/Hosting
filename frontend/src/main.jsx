@@ -19,23 +19,33 @@ window.fetch = async (url, options = {}) => {
       options.headers['X-Admin-Token'] = token;
     }
   }
-  const response = await originalFetch(url, options);
-  if (response.status === 401 && !options._skipAuthRedirect && localStorage.getItem('aegis_admin_token')) {
-    localStorage.removeItem('aegis_admin_token');
-    localStorage.removeItem('aegis_role');
-    localStorage.removeItem('aegis_username');
-    window.location.reload();
-  }
   const method = (options.method || 'GET').toUpperCase();
   const urlStr = typeof url === 'string' ? url : String(url || '');
-  if (!options._skipNotifTrigger && !urlStr.includes('/api/notifications')) {
-    if (method !== 'GET' || response.status >= 500) {
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('aegis-notifications-refresh'));
-      }, 350);
+  const trackProgress = !options._skipNotifTrigger && method !== 'GET' && !urlStr.includes('/api/notifications');
+  if (trackProgress) {
+    window.dispatchEvent(new CustomEvent('aegis-op-start'));
+  }
+  try {
+    const response = await originalFetch(url, options);
+    if (response.status === 401 && !options._skipAuthRedirect && localStorage.getItem('aegis_admin_token')) {
+      localStorage.removeItem('aegis_admin_token');
+      localStorage.removeItem('aegis_role');
+      localStorage.removeItem('aegis_username');
+      window.location.reload();
+    }
+    if (!options._skipNotifTrigger && !urlStr.includes('/api/notifications')) {
+      if (method !== 'GET' || response.status >= 500) {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('aegis-notifications-refresh'));
+        }, 350);
+      }
+    }
+    return response;
+  } finally {
+    if (trackProgress) {
+      window.dispatchEvent(new CustomEvent('aegis-op-end'));
     }
   }
-  return response;
 };
 
 ReactDOM.createRoot(document.getElementById('root')).render(

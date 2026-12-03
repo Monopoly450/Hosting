@@ -53,6 +53,7 @@ class DeploymentResponse(BaseModel):
     vm_name: Optional[str] = None
     status: str
     vm_status: Optional[str] = None
+    import_progress: Optional[str] = None
     status_reason: Optional[str] = None
     ip: Optional[str] = None
     app_url: Optional[str] = None
@@ -216,6 +217,7 @@ def _enrich(dep: AppDeployment, owner_name: str, request=None) -> DeploymentResp
 
     vm_status = None
     db_vm_status = None
+    import_progress = None
     status_reason = None
     ip = None
     app_url = None
@@ -276,6 +278,7 @@ def _enrich(dep: AppDeployment, owner_name: str, request=None) -> DeploymentResp
             k8s = K8sClient()
             vm = k8s.get_vm(dep.vm_name)
             vm_status = vm.get("status")
+            import_progress = vm.get("import_progress")
             if vm.get("error_message"):
                 status_reason = vm.get("error_message")
             ips = vm.get("ips", [])
@@ -361,7 +364,8 @@ def _enrich(dep: AppDeployment, owner_name: str, request=None) -> DeploymentResp
         id=dep.id, name=dep.name, repo_url=dep.repo_url, branch=dep.branch,
         stack=dep.stack, stack_label=STACK_LABELS.get(dep.stack, dep.stack),
         app_port=dep.app_port, run_command=dep.run_command, vm_name=dep.vm_name,
-        status=status_val, vm_status=vm_status or db_vm_status, status_reason=status_reason,
+        status=status_val, vm_status=vm_status or db_vm_status,
+        import_progress=import_progress, status_reason=status_reason,
         ip=ip, app_url=app_url, ssh_command=ssh_command, owner_username=owner_name,
         cpu_cores=cpu_cores, memory_gb=memory_gb, disk_gb=disk_gb,
         cpu_usage_percent=cpu_usage_percent, memory_usage_mb=memory_usage_mb,

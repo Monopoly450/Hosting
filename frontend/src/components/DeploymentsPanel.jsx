@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip as RechartsTooltip } from 'recharts';
 import CustomSelect from './CustomSelect';
+import OperationProgressBar from './OperationProgressBar';
 
 const STACKS = [
     { value: 'compose', label: 'Docker Compose (docker-compose.yml)' },
@@ -57,6 +58,50 @@ export function getDeploymentStatusMeta(status, isBuildingOverride = false) {
         return { label: 'Ошибка', badgeClass: 'badge-danger' };
     }
     return { label: status || 'Неизвестно', badgeClass: 'badge-info' };
+}
+
+function getDeploymentPipelineProgress(d, isRedeploying = false, powerLoading = null) {
+    if (!d) return null;
+    if (powerLoading === `${d.id}-start`) {
+        return { progress: null, label: 'Запуск выделенной ВМ...', variant: 'primary' };
+    }
+    if (powerLoading === `${d.id}-stop`) {
+        return { progress: null, label: 'Выключение выделенной ВМ...', variant: 'warning' };
+    }
+    if (isRedeploying) {
+        return { progress: null, label: 'Скачивание кода из GitHub и пересборка контейнеров...', variant: 'primary' };
+    }
+    const st = (d.status || '').toLowerCase();
+    const vmSt = (d.vm_status || '').toLowerCase();
+    if (st === 'error' || vmSt === 'error' || st === 'stopped') return null;
+
+    if (vmSt === 'importing' || st === 'importing') {
+        const raw = parseFloat(String(d.import_progress || '0').replace('%', '')) || 8;
+        return {
+            progress: Math.round((30 + raw * 0.35) * 10) / 10,
+            label: `Импорт системного образа (${d.import_progress || `${raw}%`})`,
+            variant: 'primary',
+        };
+    }
+    if (st === 'pending' || vmSt === 'pending') {
+        return { progress: 15, label: 'В очереди на выделение виртуальной машины...', variant: 'primary' };
+    }
+    if (st === 'provisioning' || vmSt === 'provisioning') {
+        return { progress: 28, label: 'Создание виртуальной машины и дисков...', variant: 'primary' };
+    }
+    if (st === 'scheduled' || st === 'scheduling' || vmSt === 'scheduled' || vmSt === 'scheduling') {
+        return { progress: 55, label: 'Планирование ресурсов на узле кластера...', variant: 'primary' };
+    }
+    if (st === 'starting' || vmSt === 'starting') {
+        return { progress: 68, label: 'Загрузка гостевой ОС виртуальной машины...', variant: 'primary' };
+    }
+    if (st === 'building' || st === 'deploying') {
+        return { progress: 86, label: 'Установка окружения и сборка приложения...', variant: 'primary' };
+    }
+    if (st === 'stopping' || vmSt === 'stopping') {
+        return { progress: null, label: 'Выключение виртуальной машины...', variant: 'warning' };
+    }
+    return null;
 }
 
 export default function DeploymentsPanel() {
@@ -364,6 +409,7 @@ export default function DeploymentsPanel() {
                         const cpuPct = d.cpu_usage_percent ?? 0;
                         const memPct = d.memory_usage_percent ?? 0;
                         const memMb = d.memory_usage_mb ?? 0;
+                        const pipelineProg = getDeploymentPipelineProgress(d, redeployingId === d.id, vmPowerLoading);
                         return (
                             <div
                                 key={d.id}
@@ -557,6 +603,16 @@ export default function DeploymentsPanel() {
                                     </div>
                                 </div>
 
+                                {pipelineProg && (
+                                    <OperationProgressBar
+                                        active={true}
+                                        progress={pipelineProg.progress}
+                                        variant={pipelineProg.variant}
+                                        label={pipelineProg.label}
+                                        compact={true}
+                                    />
+                                )}
+
                                 {vmRunning && (
                                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                         <div>
@@ -687,6 +743,17 @@ export default function DeploymentsPanel() {
                             {/* OVERVIEW TAB */}
                             {consoleTab === 'overview' && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                                    {(() => {
+                                        const dp = getDeploymentPipelineProgress(selectedDep, redeployingId === selectedDep.id, vmPowerLoading);
+                                        return dp ? (
+                                            <OperationProgressBar
+                                                active={true}
+                                                progress={dp.progress}
+                                                variant={dp.variant}
+                                                label={dp.label}
+                                            />
+                                        ) : null;
+                                    })()}
                                     {selectedDep.status === 'Error' && selectedDep.status_reason && (
                                         <div className="alert alert-danger" style={{ margin: 0 }}>
                                             {selectedDep.status_reason}
@@ -966,6 +1033,12 @@ export default function DeploymentsPanel() {
                                     <Slider label="RAM" value={ram} min={1} max={32} onChange={setRam} suffix=" ГБ" />
                                     <Slider label="Диск" value={disk} min={10} max={200} step={10} onChange={setDisk} suffix=" ГБ" />
                                 </div>
+                                {submitting && (
+                                    <OperationProgressBar
+                                        active={true}
+                                        label="Резервирование ресурсов и создание выделенной ВМ..."
+                                    />
+                                )}
                             </div>
                             <div className="slide-over-actions">
                                 <button type="button" className="btn btn-secondary" onClick={() => setShowCreate(false)} disabled={submitting}>Отмена</button>

@@ -144,8 +144,8 @@ def process_vm_task(db: Session, task_id: int):
         try:
             from .core.diagnostics import emit_notification
             emit_notification(
-                title=f"ВМ «{task.name}» создана и запущена",
-                message=f"ОС: {task.os_type}, ресурсы: {task.cpu_cores} vCPU / {task.memory_gb} ГБ ОЗУ / {task.disk_gb} ГБ диск.",
+                title=f"Развёртывание ВМ «{task.name}» запущено",
+                message=f"ОС: {task.os_type} · {task.cpu_cores} vCPU · {task.memory_gb} ГБ ОЗУ · {task.disk_gb} ГБ диск.",
                 level="success",
                 category="vm",
                 owner_id=task.owner_id,

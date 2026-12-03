@@ -322,3 +322,29 @@ def test_deployment_status_mirrors_vm_and_building_states(sqlite_db, monkeypatch
     res4 = deployments._enrich(dep, "admin")
     assert res4.status == "Error"
     assert res4.status_reason == "Недостаточно ОЗУ"
+
+
+def test_collect_active_tasks_tracks_vm_import_and_deployments(sqlite_db, monkeypatch):
+    from app.api.notifications import _collect_active_tasks
+    from app.models.models import Domain, VMArchive
+
+    Base.metadata.create_all(bind=sqlite_db.get_bind(), tables=[Domain.__table__, VMArchive.__table__])
+    admin = User(username="admin", password_hash="x", role="admin")
+    sqlite_db.add(admin)
+    sqlite_db.commit()
+
+    vm1 = VMTask(name="nnnn", os_type="ubuntu", cpu_cores=2, memory_gb=2, disk_gb=20, owner_id=admin.id, status="Running")
+    sqlite_db.add(vm1)
+    sqlite_db.commit()
+
+    class FakeK8s:
+        def list_vms(self):
+            return [
+                {"name": "nnnn", "status": "Importing", "import_progress": "12.06%", "ips": [], "backup_operation": None}
+            ]
+
+    monkeypatch.setattr("app.core.k8s_client.K8sClient", FakeK8s)
+    active = _collect_active_tasks(sqlite_db, admin)
+    assert len(active) == 1
+    assert active[0]["title"] == "Импорт образа ВМ «nnnn»"
+    assert active[0]["progress"] == 12.1

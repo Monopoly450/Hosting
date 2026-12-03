@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { HardDrive, Plus, Trash2, Link2, Unlink, Info, X } from 'lucide-react';
 import CustomSelect from './CustomSelect';
 import NetworkDiskStatus from './NetworkDiskStatus';
+import OperationProgressBar from './OperationProgressBar';
 import { networkDiskState } from '../utils/networkDisks';
 
 export default function VolumesPanel() {
@@ -188,7 +189,15 @@ export default function VolumesPanel() {
                                 return (
                                 <tr key={v.id}>
                                     <td style={{ fontWeight: 'bold' }}>{v.name}</td>
-                                    <td>{v.size_gb} ГБ</td>
+                                    <td>
+                                        <div style={{ fontWeight: 600 }}>{v.size_gb} ГБ</div>
+                                        <div className="progress-track" style={{ height: '4px', width: '76px', marginTop: '4px' }}>
+                                            <div
+                                                className={`progress-fill ${v.attached_vm_name ? 'success' : 'primary'}`}
+                                                style={{ width: `${Math.min(100, Math.max(12, Math.round((v.size_gb / 50) * 100)))}%` }}
+                                            />
+                                        </div>
+                                    </td>
                                     <td>
                                         <NetworkDiskStatus volume={v} />
                                     </td>
@@ -301,6 +310,13 @@ export default function VolumesPanel() {
                                     <Info size={16} style={{ marginRight: '8px', verticalAlign: 'middle', color: 'var(--accent-primary)' }} />
                                     Новые сетевые диски создаются в отдельном LVM-пуле, подключаются к работающим ВМ на лету (SCSI hotplug) и автоматически монтируются в Linux-ВМ в каталог <code>/mnt/&lt;имя_диска&gt;</code>.
                                 </div>
+                                {submitting && (
+                                    <OperationProgressBar
+                                        active={true}
+                                        label="Выделение блочного тома в LVM-пуле..."
+                                        style={{ marginTop: '14px' }}
+                                    />
+                                )}
                             </div>
 
                             <div className="slide-over-actions">
@@ -344,6 +360,13 @@ export default function VolumesPanel() {
                                     <Info size={16} style={{ marginRight: '8px', verticalAlign: 'middle', color: 'var(--accent-primary)' }} />
                                     После подключения диск отобразится внутри ВМ как новое блочное устройство `/dev/vd*`.
                                 </div>
+                                {submitting && (
+                                    <OperationProgressBar
+                                        active={true}
+                                        label="Горячее подключение (SCSI hotplug) и автоформатирование в ВМ..."
+                                        style={{ marginTop: '14px' }}
+                                    />
+                                )}
                             </div>
 
                             <div className="slide-over-actions">

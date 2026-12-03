@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Play, Square, RotateCw, Monitor, Cpu, HardDrive, Network, Trash2, Copy, X, AlertTriangle } from 'lucide-react';
 import Portal from './Portal';
+import OperationProgressBar from './OperationProgressBar';
 
 const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
   const [metrics, setMetrics] = useState(null);
@@ -218,7 +219,7 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
         </div>
       </div>
 
-      {/* Metrics or Import Progress */}
+      {/* Metrics or Lifecycle Progress */}
       <div style={{ flex: 1 }}>
         {vm.status === 'Error' && vm.error_message && (
           <div style={{ marginBottom: '16px', padding: '10px 12px', borderRadius: 'var(--radius-md)', background: 'var(--status-danger-bg)', color: 'var(--status-danger)', fontSize: '0.76rem', display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
@@ -226,19 +227,83 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
             <span style={{ lineHeight: 1.4 }}>{vm.error_message}</span>
           </div>
         )}
-        {vm.status === 'Importing' && (
-          <div style={{ marginBottom: '16px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '6px' }}>
-              <span className="text-muted">Прогресс импорта</span>
-              <span style={{ fontWeight: 600 }}>{vm.import_progress || '0%'}</span>
-            </div>
-            <div className="progress-track">
-              <div className="progress-fill primary" style={{ width: vm.import_progress && vm.import_progress.includes('%') ? vm.import_progress : '0%' }} />
-            </div>
+
+        {actionLoading && (
+          <div style={{ marginBottom: '14px' }}>
+            <OperationProgressBar
+              active={true}
+              label={
+                actionLoading === 'start' ? 'Отправка команды запуска ВМ...' :
+                actionLoading === 'stop' ? 'Отправка команды выключения ВМ...' :
+                actionLoading === 'restart' ? 'Перезапуск виртуальной машины...' :
+                actionLoading === 'delete' ? 'Удаление виртуальной машины и ресурсов...' :
+                'Выполнение действия...'
+              }
+              variant={actionLoading === 'stop' ? 'warning' : actionLoading === 'delete' ? 'danger' : 'primary'}
+              compact={true}
+            />
           </div>
         )}
 
-        {vm.status === 'Running' && metrics && metrics.cpu_milli !== undefined && (
+        {!actionLoading && vm.backup_operation && (
+          <div style={{ marginBottom: '14px' }}>
+            <OperationProgressBar
+              active={true}
+              indeterminate={true}
+              label={`Операция с диском: ${vm.backup_operation}`}
+              compact={true}
+            />
+          </div>
+        )}
+
+        {!actionLoading && !vm.backup_operation && vm.status === 'Importing' && (
+          <div style={{ marginBottom: '16px' }}>
+            <OperationProgressBar
+              active={true}
+              progress={parseFloat(String(vm.import_progress || '0').replace('%', '')) || 5}
+              label="Импорт образа диска"
+              compact={true}
+            />
+          </div>
+        )}
+
+        {!actionLoading && !vm.backup_operation && vm.status === 'Pending' && (
+          <div style={{ marginBottom: '16px' }}>
+            <OperationProgressBar active={true} progress={18} label="В очереди на развёртывание..." compact={true} />
+          </div>
+        )}
+
+        {!actionLoading && !vm.backup_operation && vm.status === 'Provisioning' && (
+          <div style={{ marginBottom: '16px' }}>
+            <OperationProgressBar active={true} progress={38} label="Подготовка дисков и конфигурации..." compact={true} />
+          </div>
+        )}
+
+        {!actionLoading && !vm.backup_operation && (vm.status === 'Scheduled' || vm.status === 'Scheduling') && (
+          <div style={{ marginBottom: '16px' }}>
+            <OperationProgressBar active={true} progress={54} label="Планирование на узле кластера..." compact={true} />
+          </div>
+        )}
+
+        {!actionLoading && !vm.backup_operation && vm.status === 'Starting' && (
+          <div style={{ marginBottom: '16px' }}>
+            <OperationProgressBar active={true} label="Запуск гостевой ОС..." compact={true} />
+          </div>
+        )}
+
+        {!actionLoading && !vm.backup_operation && vm.status === 'Running' && !isReady && (
+          <div style={{ marginBottom: '16px' }}>
+            <OperationProgressBar active={true} progress={90} label="Настройка сети и ожидание IP..." compact={true} />
+          </div>
+        )}
+
+        {!actionLoading && !vm.backup_operation && vm.status === 'Stopping' && (
+          <div style={{ marginBottom: '16px' }}>
+            <OperationProgressBar active={true} variant="warning" label="Корректное выключение ОС..." compact={true} />
+          </div>
+        )}
+
+        {vm.status === 'Running' && isReady && metrics && metrics.cpu_milli !== undefined && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '16px' }}>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '4px' }}>
@@ -357,6 +422,13 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
                         Для надёжного клонирования исходную ВМ лучше сначала выключить.
                       </span>
                     </div>
+                    {cloning && (
+                      <OperationProgressBar
+                        active={true}
+                        label="Создание задачи клонирования диска..."
+                        style={{ marginTop: '14px' }}
+                      />
+                    )}
                   </div>
                   <div className="modal-actions">
                     <button type="button" className="btn btn-secondary" onClick={() => setShowClone(false)} disabled={cloning}>Отмена</button>

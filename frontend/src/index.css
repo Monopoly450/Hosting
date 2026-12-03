@@ -837,21 +837,30 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 /* =========================== Progress =========================== */
 .progress-track {
   width: 100%;
-  height: 2px;
-  background-color: #EDF2F7;
-  border-radius: var(--radius-pill);
+  height: 6px;
+  background-color: var(--bg-surface-active);
+  border-radius: 999px;
   overflow: hidden;
+  position: relative;
 }
 .progress-fill {
   height: 100%;
-  border-radius: var(--radius-pill);
-  transition: width 0.6s var(--ease-spring);
-  background: var(--accent-primary);
+  border-radius: 999px;
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  background: linear-gradient(90deg, #FF5C00 0%, #FF8533 100%);
+  position: relative;
 }
-.progress-fill.primary { background: var(--accent-primary); }
-.progress-fill.success { background-color: var(--status-success); }
-.progress-fill.warning { background-color: var(--status-warning); }
-.progress-fill.danger { background-color: var(--status-danger); }
+.progress-fill.primary { background: linear-gradient(90deg, #FF5C00 0%, #FF8533 100%); }
+.progress-fill.success { background: linear-gradient(90deg, #10B981 0%, #34D399 100%); }
+.progress-fill.warning { background: linear-gradient(90deg, #F59E0B 0%, #FBBF24 100%); }
+.progress-fill.danger { background: linear-gradient(90deg, #EF4444 0%, #F87171 100%); }
+.progress-fill.animated::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.35) 50%, transparent 100%);
+  animation: progressSheen 1.4s linear infinite;
+}
 /* CSI clone и VirtualMachineSnapshot не обязаны отдавать побайтовый
    процент. В этом случае нужен честный индикатор активности, а не
    застывшая на 0% полоса и не выдуманные цифры. */
@@ -859,6 +868,192 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   width: 36%;
   transition: none;
   animation: progressIndeterminate 1.25s ease-in-out infinite;
+}
+
+@keyframes progressSheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+@keyframes toastShrink {
+  from { width: 100%; }
+  to { width: 0%; }
+}
+
+/* Header Action Buttons (Notifications Bell & Theme Switcher) */
+.header-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.header-icon-btn {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
+  overflow: visible;
+}
+.header-icon-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hover);
+  color: var(--accent-primary);
+}
+.header-icon-btn.active {
+  background: var(--accent-primary-light);
+  border-color: var(--sidebar-active-border);
+  color: var(--accent-primary);
+}
+.notif-badge-pill {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #EF4444;
+  color: #FFFFFF;
+  border: 2px solid var(--bg-surface);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 3;
+}
+.notif-active-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  border: 2px solid var(--bg-surface);
+  pointer-events: none;
+  z-index: 3;
+  animation: badgePulse 1.4s ease-in-out infinite;
+}
+
+/* Global Top Progress Bar */
+.top-request-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 2000;
+  pointer-events: none;
+  overflow: hidden;
+  background: rgba(255, 92, 0, 0.12);
+}
+.top-request-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #FF5C00 0%, #FF944D 50%, #FF5C00 100%);
+  transition: width 0.28s ease-out, opacity 0.25s ease;
+}
+
+/* Notification Drawer ("Шторка уведомлений") */
+.notif-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  z-index: 1400;
+  animation: fadeIn 0.18s ease-out;
+}
+.notif-drawer-sheet {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: min(448px, calc(100vw - 24px));
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.26);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 1401;
+  animation: slideInRight 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.notif-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-body);
+  border: 1px solid var(--border-subtle);
+}
+.notif-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.notif-seg-btn:hover {
+  color: var(--text-heading);
+}
+.notif-seg-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-heading);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+.notif-card-item {
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 12px 14px;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+  position: relative;
+  overflow: hidden;
+}
+.notif-card-item:hover {
+  border-color: var(--border-hover);
+}
+.notif-card-item.unread {
+  background: var(--gradient-accent-soft);
+  border-color: rgba(255, 92, 0, 0.24);
+}
+.notif-card-item.unread::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--accent-primary);
+}
+.notif-card-item.level-error.unread {
+  background: rgba(239, 68, 68, 0.05);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+.notif-card-item.level-error.unread::before {
+  background: var(--status-danger);
 }
 
 /* =========================== Grids =========================== */

@@ -352,6 +352,10 @@ def _write_audit(data: dict, write_audit_row: bool = True, skip_notif: bool = Fa
                 if status_code == 401 and path == "/api/auth/login" and not data.get("error_message"):
                     return
                 if status_code < 400:
+                    # При создании ВМ подробное уведомление с именем и параметрами отправляет воркер,
+                    # чтобы не дублировать две карточки в одну секунду.
+                    if data.get("method") == "POST" and path == "/api/vms":
+                        return
                     lvl = "info" if cat == "auth" else "success"
                     emit_notification(
                         title=action,

@@ -9,6 +9,7 @@ import ProxmoxAccessGuide from './ProxmoxAccessGuide';
 import BackupList from './BackupList';
 import CustomSelect from './CustomSelect';
 import DiskStorageNotice from './DiskStorageNotice';
+import OperationProgressBar from './OperationProgressBar';
 import { initializeVmSettings, quantityGi, settingsError } from '../utils/vmSettings';
 import { keyOnlyAccess, sshIp as pickSshIp, sshTerminalSupported, webTerminalEnabled } from '../utils/sshAccess';
 
@@ -532,6 +533,45 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
           </div>
         </div>
       </div>
+
+      {(actionLoading || savingSettings || ['Importing', 'Starting', 'Stopping', 'Pending', 'Provisioning', 'Scheduled', 'Scheduling'].includes(vm.status)) && (
+        <OperationProgressBar
+          active={true}
+          progress={
+            actionLoading || savingSettings
+              ? null
+              : vm.status === 'Importing'
+              ? parseFloat(String(vm.import_progress || '0').replace('%', '')) || 5
+              : vm.status === 'Starting'
+              ? Math.max(20, startProgress)
+              : vm.status === 'Pending'
+              ? 18
+              : vm.status === 'Provisioning'
+              ? 36
+              : vm.status === 'Scheduled' || vm.status === 'Scheduling'
+              ? 52
+              : null
+          }
+          variant={vm.status === 'Stopping' || actionLoading === 'stop' ? 'warning' : 'primary'}
+          label={
+            savingSettings
+              ? 'Применение новых настроек и ресурсов ВМ...'
+              : actionLoading === 'start'
+              ? 'Запуск виртуальной машины...'
+              : actionLoading === 'stop'
+              ? 'Остановка виртуальной машины...'
+              : actionLoading === 'restart'
+              ? 'Перезагрузка виртуальной машины...'
+              : vm.status === 'Importing'
+              ? 'Импорт системного образа в хранилище кластера'
+              : vm.status === 'Starting'
+              ? 'Загрузка гипервизора и старт гостевой ОС'
+              : vm.status === 'Stopping'
+              ? 'Корректное завершение работы виртуальной машины'
+              : 'Подготовка виртуальной машины...'
+          }
+        />
+      )}
 
       {vm.status === 'Error' && vm.error_message && (
         <div className="alert alert-danger" style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>

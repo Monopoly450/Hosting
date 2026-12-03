@@ -35,6 +35,8 @@ import SidebarResizer from './components/SidebarResizer';
 import DiskStorageNotice from './components/DiskStorageNotice';
 import CreationCloudInitFields from './components/CreationCloudInitFields';
 import NotificationsBell from './components/NotificationsBell';
+import TopRequestProgressBar from './components/TopRequestProgressBar';
+import OperationProgressBar from './components/OperationProgressBar';
 import { creationName, creationError, vmCreationPayload } from './utils/vmCreation';
 
 const OS_VERSIONS = {
@@ -949,12 +951,13 @@ const App = () => {
             )}
             <div className="header-title">{getTabTitle()}</div>
           </div>
+          <TopRequestProgressBar />
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <NotificationsBell />
             <button 
-              className="btn btn-secondary btn-icon" 
+              type="button"
+              className="header-icon-btn" 
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              style={{ borderRadius: 'var(--radius-pill)', width: '36px', height: '36px', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
               title="Переключить тему"
             >
               {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
@@ -1438,6 +1441,14 @@ const App = () => {
                             <DiskStorageNotice />
                           </div>
                         </div>
+
+                        {formLoading && (
+                          <OperationProgressBar
+                            active={true}
+                            label="Проверка ресурсов хоста и постановка ВМ в очередь..."
+                            style={{ marginTop: '12px' }}
+                          />
+                        )}
 
                       </div>
                       <div className="slide-over-actions">

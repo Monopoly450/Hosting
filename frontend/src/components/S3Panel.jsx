@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { FolderOpen, Plus, Trash2, Key, Info, Copy, Eye, EyeOff, Upload, Download, ArrowLeft, File, X, Check, Server, Code2, Terminal, Plug, HardDrive, FileText, FileImage, FileArchive, FileVideo, ExternalLink } from 'lucide-react';
+import OperationProgressBar from './OperationProgressBar';
 
 export default function S3Panel() {
     // Консоль MinIO — корневой доступ ко ВСЕМ бакетам, поэтому кнопка входа
@@ -406,6 +407,14 @@ export default function S3Panel() {
                             <Upload size={16} /> Выберите файл
                             <input type="file" onChange={handleFileUpload} style={{ display: 'none' }} disabled={uploadingFile || isBackupBucket(b)} />
                         </label>
+                        {uploadingFile && (
+                            <div style={{ width: '100%', maxWidth: '360px', marginTop: '8px' }}>
+                                <OperationProgressBar
+                                    active={true}
+                                    label="Передача файла в хранилище MinIO S3..."
+                                />
+                            </div>
+                        )}
                     </div>
                 </div>}
 
@@ -643,6 +652,13 @@ export default function S3Panel() {
                                     <Info size={16} style={{ marginRight: '8px', verticalAlign: 'middle', color: 'var(--accent-primary)' }} />
                                     Будет создан индивидуальный S3 Service Account с доступом только к этому бакету.
                                 </div>
+                                {submitting && (
+                                    <OperationProgressBar
+                                        active={true}
+                                        label="Создание бакета и генерация ключей доступа..."
+                                        style={{ marginTop: '14px' }}
+                                    />
+                                )}
                             </div>
 
                             <div className="slide-over-actions">
