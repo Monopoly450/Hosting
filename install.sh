@@ -123,6 +123,7 @@ log "Активный сетевой интерфейс хоста: $ACTIVE_IFAC
 
 prepare_dnsmasq_dhcp_config() {
     mkdir -p /etc/dnsmasq.d
+    rm -f /etc/dnsmasq.d/*.save /etc/dnsmasq.d/*.bak 2>/dev/null || true
     cat <<'EOF' > /etc/dnsmasq.d/aegis-dhcp.conf
 port=0
 interface=br-vms
@@ -141,9 +142,25 @@ ENABLED=1
 CONFIG_DIR=/etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new
 DNSMASQ_EXCEPT="lo"
 EOF
-    if [ -f /etc/dnsmasq.conf ]; then
-        sed -i 's|^conf-dir=/etc/dnsmasq.d|#conf-dir=/etc/dnsmasq.d|' /etc/dnsmasq.conf 2>/dev/null || true
-    fi
+    # В Ubuntu Server предустановленные пакеты (например lxd-installer в
+    # /etc/dnsmasq.d/lxd или libvirt) прописывают bind-interfaces, который
+    # конфликтует с bind-dynamic ("cannot set --bind-interfaces and --bind-dynamic").
+    # Очищаем конфликтующие и дублирующиеся глобальные директивы во всех сторонних файлах.
+    local f
+    for f in /etc/dnsmasq.conf /etc/dnsmasq.d/* /etc/dnsmasq.d-available/*; do
+        [ -f "$f" ] || continue
+        [ "$f" = "/etc/dnsmasq.d/aegis-dhcp.conf" ] && continue
+        case "$f" in
+            *.dpkg-dist|*.dpkg-old|*.dpkg-new) continue ;;
+        esac
+        sed -i \
+            -e 's|^[[:space:]]*conf-dir=/etc/dnsmasq.d|#conf-dir=/etc/dnsmasq.d|' \
+            -e 's|^[[:space:]]*bind-interfaces|#bind-interfaces|' \
+            -e 's|^[[:space:]]*bind-dynamic|#bind-dynamic|' \
+            -e 's|^[[:space:]]*port=|#port=|' \
+            "$f" 2>/dev/null || true
+    done
+    systemctl reset-failed dnsmasq 2>/dev/null || true
 }
 
 step "Установка системных пакетов"
