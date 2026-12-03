@@ -212,19 +212,39 @@ def save_provider(
         svc = build_sqlalchemy_dns_service(db)
         if payload.provider_type.strip().lower() not in DnsProviderFactory.available_provider_names():
             raise HTTPException(status_code=422, detail=f"Неподдерживаемый провайдер: {payload.provider_type}")
+        clean_token = "".join((payload.token or "").split())
         try:
             saved = svc.save_provider_config(
                 actor,
                 config_id=payload.id,
                 name=payload.name,
                 provider_type=payload.provider_type,
-                token=payload.token,
+                token=clean_token,
                 timeout_sec=payload.timeout_sec,
                 max_retries=payload.max_retries,
                 is_active=payload.is_active,
             )
         except DnsPermissionError as perr:
             raise HTTPException(status_code=403, detail=str(perr))
+
+        env_synced = False
+        sync_summary = None
+        if saved.is_active and clean_token:
+            import os
+            from app.services import domains as dsvc
+
+            if os.path.isfile(dsvc.REPO_ENV_PATH):
+                env_key = (
+                    "CLOUDFLARE_DNS_API_TOKEN"
+                    if saved.provider_type == "cloudflare"
+                    else "TIMEWEB_DNS_API_TOKEN"
+                )
+                env_synced = dsvc.update_repo_env_vars({env_key: clean_token})
+                try:
+                    sync_summary = dsvc.sync_system_domains_dns(db)
+                except Exception as sync_err:
+                    logger.warning(f"Автосинхронизация доменов после сохранения токена: {sync_err}")
+
         return {
             "id": saved.id,
             "name": saved.name,
@@ -232,6 +252,8 @@ def save_provider(
             "timeout_sec": saved.timeout_sec,
             "max_retries": saved.max_retries,
             "is_active": saved.is_active,
+            "env_synced": env_synced,
+            "sync_summary": sync_summary,
         }
     finally:
         db.close()

@@ -315,6 +315,89 @@ normalize_env_storage_classes() {
     fi
 }
 
+validate_timeweb_token() {
+    local tok="$1"
+    curl -sS -o /dev/null -w "%{http_code}" \
+        --connect-timeout 8 --max-time 15 \
+        -H "Authorization: Bearer ${tok}" \
+        -H "Content-Type: application/json" \
+        "https://api.timeweb.cloud/api/v1/domains?limit=1" 2>/dev/null || echo "000"
+}
+
+prompt_validated_timeweb_token() {
+    local current_tok="$1"
+    local tok code retry_choice
+    tok=$(printf '%s' "$current_tok" | tr -d '[:space:]')
+    while true; do
+        if [ -z "$tok" ]; then
+            echo ""
+            return
+        fi
+        code=$(validate_timeweb_token "$tok")
+        if [ "$code" = "200" ]; then
+            log "API-токен Timeweb Cloud успешно проверен (HTTP 200)." >&2
+            echo "$tok"
+            return
+        elif [ "$code" = "401" ] || [ "$code" = "403" ]; then
+            warn "API Timeweb Cloud отклонил токен (HTTP ${code})!" >&2
+            if [ "$AUTO_YES" = true ]; then
+                warn "Пропускаю невалидный токен Timeweb в неинтерактивном режиме." >&2
+                echo ""
+                return
+            fi
+            if [ "$USE_WHIPTAIL" = true ]; then
+                if whiptail --title "$WT_TITLE" --yesno \
+                    "API Timeweb Cloud отклонил введённый токен (HTTP ${code}).\n\nВозможные причины: строка обрезалась при вставке в консоль Hyper-V, токен истёк или имеет ограничение по IP.\n\nВвести другой токен сейчас?\n(Нет — пропустить и задать позже через браузер в веб-панели)" \
+                    15 74 3>&1 1>&2 2>&3; then
+                    tok=$(ask_value "Введите новый API-токен Timeweb Cloud (пусто — пропустить)" "")
+                    tok=$(printf '%s' "$tok" | tr -d '[:space:]')
+                    continue
+                else
+                    echo ""
+                    return
+                fi
+            else
+                read -rp "Ввести другой токен Timeweb сейчас? [Y/n — пропустить и задать в веб-панели]: " retry_choice
+                case "$retry_choice" in
+                    [nN]*) echo ""; return ;;
+                    *)
+                        read -rp "Новый API-токен Timeweb Cloud (Enter — пропустить): " tok
+                        tok=$(printf '%s' "$tok" | tr -d '[:space:]')
+                        continue
+                        ;;
+                esac
+            fi
+        else
+            warn "Не удалось проверить токен Timeweb онлайн (код ответа: ${code}) — сохраняю как есть." >&2
+            echo "$tok"
+            return
+        fi
+    done
+}
+
+verify_existing_env_dns_token() {
+    local env_file="${PROJECT_DIR}/.env"
+    [ -f "$env_file" ] || return 0
+    local existing_tw new_tw code
+    existing_tw=$(grep -E '^TIMEWEB_DNS_API_TOKEN=' "$env_file" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '[:space:]')
+    [ -n "$existing_tw" ] || return 0
+    log "Проверка TIMEWEB_DNS_API_TOKEN из существующего .env..."
+    code=$(validate_timeweb_token "$existing_tw")
+    if [ "$code" = "200" ]; then
+        log "Токен Timeweb Cloud в .env валиден (HTTP 200)."
+    elif [ "$code" = "401" ] || [ "$code" = "403" ]; then
+        warn "Токен Timeweb Cloud в .env отклонён API (HTTP ${code})."
+        new_tw=$(prompt_validated_timeweb_token "$existing_tw")
+        if [ -n "$new_tw" ]; then
+            sed -i -E "s|^#?[[:space:]]*TIMEWEB_DNS_API_TOKEN=.*|TIMEWEB_DNS_API_TOKEN=${new_tw}|" "$env_file"
+            log "TIMEWEB_DNS_API_TOKEN в .env обновлён."
+        else
+            sed -i -E "s|^TIMEWEB_DNS_API_TOKEN=.*|# TIMEWEB_DNS_API_TOKEN=  — очищен (отклонён API), задайте в веб-панели|" "$env_file"
+            warn "Невалидный TIMEWEB_DNS_API_TOKEN закомментирован в .env — задайте новый в веб-панели."
+        fi
+    fi
+}
+
 generate_env_file() {
     local env_file="${PROJECT_DIR}/.env"
 
@@ -331,6 +414,7 @@ generate_env_file() {
                 10 70; then
                 log "Использую существующий .env."
                 normalize_env_storage_classes
+                verify_existing_env_dns_token
                 return
             fi
         else
@@ -338,7 +422,7 @@ generate_env_file() {
             read -rp "Оставить его как есть, не спрашивая пароли заново? [Y/n]: " keep
             case "$keep" in
                 [nN]*) ;;
-                *) log "Использую существующий .env."; normalize_env_storage_classes; return ;;
+                *) log "Использую существующий .env."; normalize_env_storage_classes; verify_existing_env_dns_token; return ;;
             esac
         fi
     fi
@@ -405,7 +489,10 @@ generate_env_file() {
     # на что не влияет.
     timeweb_token=""
     if [ -n "$panel_domain$mail_domain$storage_domain$rabbitmq_domain" ]; then
-        timeweb_token=$(ask_value "API-токен Timeweb Cloud (Настройки -> API-ключи; можно оставить пустым и дописать в .env позже)" "")
+        timeweb_token=$(ask_value "API-токен Timeweb Cloud (Настройки -> API-ключи; можно оставить пустым и задать в веб-панели позже)" "")
+        if [ -n "$timeweb_token" ]; then
+            timeweb_token=$(prompt_validated_timeweb_token "$timeweb_token")
+        fi
     fi
 
 
@@ -1175,6 +1262,16 @@ STORAGE_DOMAIN=$(get_env_var STORAGE_DOMAIN)
 RABBITMQ_DOMAIN=$(get_env_var RABBITMQ_DOMAIN)
 TIMEWEB_DNS_API_TOKEN=$(get_env_var TIMEWEB_DNS_API_TOKEN)
 FINAL_IP=$(detect_host_ip)
+
+if [ "$BACKEND_READY" = true ] && [ -n "$ADMIN_TOKEN" ] && [ -n "$TIMEWEB_DNS_API_TOKEN" ]; then
+    log "Автосинхронизация DNS-зон Timeweb и A-записей служебных доменов..."
+    if curl -sf --connect-timeout 5 --max-time 30 -X POST "http://127.0.0.1:8000/api/domains/sync-system" \
+        -H "X-Admin-Token: ${ADMIN_TOKEN}" >/dev/null 2>&1; then
+        log "Служебные домены и DNS-зоны синхронизированы с Timeweb Cloud."
+    else
+        warn "Не удалось автоматически синхронизировать домены — проверьте их во вкладке «Домены» или «DNS-зоны»."
+    fi
+fi
 
 # Проверяем автозапуск фактически, а не считаем настроенным по факту вызова
 # `systemctl enable` — если что-то из этого не прошло (например, юнит с

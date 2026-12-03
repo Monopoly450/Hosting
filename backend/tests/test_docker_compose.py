@@ -203,3 +203,45 @@ def test_python311_annotations_and_systemd_working_dir():
         walk_body(tree.body, defined)
 
     assert not errors, f"Undefined names for Python 3.11: {errors}"
+
+
+def test_env_token_validation_and_safe_env_updater(tmp_path, monkeypatch):
+    install_src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+    add_dom_src = open(os.path.join(ROOT, "scripts", "add-domain.sh"), encoding="utf-8").read()
+    assert "validate_timeweb_token()" in install_src
+    assert "/api/domains/sync-system" in install_src
+    assert "validate_timeweb_token()" in add_dom_src
+    assert "/api/domains/sync-system" in add_dom_src
+
+    from app.services import domains as dsvc
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# test env\n"
+        "POSTGRES_PASSWORD=supersecret_pg\n"
+        "ADMIN_TOKEN=supersecret_admin\n"
+        "AEGIS_SECRET_KEY=supersecret_fernet\n"
+        "# PANEL_DOMAIN=  — не задан\n"
+        "TIMEWEB_DNS_API_TOKEN=old_broken_token\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("TIMEWEB_DNS_API_TOKEN", "old_broken_token")
+    ok = dsvc.update_repo_env_vars(
+        {
+            "PANEL_DOMAIN": "panel.example.ru",
+            "TIMEWEB_DNS_API_TOKEN": "new_valid_token_123",
+        },
+        env_path=str(env_file),
+    )
+    assert ok is True
+    assert dsvc.get_live_env_var("PANEL_DOMAIN", env_path=str(env_file)) == "panel.example.ru"
+    assert dsvc.get_live_env_var("TIMEWEB_DNS_API_TOKEN", env_path=str(env_file)) == "new_valid_token_123"
+
+    updated_raw = env_file.read_text(encoding="utf-8")
+    assert "POSTGRES_PASSWORD=supersecret_pg" in updated_raw
+    assert "ADMIN_TOKEN=supersecret_admin" in updated_raw
+    assert "AEGIS_SECRET_KEY=supersecret_fernet" in updated_raw
+    assert "PANEL_DOMAIN=panel.example.ru" in updated_raw
+    assert "TIMEWEB_DNS_API_TOKEN=new_valid_token_123" in updated_raw
+    assert "old_broken_token" not in updated_raw

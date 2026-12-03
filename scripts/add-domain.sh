@@ -90,6 +90,24 @@ storage_domain="${storage_domain:-$current_storage}"
 read -rp "Домен для консоли очереди (RabbitMQ) [${current_rabbit:-нет}]: " rabbit_domain
 rabbit_domain="${rabbit_domain:-$current_rabbit}"
 
+validate_timeweb_token() {
+    local tok="$1"
+    curl -sS -o /dev/null -w "%{http_code}" \
+        --connect-timeout 8 --max-time 15 \
+        -H "Authorization: Bearer ${tok}" \
+        -H "Content-Type: application/json" \
+        "https://api.timeweb.cloud/api/v1/domains?limit=1" 2>/dev/null || echo "000"
+}
+
+validate_cloudflare_token() {
+    local tok="$1"
+    curl -sS -o /dev/null -w "%{http_code}" \
+        --connect-timeout 8 --max-time 15 \
+        -H "Authorization: Bearer ${tok}" \
+        -H "Content-Type: application/json" \
+        "https://api.cloudflare.com/client/v4/user/tokens/verify" 2>/dev/null || echo "000"
+}
+
 token="$current_token"
 cf_token="$current_cf_token"
 if [ -n "$panel_domain$mail_domain$storage_domain$rabbit_domain" ]; then
@@ -101,25 +119,57 @@ if [ -n "$panel_domain$mail_domain$storage_domain$rabbit_domain" ]; then
     read -rp "Провайдер DNS — timeweb или cloudflare [timeweb]: " provider
     case "${provider:-timeweb}" in
         [cC]*)
-            if [ -n "$current_cf_token" ]; then
-                read -rp "API-токен Cloudflare [уже задан, Enter — оставить как есть]: " input_token
-            else
-                read -rp "API-токен Cloudflare (My Profile -> API Tokens, права Zone:DNS:Edit): " input_token
-            fi
-            cf_token="${input_token:-$current_cf_token}"
+            while true; do
+                if [ -n "$current_cf_token" ]; then
+                    read -rp "API-токен Cloudflare [уже задан, Enter — оставить как есть]: " input_token
+                else
+                    read -rp "API-токен Cloudflare (My Profile -> API Tokens, права Zone:DNS:Edit): " input_token
+                fi
+                cf_token=$(printf '%s' "${input_token:-$current_cf_token}" | tr -d '[:space:]')
+                [ -z "$cf_token" ] && break
+                cf_code=$(validate_cloudflare_token "$cf_token")
+                if [ "$cf_code" = "200" ]; then
+                    log "Токен Cloudflare проверен (HTTP 200)."
+                    break
+                elif [ "$cf_code" = "400" ] || [ "$cf_code" = "401" ] || [ "$cf_code" = "403" ]; then
+                    warn "Cloudflare отклонил токен (HTTP ${cf_code})."
+                    current_cf_token=""
+                    read -rp "Попробовать ввести другой токен? [Y/n — пропустить]: " again
+                    case "$again" in [nN]*) cf_token=""; break ;; esac
+                else
+                    warn "Не удалось проверить токен Cloudflare онлайн (код ${cf_code}) — оставляю как есть."
+                    break
+                fi
+            done
             ;;
         *)
-            if [ -n "$current_token" ]; then
-                read -rp "API-токен Timeweb [уже задан, Enter — оставить как есть]: " input_token
-            else
-                read -rp "API-токен Timeweb (Настройки -> API-ключи): " input_token
-            fi
-            token="${input_token:-$current_token}"
+            while true; do
+                if [ -n "$current_token" ]; then
+                    read -rp "API-токен Timeweb [уже задан, Enter — оставить как есть]: " input_token
+                else
+                    read -rp "API-токен Timeweb (Настройки -> API-ключи): " input_token
+                fi
+                token=$(printf '%s' "${input_token:-$current_token}" | tr -d '[:space:]')
+                [ -z "$token" ] && break
+                tw_code=$(validate_timeweb_token "$token")
+                if [ "$tw_code" = "200" ]; then
+                    log "Токен Timeweb Cloud проверен (HTTP 200)."
+                    break
+                elif [ "$tw_code" = "401" ] || [ "$tw_code" = "403" ]; then
+                    warn "Timeweb Cloud отклонил токен (HTTP ${tw_code}). Проверьте, не обрезалась ли строка при вставке и нет ли ограничения по IP."
+                    current_token=""
+                    read -rp "Попробовать ввести другой токен? [Y/n — пропустить]: " again
+                    case "$again" in [nN]*) token=""; break ;; esac
+                else
+                    warn "Не удалось проверить токен Timeweb онлайн (код ${tw_code}) — оставляю как есть."
+                    break
+                fi
+            done
             ;;
     esac
     if [ -z "$token$cf_token" ]; then
         warn "Токен не указан — домены запишутся в .env, но сертификаты не выпустятся,"
-        warn "пока не допишете TIMEWEB_DNS_API_TOKEN или CLOUDFLARE_DNS_API_TOKEN вручную."
+        warn "пока не зададите токен во вкладке «Домены» / «DNS-зоны» или в .env."
     fi
 fi
 
@@ -194,6 +244,10 @@ if [ -z "$admin_token" ]; then
     warn "Зайдите в панель -> «Домены» -> «Переприменить»."
     exit 0
 fi
+
+log "Синхронизация A-записей служебных доменов и DNS-зон..."
+curl -sf --connect-timeout 5 --max-time 30 -X POST "http://127.0.0.1:8000/api/domains/sync-system" \
+    -H "X-Admin-Token: ${admin_token}" >/dev/null 2>&1 || true
 
 log "Применяю конфиг Caddy (POST /api/domains/reapply)..."
 # X-Admin-Token, не Authorization: Bearer — тот зарезервирован под JWT

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Globe, Plus, Trash2, X, ShieldCheck, RefreshCw, Copy, Check, AlertTriangle, ExternalLink, Wand2 } from 'lucide-react';
+import { Globe, Plus, Trash2, X, ShieldCheck, RefreshCw, Copy, Check, AlertTriangle, ExternalLink, Wand2, Edit3, Key } from 'lucide-react';
 import Portal from './Portal';
 import CustomSelect from './CustomSelect';
 
@@ -24,6 +24,18 @@ export default function DomainsPanel() {
     const [target, setTarget] = useState('');
     const [port, setPort] = useState('');
     const [showPort, setShowPort] = useState(false);
+
+    const [showSystemModal, setShowSystemModal] = useState(false);
+    const [sysForm, setSysForm] = useState({
+        panel_domain: '',
+        mail_domain: '',
+        storage_domain: '',
+        rabbitmq_domain: '',
+        acme_email: '',
+        dns_provider: 'timeweb',
+        dns_token: '',
+    });
+    const [sysNotice, setSysNotice] = useState('');
 
     const headers = () => ({
         'Authorization': `Bearer ${localStorage.getItem('aegis_admin_token') || ''}`,
@@ -134,6 +146,57 @@ export default function DomainsPanel() {
             alert(data.applied ? `Конфиг применён, сайтов: ${data.sites}` : `Не применён: ${data.reason}`);
             fetchAll();
         } catch (e) { alert(`Ошибка: ${e.message}`); } finally { setBusy(false); }
+    };
+
+    const openSystemModal = () => {
+        setSysForm({
+            panel_domain: status?.panel_domain || '',
+            mail_domain: status?.mail_domain || '',
+            storage_domain: status?.storage_domain || '',
+            rabbitmq_domain: status?.rabbitmq_domain || '',
+            acme_email: status?.acme_email || '',
+            dns_provider: status?.dns_provider || 'timeweb',
+            dns_token: '',
+        });
+        setShowSystemModal(true);
+    };
+
+    const saveSystemDomains = async (e) => {
+        if (e) e.preventDefault();
+        setBusy(true);
+        setSysNotice('');
+        try {
+            const payload = e
+                ? {
+                    panel_domain: sysForm.panel_domain,
+                    mail_domain: sysForm.mail_domain,
+                    storage_domain: sysForm.storage_domain,
+                    rabbitmq_domain: sysForm.rabbitmq_domain,
+                    acme_email: sysForm.acme_email,
+                    dns_provider: sysForm.dns_provider,
+                    ...(sysForm.dns_token.trim() ? { dns_token: sysForm.dns_token.trim() } : {}),
+                }
+                : {};
+            const res = await fetch('/api/domains/sync-system', {
+                method: 'POST',
+                headers: headers(),
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Ошибка синхронизации служебных доменов');
+            setShowSystemModal(false);
+            const parts = [];
+            if (data.steps?.length) parts.push(data.steps.join('; '));
+            if (data.zones_imported) parts.push(`импортировано зон в «DNS-зоны»: ${data.zones_imported}`);
+            if (data.caddy?.applied) parts.push(`прокси Caddy обновлён (сайтов: ${data.caddy.sites})`);
+            if (data.errors?.length) parts.push(`предупреждения: ${data.errors.join('; ')}`);
+            setSysNotice(parts.join(' · ') || 'Настройки .env и DNS успешно синхронизированы.');
+            await fetchAll();
+        } catch (err) {
+            alert(`Ошибка: ${err.message}`);
+        } finally {
+            setBusy(false);
+        }
     };
 
     const copy = (v, k) => { navigator.clipboard.writeText(v); setCopied(k); setTimeout(() => setCopied(''), 1500); };
@@ -264,11 +327,98 @@ export default function DomainsPanel() {
                 )}
             </div>
 
+            {sysNotice && (
+                <div className="alert alert-success" style={{ marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                    <span>{sysNotice}</span>
+                    <button type="button" className="btn-close" onClick={() => setSysNotice('')}><X size={16} /></button>
+                </div>
+            )}
+
+            {/* Домены служебных сервисов хоста (из .env / мастера install.sh) */}
+            {(isAdmin || (status?.system_services || []).some(s => s.domain)) && (
+                <div className="glass-card" style={{ marginBottom: '20px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                        <div className="section-title" style={{ marginBottom: 0 }}>
+                            <Key size={16} /> Служебные домены установки и токен DNS (.env)
+                        </div>
+                        {isAdmin && (
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                <button type="button" className="btn btn-secondary btn-sm" onClick={() => saveSystemDomains(null)} disabled={busy}>
+                                    <RefreshCw size={14} /> Синхронизировать с Timeweb
+                                </button>
+                                <button type="button" className="btn btn-primary btn-sm" onClick={openSystemModal} disabled={busy}>
+                                    <Edit3 size={14} /> Изменить домены и токен (.env)
+                                </button>
+                            </div>
+                        )}
+                    </div>
+
+                    {isAdmin && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px', fontSize: '0.82rem' }}>
+                            <span className="text-muted">Токен DNS в <code>.env</code>:</span>
+                            {status?.has_dns_token ? (
+                                <span className="badge badge-success">
+                                    <span className="status-dot" />
+                                    {status.dns_provider_label || 'Timeweb Cloud'} ({status.masked_dns_token})
+                                </span>
+                            ) : (
+                                <span className="badge badge-warning">
+                                    <span className="status-dot" />
+                                    Токен не задан — нажмите «Изменить домены и токен (.env)»
+                                </span>
+                            )}
+                        </div>
+                    )}
+
+                    {(status?.system_services || []).some(s => s.domain) ? (
+                        <div className="table-responsive">
+                            <table className="table">
+                                <thead>
+                                    <tr>
+                                        <th>Сервис хоста</th>
+                                        <th>Привязанный домен</th>
+                                        <th>Режим TLS</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {(status?.system_services || []).filter(s => s.domain).map(s => (
+                                        <tr key={s.key}>
+                                            <td style={{ textTransform: 'capitalize', fontWeight: 600 }}>{s.label}</td>
+                                            <td>
+                                                <a
+                                                    href={`https://${s.domain}`}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontFamily: 'var(--font-mono)' }}
+                                                >
+                                                    https://{s.domain} <ExternalLink size={12} />
+                                                </a>
+                                            </td>
+                                            <td>
+                                                {status?.has_dns_token ? (
+                                                    <span className="badge badge-success"><span className="status-dot" />ACME DNS-01 ({status.dns_provider_label || 'Timeweb'})</span>
+                                                ) : (
+                                                    <span className="badge badge-warning"><span className="status-dot" />Ожидает токен DNS в .env</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    ) : (
+                        <p className="text-muted" style={{ fontSize: '0.84rem', margin: 0 }}>
+                            Служебные домены для самой панели, почты (Roundcube), хранилища (MinIO) и очереди (RabbitMQ) пока не заданы.
+                        </p>
+                    )}
+                </div>
+            )}
+
             {domains.length === 0 ? (
                 <div className="glass-card" style={{ textAlign: 'center', padding: '48px 20px' }}>
                     <Globe size={44} style={{ color: 'var(--text-muted)', marginBottom: '12px' }} />
-                    <h3 className="section-title" style={{ justifyContent: 'center' }}>Доменов пока нет</h3>
-                    <p className="text-muted">Добавьте свой домен и направьте его на приложение или ВМ.</p>
+                    <h3 className="section-title" style={{ justifyContent: 'center' }}>Доменов ВМ и приложений пока нет</h3>
+                    <p className="text-muted">Добавьте свой домен и направьте его на развёрнутое приложение или виртуальную машину.</p>
                 </div>
             ) : (
                 <div className="table-responsive">
@@ -379,6 +529,73 @@ export default function DomainsPanel() {
                                 <div className="modal-actions">
                                     <button type="button" className="btn btn-secondary" onClick={() => setShowAdd(false)} disabled={busy}>Отмена</button>
                                     <button type="submit" className="btn btn-primary" disabled={busy || !name.trim() || !target}>{busy ? <span className="spinner" /> : 'Добавить'}</button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </Portal>
+            )}
+
+            {showSystemModal && isAdmin && (
+                <Portal>
+                    <div className="modal-overlay" onClick={() => setShowSystemModal(false)}>
+                        <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+                            <div className="modal-header">
+                                <h2>Служебные домены и токен DNS (.env)</h2>
+                                <button className="btn-close" onClick={() => setShowSystemModal(false)} type="button"><X size={18} /></button>
+                            </div>
+                            <form onSubmit={saveSystemDomains}>
+                                <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                    <p className="text-muted" style={{ fontSize: '0.82rem', margin: 0 }}>
+                                        Настройки записываются в <code>.env</code> и базу данных без сброса паролей. Новый API-токен сразу проверяется онлайн в Timeweb/Cloudflare, создаёт A-записи для указанных доменов и импортирует зоны во вкладку «DNS-зоны».
+                                    </p>
+                                    <div className="input-group" style={{ marginBottom: 0 }}>
+                                        <label className="input-label">Домен панели управления (PANEL_DOMAIN)</label>
+                                        <input className="form-control" value={sysForm.panel_domain} onChange={e => setSysForm({ ...sysForm, panel_domain: e.target.value })} placeholder="panel.example.ru" />
+                                    </div>
+                                    <div className="input-group" style={{ marginBottom: 0 }}>
+                                        <label className="input-label">Домен веб-почты Roundcube (MAIL_DOMAIN)</label>
+                                        <input className="form-control" value={sysForm.mail_domain} onChange={e => setSysForm({ ...sysForm, mail_domain: e.target.value })} placeholder="mail.example.ru" />
+                                    </div>
+                                    <div className="input-group" style={{ marginBottom: 0 }}>
+                                        <label className="input-label">Домен консоли S3 MinIO (STORAGE_DOMAIN)</label>
+                                        <input className="form-control" value={sysForm.storage_domain} onChange={e => setSysForm({ ...sysForm, storage_domain: e.target.value })} placeholder="s3.example.ru" />
+                                    </div>
+                                    <div className="input-group" style={{ marginBottom: 0 }}>
+                                        <label className="input-label">Домен очереди RabbitMQ (RABBITMQ_DOMAIN)</label>
+                                        <input className="form-control" value={sysForm.rabbitmq_domain} onChange={e => setSysForm({ ...sysForm, rabbitmq_domain: e.target.value })} placeholder="mq.example.ru" />
+                                    </div>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: '12px' }}>
+                                        <div className="input-group" style={{ marginBottom: 0 }}>
+                                            <label className="input-label">Провайдер DNS</label>
+                                            <select className="form-control" value={sysForm.dns_provider} onChange={e => setSysForm({ ...sysForm, dns_provider: e.target.value })}>
+                                                <option value="timeweb">Timeweb Cloud</option>
+                                                <option value="cloudflare">Cloudflare</option>
+                                            </select>
+                                        </div>
+                                        <div className="input-group" style={{ marginBottom: 0 }}>
+                                            <label className="input-label">E-mail Let's Encrypt (ACME_EMAIL)</label>
+                                            <input type="email" className="form-control" value={sysForm.acme_email} onChange={e => setSysForm({ ...sysForm, acme_email: e.target.value })} placeholder="admin@example.ru" />
+                                        </div>
+                                    </div>
+                                    <div className="input-group" style={{ marginBottom: 0 }}>
+                                        <label className="input-label">
+                                            Новый API-токен DNS {status?.masked_dns_token ? `(сейчас: ${status.masked_dns_token})` : ''}
+                                        </label>
+                                        <input
+                                            type="password"
+                                            className="form-control"
+                                            value={sysForm.dns_token}
+                                            onChange={e => setSysForm({ ...sysForm, dns_token: e.target.value })}
+                                            placeholder={status?.has_dns_token ? 'Оставьте пустым, чтобы не менять текущий токен...' : 'Вставьте API-токен Timeweb Cloud...'}
+                                        />
+                                    </div>
+                                </div>
+                                <div className="modal-actions">
+                                    <button type="button" className="btn btn-secondary" onClick={() => setShowSystemModal(false)} disabled={busy}>Отмена</button>
+                                    <button type="submit" className="btn btn-primary" disabled={busy}>
+                                        {busy ? <span className="spinner" /> : 'Проверить, сохранить и синхронизировать'}
+                                    </button>
                                 </div>
                             </form>
                         </div>

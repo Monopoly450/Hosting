@@ -30,6 +30,16 @@ class DomainCreate(BaseModel):
                                        description="Внутренний порт (для деплоя берётся автоматически)")
 
 
+class SystemDomainsUpdate(BaseModel):
+    panel_domain: Optional[str] = None
+    mail_domain: Optional[str] = None
+    storage_domain: Optional[str] = None
+    rabbitmq_domain: Optional[str] = None
+    acme_email: Optional[str] = None
+    dns_provider: Optional[str] = "timeweb"
+    dns_token: Optional[str] = None
+
+
 class DomainInfo(BaseModel):
     id: int
     domain: str
@@ -116,6 +126,11 @@ def status_(request: Request, current_user: User = Depends(get_current_user)):
     # интерфейсу незачем показывать инструкцию по ручной правке DNS.
     from app.services import dns_api
     st.update(dns_api.automation())
+    if current_user.role == "admin":
+        from dns_manager.security.token_cipher import mask_token
+        _, raw_tok = dsvc.dns_provider()
+        st["has_dns_token"] = bool(raw_tok)
+        st["masked_dns_token"] = mask_token(raw_tok) if raw_tok else ""
     return st
 
 
@@ -311,6 +326,95 @@ def reapply(current_user: User = Depends(get_current_user)):
     db = SessionLocal()
     try:
         return _apply_config(db)
+    finally:
+        db.close()
+
+
+@router.post("/sync-system")
+def sync_system_domains(
+    payload: Optional[SystemDomainsUpdate] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """Проверяет и сохраняет служебные домены установки + токен DNS в .env и БД,
+    создаёт A-записи в Timeweb/Cloudflare, импортирует зоны в dns_manager и перезагружает Caddy."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Только для администратора")
+
+    db = SessionLocal()
+    try:
+        env_updates = {}
+        if payload is not None:
+            domain_map = {
+                "PANEL_DOMAIN": payload.panel_domain,
+                "MAIL_DOMAIN": payload.mail_domain,
+                "STORAGE_DOMAIN": payload.storage_domain,
+                "RABBITMQ_DOMAIN": payload.rabbitmq_domain,
+            }
+            for env_key, raw_dom in domain_map.items():
+                if raw_dom is None:
+                    continue
+                cleaned_dom = raw_dom.strip().lower().rstrip(".")
+                if cleaned_dom and not dsvc.is_valid_domain(cleaned_dom):
+                    raise HTTPException(status_code=400, detail=f"Некорректное доменное имя: {raw_dom}")
+                env_updates[env_key] = cleaned_dom
+
+            if payload.acme_email is not None:
+                env_updates["ACME_EMAIL"] = payload.acme_email.strip()
+
+            if payload.dns_token is not None:
+                clean_tok = "".join(payload.dns_token.split())
+                prov_name = (payload.dns_provider or "timeweb").strip().lower()
+                if prov_name not in ("timeweb", "cloudflare"):
+                    raise HTTPException(status_code=400, detail=f"Неподдерживаемый провайдер: {prov_name}")
+                if clean_tok:
+                    from dns_manager.domain.exceptions import DnsAuthError, DnsProviderApiError
+                    from dns_manager.domain.models import ProviderConfigEntity
+                    from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository
+                    from dns_manager.providers.factory import DnsProviderFactory
+
+                    temp_cfg = ProviderConfigEntity(
+                        name=f"{prov_name.capitalize()} (.env)",
+                        provider_type=prov_name,
+                        token=clean_tok,
+                        timeout_sec=10.0,
+                        max_retries=2,
+                        is_active=True,
+                    )
+                    try:
+                        prov_client = DnsProviderFactory.create(temp_cfg)
+                        prov_client.zones()
+                    except DnsAuthError as aerr:
+                        raise HTTPException(status_code=400, detail=str(aerr))
+                    except DnsProviderApiError as perr:
+                        raise HTTPException(status_code=502, detail=str(perr))
+
+                    if prov_name == "cloudflare":
+                        env_updates["CLOUDFLARE_DNS_API_TOKEN"] = clean_tok
+                    else:
+                        env_updates["TIMEWEB_DNS_API_TOKEN"] = clean_tok
+
+                    p_repo = ProviderConfigRepository(db)
+                    active_cfg = p_repo.get_active()
+                    p_repo.save(
+                        ProviderConfigEntity(
+                            id=active_cfg.id if active_cfg and active_cfg.provider_type == prov_name else None,
+                            name=active_cfg.name if active_cfg and active_cfg.provider_type == prov_name else (
+                                "Timeweb Cloud (из .env)" if prov_name == "timeweb" else "Cloudflare DNS (из .env)"
+                            ),
+                            provider_type=prov_name,
+                            token=clean_tok,
+                            timeout_sec=active_cfg.timeout_sec if active_cfg else 10.0,
+                            max_retries=active_cfg.max_retries if active_cfg else 3,
+                            is_active=True,
+                            created_by_id=current_user.id,
+                        )
+                    )
+
+        if env_updates:
+            dsvc.update_repo_env_vars(env_updates)
+
+        res = dsvc.sync_system_domains_dns(db)
+        return res
     finally:
         db.close()
 

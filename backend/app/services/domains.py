@@ -25,6 +25,7 @@ CADDY_VOLUME = "aegis-caddy-data"      # тут Caddy хранит сертиф�
 # xcaddy (aegis-caddy/Dockerfile), а не тянется из реестра.
 CADDY_IMAGE = "aegis-caddy:local"
 CADDY_BUILD_CONTEXT = "/app/repo/aegis-caddy"
+REPO_ENV_PATH = "/app/repo/.env"
 CADDYFILE_PATH = "/etc/caddy/Caddyfile"
 
 # Боевой каталог Let's Encrypt. Задаётся явно, чтобы Caddy не уходил на
@@ -48,8 +49,88 @@ def host_ip() -> str:
     return detect_host_ip()
 
 
+def get_live_env_var(key: str, env_path: str = REPO_ENV_PATH) -> str:
+    """Читает актуальное значение переменной из смонтированного .env (если есть),
+    чтобы правки токена/доменов через веб-интерфейс сразу применялись и в
+    backend, и в worker без пересоздания контейнеров."""
+    if env_path and os.path.isfile(env_path):
+        try:
+            found_commented = False
+            found_val: Optional[str] = None
+            with open(env_path, encoding="utf-8") as fh:
+                for raw_line in fh:
+                    line = raw_line.rstrip("\r\n")
+                    if line.startswith(f"{key}="):
+                        found_val = line.split("=", 1)[1].strip()
+                    elif re.match(rf"^#\s*{re.escape(key)}=", line):
+                        found_commented = True
+            if found_val is not None:
+                return found_val
+            if found_commented:
+                return ""
+        except Exception as err:
+            logger.debug(f"Не удалось прочитать {env_path} для {key}: {err}")
+    return os.getenv(key, "")
+
+
+def update_repo_env_vars(updates: dict, env_path: str = REPO_ENV_PATH) -> bool:
+    """Точечно обновляет заданные ключи в os.environ и в /app/repo/.env,
+    не затрагивая пароли БД, ADMIN_TOKEN, AEGIS_SECRET_KEY и комментарии."""
+    clean_updates = {}
+    for k, v in (updates or {}).items():
+        if v is None:
+            continue
+        sval = str(v).strip().replace("\r", "").replace("\n", "")
+        clean_updates[k] = sval
+        if sval:
+            os.environ[k] = sval
+        else:
+            os.environ.pop(k, None)
+
+    if not clean_updates or not env_path or not os.path.isfile(env_path):
+        return False
+
+    try:
+        with open(env_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+
+        handled = set()
+        new_lines = []
+        for line in lines:
+            matched_key = None
+            for k in clean_updates:
+                if line.startswith(f"{k}=") or re.match(rf"^#\s*{re.escape(k)}=", line):
+                    matched_key = k
+                    break
+            if matched_key is not None:
+                if matched_key not in handled:
+                    val = clean_updates[matched_key]
+                    if val:
+                        new_lines.append(f"{matched_key}={val}")
+                    else:
+                        new_lines.append(f"# {matched_key}=  — не задан")
+                    handled.add(matched_key)
+            else:
+                new_lines.append(line)
+
+        for k, val in clean_updates.items():
+            if k not in handled and val:
+                new_lines.append(f"{k}={val}")
+
+        with open(env_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(new_lines) + "\n")
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
+        return True
+    except Exception as err:
+        logger.warning(f"Не удалось обновить {env_path}: {err}")
+        return False
+
+
 def acme_email() -> str:
-    return os.getenv("ACME_EMAIL", "")
+    return get_live_env_var("ACME_EMAIL")
 
 
 # Порт из frontend/nginx.conf: plain HTTP, только на loopback — сюда
@@ -87,32 +168,32 @@ SYSTEM_SERVICES = (
 
 
 def panel_domain() -> str:
-    return os.getenv("PANEL_DOMAIN", "")
+    return get_live_env_var("PANEL_DOMAIN")
 
 
 def mail_domain() -> str:
-    return os.getenv("MAIL_DOMAIN", "")
+    return get_live_env_var("MAIL_DOMAIN")
 
 
 def storage_domain() -> str:
-    return os.getenv("STORAGE_DOMAIN", "")
+    return get_live_env_var("STORAGE_DOMAIN")
 
 
 def rabbitmq_domain() -> str:
-    return os.getenv("RABBITMQ_DOMAIN", "")
+    return get_live_env_var("RABBITMQ_DOMAIN")
 
 
 def system_domains() -> dict:
     """{env-переменная в нижнем регистре: домен} — для /api/domains/status."""
-    return {env.lower(): os.getenv(env, "") for env, _, _ in SYSTEM_SERVICES}
+    return {env.lower(): get_live_env_var(env) for env, _, _ in SYSTEM_SERVICES}
 
 
 def timeweb_dns_token() -> str:
-    return os.getenv("TIMEWEB_DNS_API_TOKEN", "")
+    return get_live_env_var("TIMEWEB_DNS_API_TOKEN")
 
 
 def cloudflare_dns_token() -> str:
-    return os.getenv("CLOUDFLARE_DNS_API_TOKEN", "")
+    return get_live_env_var("CLOUDFLARE_DNS_API_TOKEN")
 
 
 # Имя провайдера здесь — это имя плагина Caddy (caddy-dns/<name>), поэтому
@@ -186,7 +267,7 @@ def system_domain_entries() -> list:
     provider, token = dns_provider()
     entries = []
     for env, upstream, _label in SYSTEM_SERVICES:
-        entry = _system_entry(os.getenv(env, ""), upstream, token, provider)
+        entry = _system_entry(get_live_env_var(env), upstream, token, provider)
         if entry:
             entries.append(entry)
     return entries
@@ -877,3 +958,95 @@ def stop_caddy(docker_client):
         return {"status": "stopped"}
     except docker.errors.NotFound:
         return {"status": "absent"}
+
+
+def sync_system_domains_dns(db) -> dict:
+    """Создаёт/обновляет A-записи для служебных доменов установки (PANEL_DOMAIN,
+    MAIL_DOMAIN, STORAGE_DOMAIN, RABBITMQ_DOMAIN), импортирует зоны и записи в
+    локальный реестр dns_manager и переприменяет конфиг Caddy."""
+    from app.services import dns_api
+
+    steps = []
+    errors = []
+    zones_imported = 0
+    records_imported = 0
+    target_ip = host_ip()
+    sys_doms = [
+        (env, label, get_live_env_var(env).strip().lower().rstrip("."))
+        for env, _upstream, label in SYSTEM_SERVICES
+    ]
+    configured_sys = [(env, label, dom) for env, label, dom in sys_doms if dom]
+
+    provider_client = dns_api.configured_provider()
+    if provider_client and target_ip:
+        for _env, label, dom in configured_sys:
+            try:
+                ok, msg = provider_client.upsert(dom, "A", target_ip)
+                if ok:
+                    steps.append(f"{msg} ({label} → {target_ip})")
+                else:
+                    errors.append(msg)
+            except Exception as err:
+                errors.append(f"{dom}: {err}")
+
+    # Импортируем все доступные зоны и записи в dns_manager, чтобы домены
+    # установки сразу отображались во вкладке «DNS-зоны (Timeweb)».
+    try:
+        from dns_manager.domain.models import DnsZoneEntity, SyncReport, SyncStatus, TriggerType
+        from dns_manager.infrastructure.sa_repositories import (
+            ProviderConfigRepository,
+            RecordRepository,
+            SyncResultRepository,
+            ZoneRepository,
+        )
+        from dns_manager.providers.factory import DnsProviderFactory
+
+        p_repo = ProviderConfigRepository(db)
+        active_cfg = p_repo.get_active()
+        if active_cfg and active_cfg.token:
+            dm_prov = DnsProviderFactory.create(active_cfg)
+            remote_zones = dm_prov.zones()
+            z_repo = ZoneRepository(db)
+            r_repo = RecordRepository(db)
+            sr_repo = SyncResultRepository(db)
+            for zname in remote_zones:
+                z_ent = z_repo.get_by_name(zname)
+                if z_ent is None:
+                    z_ent = z_repo.save(
+                        DnsZoneEntity(
+                            name=zname,
+                            connection_id=active_cfg.id,
+                            auto_sync=True,
+                            sync_interval_min=15,
+                            last_sync_status=SyncStatus.SYNCED.value,
+                        )
+                    )
+                    zones_imported += 1
+                for rem_rec in dm_prov.list_records(zname):
+                    r_repo.save_synced_record(z_ent.id, rem_rec, SyncStatus.SYNCED.value)
+                    records_imported += 1
+                z_repo.mark_synced(z_ent.id, SyncStatus.SYNCED.value)
+                sr_repo.save_report(
+                    z_ent.id,
+                    SyncReport(
+                        zone_name=zname,
+                        trigger_type=TriggerType.EVENT.value,
+                        status="success",
+                        http_status=200,
+                        summary={"trigger": "system_domains_sync"},
+                    ),
+                )
+    except Exception as mirror_err:
+        logger.warning(f"Синхронизация зон dns_manager: {mirror_err}")
+        if not provider_client:
+            errors.append(str(mirror_err))
+
+    caddy_res = apply_config(db)
+    return {
+        "ok": len(errors) == 0,
+        "steps": steps,
+        "errors": errors,
+        "zones_imported": zones_imported,
+        "records_imported": records_imported,
+        "caddy": caddy_res,
+    }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Globe, Plus, RefreshCw, Trash2, Edit3, Shield, Bell, CheckCircle2,
   AlertTriangle, XCircle, Key, Clock, ScrollText, Users, X, ExternalLink, Search
@@ -54,7 +54,9 @@ export default function DnsManagerPanel() {
   });
   const [fieldErrors, setFieldErrors] = useState({});
 
+  const tokenInputRef = useRef(null);
   const [providerForm, setProviderForm] = useState({
+    id: null,
     name: 'Timeweb Cloud Основной',
     provider_type: 'timeweb',
     token: '',
@@ -120,7 +122,48 @@ export default function DnsManagerPanel() {
   const loadProviders = async () => {
     if (!hasPerm('manage_providers')) return;
     const res = await fetch('/api/dns-zones/providers', { headers: authHeaders() });
-    if (res.ok) setProviders(await res.json());
+    if (res.ok) {
+      const list = await res.json();
+      setProviders(list);
+      if (list.length > 0 && providerForm.id === null) {
+        const active = list.find(item => item.is_active) || list[0];
+        setProviderForm(prev => ({
+          ...prev,
+          id: active.id,
+          name: active.name,
+          provider_type: active.provider_type,
+          timeout_sec: active.timeout_sec,
+          max_retries: active.max_retries,
+          is_active: active.is_active,
+        }));
+      }
+    }
+  };
+
+  const selectProviderForEdit = (p) => {
+    setProviderForm({
+      id: p.id,
+      name: p.name,
+      provider_type: p.provider_type,
+      token: '',
+      timeout_sec: p.timeout_sec,
+      max_retries: p.max_retries,
+      is_active: p.is_active,
+    });
+    setTimeout(() => tokenInputRef.current?.focus(), 50);
+  };
+
+  const resetProviderFormToNew = () => {
+    setProviderForm({
+      id: null,
+      name: 'Timeweb Cloud Основной',
+      provider_type: 'timeweb',
+      token: '',
+      timeout_sec: 10,
+      max_retries: 3,
+      is_active: true,
+    });
+    setTimeout(() => tokenInputRef.current?.focus(), 50);
   };
 
   const loadRoles = async () => {
@@ -383,11 +426,13 @@ export default function DnsManagerPanel() {
   const handleSaveProvider = async (e) => {
     e.preventDefault();
     setBusy(true);
+    const enteredNewToken = Boolean(providerForm.token && providerForm.token.trim());
     try {
       const res = await fetch('/api/dns-zones/providers', {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({
+          id: providerForm.id ?? null,
           name: providerForm.name,
           provider_type: providerForm.provider_type,
           token: providerForm.token,
@@ -398,11 +443,41 @@ export default function DnsManagerPanel() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Ошибка сохранения провайдера');
-      setProviderForm(prev => ({ ...prev, token: '' }));
-      setFlash({
-        type: 'success',
-        text: `Подключение «${data.name}» сохранено. API-токен зашифрован алгоритмом Fernet.`,
-      });
+      setProviderForm(prev => ({ ...prev, id: data.id, token: '' }));
+
+      let extraInfo = '';
+      if (data.env_synced) extraInfo += ' Файл .env обновлён.';
+      if (data.sync_summary?.steps?.length) {
+        extraInfo += ` Созданы A-записи служебных доменов (${data.sync_summary.steps.length}).`;
+      }
+      if (data.sync_summary?.zones_imported) {
+        extraInfo += ` Импортировано зон из аккаунта: ${data.sync_summary.zones_imported}.`;
+      }
+
+      if (enteredNewToken) {
+        const testRes = await fetch('/api/dns-zones/providers/test', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ connection_id: data.id }),
+        });
+        const testData = await testRes.json();
+        if (!testRes.ok) {
+          setFlash({
+            type: 'warning',
+            text: `Токен сохранён, но проверка API вернула ошибку: ${testData.detail || 'неизвестная ошибка'}`,
+          });
+        } else {
+          setFlash({
+            type: 'success',
+            text: `Токен «${data.name}» обновлён (Fernet) и проверен: доступно зон в аккаунте — ${testData.zones_count}.${extraInfo}`,
+          });
+        }
+      } else {
+        setFlash({
+          type: 'success',
+          text: `Подключение «${data.name}» сохранено. API-токен зашифрован алгоритмом Fernet.${extraInfo}`,
+        });
+      }
       await loadCore();
       await loadProviders();
     } catch (err) {
@@ -966,8 +1041,15 @@ export default function DnsManagerPanel() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 {providers.map(p => (
-                  <div key={p.id} className="stat-box" style={{ gap: '10px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div
+                    key={p.id}
+                    className="stat-box"
+                    style={{
+                      gap: '10px',
+                      borderColor: providerForm.id === p.id ? 'var(--accent-primary)' : undefined,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                       <span style={{ fontWeight: 700, color: 'var(--text-heading)' }}>{p.name} ({p.provider_type})</span>
                       {p.is_active && <span className="badge badge-success"><span className="status-dot" />Активно</span>}
                     </div>
@@ -977,13 +1059,22 @@ export default function DnsManagerPanel() {
                         {p.timeout_sec} с · повторов: {p.max_retries}
                       </span>
                     </div>
-                    <div>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                       <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={busy}
+                        onClick={() => selectProviderForEdit(p)}
+                      >
+                        <Edit3 size={14} /> Изменить токен
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
                         disabled={busy}
                         onClick={() => handleTestProvider(p.id)}
                       >
-                        <Shield size={14} /> Проверить связь с Timeweb
+                        <Shield size={14} /> Проверить связь
                       </button>
                     </div>
                   </div>
@@ -993,7 +1084,19 @@ export default function DnsManagerPanel() {
           </div>
 
           <div className="glass-card">
-            <div className="section-title"><Key size={16} /> Настроить токен доступа провайдера</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+              <div className="section-title" style={{ marginBottom: 0 }}>
+                <Key size={16} /> {providerForm.id ? `Редактирование токена: ${providerForm.name}` : 'Новое подключение провайдера'}
+              </div>
+              {providerForm.id && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={resetProviderFormToNew}>
+                  <Plus size={14} /> Создать отдельное
+                </button>
+              )}
+            </div>
+            <p className="text-muted" style={{ fontSize: '0.82rem', marginBottom: '14px' }}>
+              При сохранении нового токена для активного подключения автоматически обновляются и зашифрованное хранилище PostgreSQL (Fernet), и переменная <code>TIMEWEB_DNS_API_TOKEN</code> в <code>.env</code>, а также подтягиваются ваши зоны и служебные домены установки.
+            </p>
             <form onSubmit={handleSaveProvider}>
               <div className="input-group">
                 <label className="input-label">Название подключения</label>
@@ -1020,11 +1123,12 @@ export default function DnsManagerPanel() {
                 </select>
               </div>
               <div className="input-group">
-                <label className="input-label">API-токен Timeweb Cloud (шифруется Fernet в PostgreSQL)</label>
+                <label className="input-label">API-токен Timeweb Cloud (шифруется Fernet в PostgreSQL + обновляет .env)</label>
                 <input
+                  ref={tokenInputRef}
                   type="password"
                   className="form-control"
-                  placeholder="Введите новый Bearer-токен (пусто — оставить текущий)..."
+                  placeholder={providerForm.id ? 'Вставьте новый API-токен (пусто — оставить прежний)...' : 'Вставьте API-токен провайдера...'}
                   value={providerForm.token}
                   onChange={e => setProviderForm({ ...providerForm, token: e.target.value })}
                 />
@@ -1054,7 +1158,7 @@ export default function DnsManagerPanel() {
                 </div>
               </div>
               <button type="submit" className="btn btn-primary" disabled={busy}>
-                Сохранить подключение
+                {providerForm.id ? 'Обновить токен и синхронизировать' : 'Сохранить подключение'}
               </button>
             </form>
           </div>

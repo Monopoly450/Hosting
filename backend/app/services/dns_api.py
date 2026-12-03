@@ -224,11 +224,13 @@ class TimewebDns(DnsProvider):
 # ------------------------------ Выбор провайдера -----------------------------
 
 def cloudflare_token() -> str:
-    return os.getenv("CLOUDFLARE_DNS_API_TOKEN", "")
+    from app.services.domains import get_live_env_var
+    return get_live_env_var("CLOUDFLARE_DNS_API_TOKEN")
 
 
 def timeweb_token() -> str:
-    return os.getenv("TIMEWEB_DNS_API_TOKEN", "")
+    from app.services.domains import get_live_env_var
+    return get_live_env_var("TIMEWEB_DNS_API_TOKEN")
 
 
 def configured_provider() -> Optional[DnsProvider]:

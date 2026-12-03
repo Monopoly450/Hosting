@@ -431,12 +431,28 @@ if DJANGO_ORM_AVAILABLE:
             svc = self.get_service()
             ctx["connections"] = svc.provider_repo.list_all()
             ctx["available_providers"] = DnsProviderFactory.available_providers()
-            ctx["form"] = TimewebConnectionForm()
+            edit_id = self.request.GET.get("edit")
+            editing_cfg = svc.provider_repo.get_by_id(int(edit_id)) if edit_id and edit_id.isdigit() else None
+            ctx["editing_cfg"] = editing_cfg
+            if editing_cfg:
+                ctx["form"] = TimewebConnectionForm(
+                    initial={
+                        "name": editing_cfg.name,
+                        "provider_type": editing_cfg.provider_type,
+                        "timeout_sec": editing_cfg.timeout_sec,
+                        "max_retries": editing_cfg.max_retries,
+                        "is_active": editing_cfg.is_active,
+                    }
+                )
+            else:
+                ctx["form"] = TimewebConnectionForm()
             return ctx
 
         def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
             svc = self.get_service()
             form = TimewebConnectionForm(request.POST)
+            raw_cid = (request.POST.get("config_id") or "").strip()
+            config_id = int(raw_cid) if raw_cid.isdigit() else None
             if not form.is_valid():
                 messages.error(request, "Проверьте параметры подключения к провайдеру.")
                 return render(
@@ -445,19 +461,31 @@ if DJANGO_ORM_AVAILABLE:
                     {
                         "connections": svc.provider_repo.list_all(),
                         "available_providers": DnsProviderFactory.available_providers(),
+                        "editing_cfg": svc.provider_repo.get_by_id(config_id) if config_id else None,
                         "form": form,
                     },
                     status=400,
                 )
+            clean_tok = "".join((form.cleaned_data.get("token") or "").split())
             saved = svc.save_provider_config(
                 self.get_actor(),
+                config_id=config_id,
                 name=form.cleaned_data["name"],
                 provider_type=form.cleaned_data["provider_type"],
-                token=form.cleaned_data.get("token", ""),
+                token=clean_tok,
                 timeout_sec=form.cleaned_data["timeout_sec"],
                 max_retries=form.cleaned_data["max_retries"],
                 is_active=form.cleaned_data["is_active"],
             )
+            if saved.is_active and clean_tok:
+                try:
+                    import os
+                    from app.services import domains as dsvc
+                    if os.path.isfile(dsvc.REPO_ENV_PATH):
+                        env_key = "CLOUDFLARE_DNS_API_TOKEN" if saved.provider_type == "cloudflare" else "TIMEWEB_DNS_API_TOKEN"
+                        dsvc.update_repo_env_vars({env_key: clean_tok})
+                except Exception:
+                    pass
             messages.success(
                 request,
                 f"Подключение «{saved.name}» сохранено (токен зашифрован Fernet).",

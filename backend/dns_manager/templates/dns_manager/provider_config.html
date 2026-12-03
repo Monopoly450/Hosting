@@ -16,8 +16,9 @@
           <td><code>{{ c.masked_token }}</code></td>
           <td class="mono">{{ c.timeout_sec }} с · {{ c.max_retries }} попыток</td>
           <td>{% if c.is_active %}<span class="badge badge-synced">Активно</span>{% else %}<span class="badge badge-pending">Выключено</span>{% endif %}</td>
-          <td style="text-align:right;">
-            <form method="post" action="{% url 'dns_provider_test' %}" style="margin:0;">
+          <td style="text-align:right; white-space:nowrap;">
+            <a href="{% url 'dns_provider_config' %}?edit={{ c.id }}" class="btn btn-secondary btn-sm" style="margin-right:6px;">Редактировать токен</a>
+            <form method="post" action="{% url 'dns_provider_test' %}" style="margin:0; display:inline;">
               {% csrf_token %}
               <input type="hidden" name="connection_id" value="{{ c.id }}">
               <button type="submit" class="btn btn-secondary btn-sm">Проверить связь</button>
@@ -33,11 +34,17 @@
 </div>
 
 <div class="glass-card" style="max-width:600px;">
-  <div class="section-title">Настроить подключение и токен Timeweb</div>
-  <form method="post">
+  <div class="section-title">
+    {% if editing_cfg %}Редактировать токен: {{ editing_cfg.name }}{% else %}Настроить подключение и токен Timeweb{% endif %}
+  </div>
+  <form method="post" action="{% url 'dns_provider_config' %}">
     {% csrf_token %}
+    {% if editing_cfg %}<input type="hidden" name="config_id" value="{{ editing_cfg.id }}">{% endif %}
     {{ form.as_p }}
-    <button type="submit">Сохранить подключение</button>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <button type="submit">{% if editing_cfg %}Обновить токен и подключение{% else %}Сохранить подключение{% endif %}</button>
+      {% if editing_cfg %}<a href="{% url 'dns_provider_config' %}" class="btn btn-secondary btn-sm">Отмена</a>{% endif %}
+    </div>
   </form>
 </div>
 {% endblock %}
