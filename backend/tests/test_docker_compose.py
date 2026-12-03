@@ -133,6 +133,8 @@ def test_python311_annotations_and_systemd_working_dir():
     assert "systemctl reset-failed dnsmasq" in install_src
     assert "/etc/systemd/resolved.conf.d/aegis-dns.conf" in install_src
     assert 'docker compose pull "$pull_svc"' in install_src
+    assert 'wait_crd_ready "kubevirts.kubevirt.io"' in install_src
+    assert 'wait_crd_ready "cdis.cdi.kubevirt.io"' in install_src
 
     builtins_set = set(dir(__import__("builtins")))
     errors = []

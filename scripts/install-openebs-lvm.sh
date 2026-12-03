@@ -325,6 +325,10 @@ EOF
 # Filesystem — это реальный volumeMode DataVolume-шаблонов Linux,
 # Windows и ISO этой панели. Клон между Block и Filesystem CDI не делает.
 log "Настройка StorageProfile для openebs-lvm..."
+for _ in {1..15}; do
+    kubectl get storageprofile openebs-lvm &>/dev/null && break
+    sleep 1
+done
 kubectl patch storageprofile openebs-lvm --type=merge -p \
   '{"spec": {"claimPropertySets": [{"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}]}}' \
   || log "StorageProfile openebs-lvm ещё не создан CDI — панель задаёт режимы явно, это не помешает."

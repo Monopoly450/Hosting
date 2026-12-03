@@ -845,6 +845,7 @@ prepare_dnsmasq_dhcp_config
 systemctl enable dnsmasq
 systemctl restart dnsmasq
 
+kubectl wait --for=condition=Established crd/network-attachment-definitions.k8s.cni.cncf.io --timeout=60s || true
 cat <<EOF | kubectl apply -f -
 apiVersion: "k8s.cni.cncf.io/v1"
 kind: NetworkAttachmentDefinition
@@ -865,17 +866,45 @@ log "Сеть ВМ настроена (статические IP через clou
 
 # ============================== 6. Снапшоты, KubeVirt, CDI ==============================
 
+wait_crd_ready() {
+    local crd_name="$1"
+    for _ in {1..30}; do
+        kubectl get "crd/${crd_name}" &>/dev/null && break
+        sleep 2
+    done
+    kubectl wait --for=condition=Established "crd/${crd_name}" --timeout=90s
+}
+
+apply_cr_with_retry() {
+    local manifest_file="$1"
+    local attempt
+    for attempt in 1 2 3 4 5 6; do
+        if kubectl apply -f "$manifest_file"; then
+            return 0
+        fi
+        warn "Ожидание регистрации схемы CRD в API-сервере (попытка ${attempt}/6)..."
+        rm -rf /root/.kube/cache/discovery /root/.kube/http-cache 2>/dev/null || true
+        sleep 3
+    done
+    kubectl apply -f "$manifest_file"
+}
+
 step "Установка KubeVirt, CDI и снапшотов"
 log "Установка VolumeSnapshot CRDs..."
 kubectl apply -f "$MANIFEST_DIR/snapshot.storage.k8s.io_volumesnapshotclasses.yaml" || true
 kubectl apply -f "$MANIFEST_DIR/snapshot.storage.k8s.io_volumesnapshotcontents.yaml" || true
 kubectl apply -f "$MANIFEST_DIR/snapshot.storage.k8s.io_volumesnapshots.yaml" || true
+wait_crd_ready "volumesnapshotclasses.snapshot.storage.k8s.io" || true
+wait_crd_ready "volumesnapshotcontents.snapshot.storage.k8s.io" || true
+wait_crd_ready "volumesnapshots.snapshot.storage.k8s.io" || true
 kubectl apply -f "$MANIFEST_DIR/rbac-snapshot-controller.yaml" || true
 kubectl apply -f "$MANIFEST_DIR/setup-snapshot-controller.yaml" || true
 
 log "Установка KubeVirt ${KUBEVIRT_VERSION}..."
 kubectl apply -f "$MANIFEST_DIR/kubevirt-operator.yaml"
-kubectl apply -f "$MANIFEST_DIR/kubevirt-cr.yaml"
+log "Ожидание готовности CRD kubevirts.kubevirt.io..."
+wait_crd_ready "kubevirts.kubevirt.io"
+apply_cr_with_retry "$MANIFEST_DIR/kubevirt-cr.yaml"
 
 if [ "$KVM_SUPPORTED" = false ]; then
     kubectl patch kubevirt kubevirt -n kubevirt --type merge -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true,"featureGates":["HotplugVolumes","DeclarativeHotplugVolumes","WorkloadSnapshots","Snapshot","VMExport"]}}}}'
@@ -900,7 +929,9 @@ done
 
 log "Установка CDI ${CDI_VERSION}..."
 kubectl apply -f "$MANIFEST_DIR/cdi-operator.yaml"
-kubectl apply -f "$MANIFEST_DIR/cdi-cr.yaml"
+log "Ожидание готовности CRD cdis.cdi.kubevirt.io..."
+wait_crd_ready "cdis.cdi.kubevirt.io"
+apply_cr_with_retry "$MANIFEST_DIR/cdi-cr.yaml"
 
 log "Ожидание готовности CDI..."
 kubectl rollout status deployment/cdi-operator -n cdi --timeout=120s
