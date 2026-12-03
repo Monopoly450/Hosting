@@ -125,6 +125,8 @@ def test_python311_annotations_and_systemd_working_dir():
     assert 'WorkingDirectory="' not in install_src
     assert "WorkingDirectory=${PROJECT_DIR}" in install_src
     assert 'source "${PROJECT_DIR}/.env"' not in install_src
+    assert "CONFIG_DIR=/etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new" in install_src
+    assert "port=0" in install_src
 
     builtins_set = set(dir(__import__("builtins")))
     errors = []

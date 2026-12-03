@@ -121,7 +121,38 @@ log "Активный сетевой интерфейс хоста: $ACTIVE_IFAC
 
 # ============================== 2. Пакеты и Docker ==============================
 
+prepare_dnsmasq_dhcp_config() {
+    mkdir -p /etc/dnsmasq.d
+    cat <<'EOF' > /etc/dnsmasq.d/aegis-dhcp.conf
+port=0
+interface=br-vms
+except-interface=lo
+bind-dynamic
+dhcp-range=172.20.0.231,172.20.0.250,12h
+dhcp-option=option:router,172.20.0.1
+dhcp-option=option:dns-server,8.8.8.8,1.1.1.1
+EOF
+    # В Ubuntu/Debian systemd-helper передаёт каталог /etc/dnsmasq.d в dnsmasq
+    # ТОЛЬКО если в /etc/default/dnsmasq задана переменная CONFIG_DIR.
+    # Без CONFIG_DIR файл aegis-dhcp.conf (с port=0) игнорируется и dnsmasq
+    # падает на занятом systemd-resolved порту 53.
+    cat <<'EOF' > /etc/default/dnsmasq
+ENABLED=1
+CONFIG_DIR=/etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new
+DNSMASQ_EXCEPT="lo"
+EOF
+    if [ -f /etc/dnsmasq.conf ]; then
+        sed -i 's|^conf-dir=/etc/dnsmasq.d|#conf-dir=/etc/dnsmasq.d|' /etc/dnsmasq.conf 2>/dev/null || true
+    fi
+}
+
 step "Установка системных пакетов"
+# Если предыдущий запуск прервался на полунастроенном пакете dnsmasq — лечим его
+# конфиг ДО первого вызова apt-get, иначе dpkg повторит старт со старым конфигом.
+if [ -f /etc/default/dnsmasq ] || dpkg -s dnsmasq &>/dev/null; then
+    prepare_dnsmasq_dhcp_config
+    dpkg --configure -a || true
+fi
 apt-get update
 apt-get install -y curl iptables bridge-utils jq net-tools openssl nginx fail2ban whiptail lvm2 thin-provisioning-tools
 
@@ -681,29 +712,14 @@ log "Установка и настройка DHCP (dnsmasq) на br-vms..."
 # (172.20.0.30-229, см. compute_static_ip в backend/app/api/vms.py) — иначе
 # устройство, попросившее адрес по DHCP, могло бы получить тот же IP, что уже
 # статически прописан в cloud-init другой ВМ.
-# Прописываем port=0 ДО установки пакета, чтобы dnsmasq не занимал 53 порт
-# и не конфликтовал с systemd-resolved на Ubuntu 22.04/24.04.
-mkdir -p /etc/dnsmasq.d
-cat <<EOF > /etc/dnsmasq.d/aegis-dhcp.conf
-port=0
-interface=br-vms
-except-interface=lo
-bind-interfaces
-dhcp-range=172.20.0.231,172.20.0.250,12h
-dhcp-option=option:router,172.20.0.1
-dhcp-option=option:dns-server,8.8.8.8,1.1.1.1
-EOF
-if [ -f /etc/default/dnsmasq ]; then
-    grep -q '^DNSMASQ_EXCEPT=' /etc/default/dnsmasq && \
-        sed -i 's/^DNSMASQ_EXCEPT=.*/DNSMASQ_EXCEPT="lo"/' /etc/default/dnsmasq || \
-        echo 'DNSMASQ_EXCEPT="lo"' >> /etc/default/dnsmasq
-else
-    echo 'DNSMASQ_EXCEPT="lo"' > /etc/default/dnsmasq
-fi
-DEBIAN_FRONTEND=noninteractive apt-get install -y dnsmasq
-grep -q '^DNSMASQ_EXCEPT=' /etc/default/dnsmasq 2>/dev/null && \
-    sed -i 's/^DNSMASQ_EXCEPT=.*/DNSMASQ_EXCEPT="lo"/' /etc/default/dnsmasq || \
-    echo 'DNSMASQ_EXCEPT="lo"' >> /etc/default/dnsmasq
+# Прописываем port=0 и CONFIG_DIR ДО установки пакета, чтобы dnsmasq не занимал
+# 53 порт и не конфликтовал с systemd-resolved на Ubuntu 22.04/24.04.
+prepare_dnsmasq_dhcp_config
+DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    -o Dpkg::Options::="--force-confdef" \
+    -o Dpkg::Options::="--force-confold" \
+    dnsmasq
+prepare_dnsmasq_dhcp_config
 systemctl enable dnsmasq
 systemctl restart dnsmasq
 
@@ -909,6 +925,7 @@ fi
 # ============================== 9. Fail2Ban ==============================
 
 step "Настройка Fail2Ban"
+touch /var/log/auth.log 2>/dev/null || true
 JAIL_LOCAL="/etc/fail2ban/jail.local"
 cat <<EOT > "$JAIL_LOCAL"
 [DEFAULT]

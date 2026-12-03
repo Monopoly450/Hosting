@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 from typing import Any, Dict
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -72,8 +72,8 @@ def _parse_database_url() -> Dict[str, Any]:
     return {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": (parsed.path or "/aegis").lstrip("/"),
-        "USER": parsed.username or "postgres",
-        "PASSWORD": parsed.password or "",
+        "USER": unquote(parsed.username or "postgres"),
+        "PASSWORD": unquote(parsed.password or ""),
         "HOST": parsed.hostname or "localhost",
         "PORT": str(parsed.port or 5432),
     }
