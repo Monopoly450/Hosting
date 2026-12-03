@@ -48,6 +48,34 @@ window.fetch = async (url, options = {}) => {
   }
 };
 
+// Глобальный тактильный отклик (ripple-волна) на любые нажатия и выборы в интерфейсе
+if (typeof window !== 'undefined' && !window.__aegisRippleBound) {
+  window.__aegisRippleBound = true;
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.button && e.button !== 0) return;
+      const target = e.target?.closest?.(
+        '.btn:not(:disabled), .header-icon-btn:not(:disabled), .nav-item, .tab-btn, .filter-chip, .notif-seg-btn, .os-card, .custom-select-trigger:not(:disabled), .custom-select-option:not(.disabled)'
+      );
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const ripple = document.createElement('span');
+      ripple.className = 'aegis-click-ripple';
+      const size = Math.min(140, Math.max(rect.width, rect.height) * 1.15);
+      ripple.style.width = `${size}px`;
+      ripple.style.height = `${size}px`;
+      ripple.style.left = `${e.clientX - rect.left}px`;
+      ripple.style.top = `${e.clientY - rect.top}px`;
+      target.appendChild(ripple);
+      ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+      setTimeout(() => ripple.remove(), 550);
+    },
+    { passive: true }
+  );
+}
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <App />

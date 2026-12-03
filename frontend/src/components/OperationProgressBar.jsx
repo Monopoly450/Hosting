@@ -51,7 +51,7 @@ export default function OperationProgressBar({
         flexDirection: 'column',
         gap: compact ? '5px' : '7px',
         padding: compact ? 0 : '10px 12px',
-        borderRadius: compact ? 0 : '8px',
+        borderRadius: compact ? 0 : 'var(--radius-sm)',
         background: compact ? 'transparent' : 'var(--bg-surface-hover)',
         border: compact ? 'none' : '1px solid var(--border-subtle)',
         ...style,

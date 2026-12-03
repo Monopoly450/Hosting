@@ -429,7 +429,7 @@ export default function DeploymentsPanel() {
                                             style={{
                                                 width: '44px',
                                                 height: '44px',
-                                                borderRadius: '12px',
+                                                borderRadius: 'var(--radius-sm)',
                                                 flexShrink: 0,
                                                 background: isMarketplace(d)
                                                     ? 'rgba(16, 185, 129, 0.14)'
@@ -446,7 +446,7 @@ export default function DeploymentsPanel() {
                                                 {d.name}
                                             </div>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '3px', fontSize: '0.76rem' }}>
-                                                <span style={{ padding: '2px 8px', borderRadius: '999px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                                <span style={{ padding: '2px 8px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)', fontWeight: 600 }}>
                                                     {d.stack_label}
                                                 </span>
                                                 <span className="text-muted">порт {d.app_port}</span>
@@ -738,7 +738,7 @@ export default function DeploymentsPanel() {
                             </button>
                         </div>
 
-                        <div className="slide-over-body" style={{ flex: 1, padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                        <div key={consoleTab} className="slide-over-body tab-view-enter" style={{ flex: 1, padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
 
                             {/* OVERVIEW TAB */}
                             {consoleTab === 'overview' && (

@@ -204,11 +204,12 @@ export default function NotificationsBell() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     <div
                       style={{
-                        width: '38px',
-                        height: '38px',
-                        borderRadius: '10px',
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: 'var(--radius-sm)',
                         background: 'var(--accent-primary-light)',
                         color: 'var(--accent-primary)',
+                        border: '1px solid var(--sidebar-active-border)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -245,7 +246,7 @@ export default function NotificationsBell() {
                   >
                     <span>Все</span>
                     {unreadCount > 0 && (
-                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: 'var(--accent-primary)', color: '#fff', fontSize: '0.68rem' }}>
+                      <span style={{ padding: '1px 5px', borderRadius: '2px', background: 'var(--accent-primary)', color: '#fff', fontSize: '0.68rem' }}>
                         {unreadCount}
                       </span>
                     )}
@@ -258,7 +259,7 @@ export default function NotificationsBell() {
                     <Activity size={12} />
                     <span>Процессы</span>
                     {activeTasks.length > 0 && (
-                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: 'var(--accent-primary)', color: '#fff', fontSize: '0.68rem' }}>
+                      <span style={{ padding: '1px 5px', borderRadius: '2px', background: 'var(--accent-primary)', color: '#fff', fontSize: '0.68rem' }}>
                         {activeTasks.length}
                       </span>
                     )}
@@ -271,7 +272,7 @@ export default function NotificationsBell() {
                     <AlertTriangle size={12} />
                     <span>Ошибки</span>
                     {errorsCount > 0 && (
-                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: 'var(--status-danger)', color: '#fff', fontSize: '0.68rem' }}>
+                      <span style={{ padding: '1px 5px', borderRadius: '2px', background: 'var(--status-danger)', color: '#fff', fontSize: '0.68rem' }}>
                         {errorsCount}
                       </span>
                     )}
@@ -309,7 +310,7 @@ export default function NotificationsBell() {
               </div>
 
               {/* Drawer Body */}
-              <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div key={tab} className="tab-view-enter" style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 {/* Live Active Tasks Section (shown in 'all' when non-empty, or always in 'active') */}
                 {(tab === 'active' || (tab === 'all' && activeTasks.length > 0)) && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -319,7 +320,7 @@ export default function NotificationsBell() {
                       </span>
                     </div>
                     {activeTasks.length === 0 ? (
-                      <div style={{ padding: '36px 16px', textAlign: 'center', color: 'var(--text-muted)', borderRadius: '12px', border: '1px dashed var(--border-default)' }}>
+                      <div style={{ padding: '36px 16px', textAlign: 'center', color: 'var(--text-muted)', borderRadius: 'var(--radius-sm)', border: '1px dashed var(--border-default)' }}>
                         <CheckCircle2 size={32} style={{ opacity: 0.45, marginBottom: '8px', color: 'var(--status-success)' }} />
                         <div style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Нет фоновых задач в процессе</div>
                         <div style={{ fontSize: '0.76rem', marginTop: '3px' }}>Все виртуальные машины, диски и деплои в стабильном состоянии.</div>
@@ -330,7 +331,7 @@ export default function NotificationsBell() {
                           key={t.id}
                           style={{
                             padding: '12px 14px',
-                            borderRadius: '12px',
+                            borderRadius: 'var(--radius-sm)',
                             border: '1px solid rgba(255, 92, 0, 0.28)',
                             background: 'var(--gradient-accent-soft)',
                             display: 'flex',
@@ -342,7 +343,7 @@ export default function NotificationsBell() {
                             <span style={{ fontWeight: 700, fontSize: '0.84rem', color: 'var(--text-heading)' }}>
                               {t.title}
                             </span>
-                            <span style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', padding: '2px 7px', borderRadius: '999px', background: 'var(--bg-surface)', color: 'var(--accent-primary)', border: '1px solid var(--border-subtle)' }}>
+                            <span style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', padding: '2px 6px', borderRadius: '2px', background: 'var(--bg-surface)', color: 'var(--accent-primary)', border: '1px solid var(--border-subtle)' }}>
                               {CATEGORY_LABELS[t.category] || 'Процесс'}
                             </span>
                           </div>
@@ -400,7 +401,7 @@ export default function NotificationsBell() {
                                 style={{
                                   width: '32px',
                                   height: '32px',
-                                  borderRadius: '9px',
+                                  borderRadius: 'var(--radius-sm)',
                                   background: bg,
                                   color,
                                   display: 'flex',
@@ -441,7 +442,7 @@ export default function NotificationsBell() {
                                     style={{
                                       marginTop: '10px',
                                       padding: '12px',
-                                      borderRadius: '10px',
+                                      borderRadius: 'var(--radius-sm)',
                                       background: 'var(--terminal-bg)',
                                       border: '1px solid var(--terminal-border)',
                                       fontSize: '0.75rem',
@@ -523,13 +524,13 @@ export default function NotificationsBell() {
                   style={{
                     background: 'var(--bg-surface)',
                     border: '1px solid var(--border-default)',
-                    borderRadius: '12px',
+                    borderRadius: 'var(--radius-sm)',
                     padding: '12px 14px 15px',
                     display: 'flex',
                     alignItems: 'flex-start',
                     gap: '10px',
                     pointerEvents: 'auto',
-                    boxShadow: '0 14px 36px rgba(15, 23, 42, 0.22)',
+                    boxShadow: '0 10px 28px rgba(15, 23, 42, 0.18)',
                     position: 'relative',
                     overflow: 'hidden',
                     animation: 'fadeInUp 0.2s ease-out',
@@ -539,7 +540,7 @@ export default function NotificationsBell() {
                     style={{
                       width: '30px',
                       height: '30px',
-                      borderRadius: '8px',
+                      borderRadius: 'var(--radius-sm)',
                       background: bg,
                       color,
                       display: 'flex',

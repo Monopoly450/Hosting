@@ -579,7 +579,6 @@ body.resizing-sidebar * { cursor: col-resize !important; }
      чем такая же кнопка на <button> рядом. */
   text-decoration: none;
 }
-.btn:active { transform: none; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .btn-primary {
@@ -839,13 +838,13 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   width: 100%;
   height: 6px;
   background-color: var(--bg-surface-active);
-  border-radius: 999px;
+  border-radius: 2px;
   overflow: hidden;
   position: relative;
 }
 .progress-fill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: 2px;
   transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
   background: linear-gradient(90deg, #FF5C00 0%, #FF8533 100%);
   position: relative;
@@ -880,7 +879,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   to { width: 0%; }
 }
 
-/* Header Action Buttons (Notifications Bell & Theme Switcher) */
+/* Header Action Buttons (Notifications Bell & Theme Switcher — строгие прямые углы) */
 .header-icon-wrap {
   position: relative;
   display: inline-flex;
@@ -891,7 +890,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   width: 38px;
   height: 38px;
   padding: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
@@ -899,27 +898,44 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
-  overflow: visible;
+  position: relative;
+  overflow: hidden;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .header-icon-btn:hover {
   background: var(--bg-surface-hover);
   border-color: var(--border-hover);
   color: var(--accent-primary);
+  transform: translateY(-1px);
+}
+.header-icon-btn:active {
+  transform: scale(0.93);
 }
 .header-icon-btn.active {
   background: var(--accent-primary-light);
   border-color: var(--sidebar-active-border);
   color: var(--accent-primary);
 }
+.theme-icon-spin {
+  display: inline-flex;
+  animation: themeIconSwap 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes themeIconSwap {
+  from { opacity: 0; transform: rotate(-75deg) scale(0.72); }
+  to { opacity: 1; transform: rotate(0deg) scale(1); }
+}
 .notif-badge-pill {
   position: absolute;
   top: -5px;
   right: -5px;
-  min-width: 19px;
-  height: 19px;
-  padding: 0 5px;
-  border-radius: 999px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 2px;
   background: #EF4444;
   color: #FFFFFF;
   border: 2px solid var(--bg-surface);
@@ -931,14 +947,15 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   justify-content: center;
   pointer-events: none;
   z-index: 3;
+  animation: selectPop 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .notif-active-dot {
   position: absolute;
   top: -3px;
   right: -3px;
-  width: 11px;
-  height: 11px;
-  border-radius: 999px;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
   background: var(--accent-primary);
   border: 2px solid var(--bg-surface);
   pointer-events: none;
@@ -964,26 +981,27 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   transition: width 0.28s ease-out, opacity 0.25s ease;
 }
 
-/* Notification Drawer ("Шторка уведомлений") */
+/* Notification Drawer ("Шторка уведомлений" — строгие прямые углы, встык как slide-over) */
 .notif-drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   z-index: 1400;
   animation: fadeIn 0.18s ease-out;
 }
 .notif-drawer-sheet {
   position: fixed;
-  top: 12px;
-  right: 12px;
-  bottom: 12px;
-  width: min(448px, calc(100vw - 24px));
+  top: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  width: min(450px, 100vw);
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: 16px;
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.26);
+  border-left: 1px solid var(--border-default);
+  border-radius: 0;
+  box-shadow: -16px 0 48px rgba(15, 23, 42, 0.18);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -994,50 +1012,68 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
-  padding: 4px;
-  border-radius: 10px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
   background: var(--bg-body);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-default);
 }
 .notif-seg-btn {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: 0.76rem;
   font-weight: 600;
-  padding: 6px 8px;
-  border-radius: 7px;
+  padding: 7px 8px;
+  border-radius: 2px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  position: relative;
+  overflow: hidden;
+  transition:
+    background 150ms ease,
+    color 150ms ease,
+    border-color 150ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .notif-seg-btn:hover {
   color: var(--text-heading);
+  background: var(--bg-surface-hover);
+}
+.notif-seg-btn:active {
+  transform: scale(0.96);
 }
 .notif-seg-btn.active {
   background: var(--bg-surface);
   color: var(--text-heading);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  border-color: var(--border-default);
+  animation: selectPop 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .notif-card-item {
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   padding: 12px 14px;
-  transition: border-color var(--transition-fast), background var(--transition-fast);
+  transition:
+    border-color 160ms ease,
+    background 160ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
   position: relative;
   overflow: hidden;
 }
 .notif-card-item:hover {
   border-color: var(--border-hover);
+  transform: translateX(-2px);
+}
+.notif-card-item:active {
+  transform: scale(0.99);
 }
 .notif-card-item.unread {
   background: var(--gradient-accent-soft);
-  border-color: rgba(255, 92, 0, 0.24);
+  border-color: rgba(255, 92, 0, 0.28);
 }
 .notif-card-item.unread::before {
   content: '';
@@ -1050,7 +1086,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 }
 .notif-card-item.level-error.unread {
   background: rgba(239, 68, 68, 0.05);
-  border-color: rgba(239, 68, 68, 0.3);
+  border-color: rgba(239, 68, 68, 0.32);
 }
 .notif-card-item.level-error.unread::before {
   background: var(--status-danger);
@@ -1759,6 +1795,317 @@ font { background-color: transparent !important; }
 .status-badge.stopped .status-dot { background: var(--status-danger); }
 
 .btn-icon-only { padding: 8px; min-width: auto; }
+
+/* =====================================================================
+   Global Interactive Tactile & Selection Animations
+   ===================================================================== */
+
+/* Smooth theme surface transition */
+body,
+.sidebar,
+.top-header,
+.glass-card,
+.card,
+.modal-content,
+.slide-over-content,
+.notif-drawer-sheet,
+.form-control {
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 160ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms ease;
+}
+
+/* View / Tab Page Entrance */
+.tab-view-enter {
+  animation: tabViewEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes tabViewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes selectPop {
+  0% { transform: scale(0.95); }
+  55% { transform: scale(1.025); }
+  100% { transform: scale(1); }
+}
+
+@keyframes optionSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scaleY(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+@keyframes clickRippleWave {
+  from {
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0.36;
+  }
+  to {
+    transform: translate(-50%, -50%) scale(2.6);
+    opacity: 0;
+  }
+}
+
+.aegis-click-ripple {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  background: currentColor;
+  width: 84px;
+  height: 84px;
+  animation: clickRippleWave 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  z-index: 1;
+}
+
+/* Buttons: tactile hover & spring press */
+.btn {
+  transition:
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
+}
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.96) translateY(0.5px);
+}
+.btn-icon,
+.btn-close,
+.btn-menu {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.btn-icon:hover:not(:disabled),
+.btn-close:hover:not(:disabled) {
+  transform: scale(1.06);
+}
+.btn-icon:active:not(:disabled),
+.btn-close:active:not(:disabled),
+.btn-menu:active:not(:disabled) {
+  transform: scale(0.91);
+}
+
+/* Sidebar Navigation: smooth hover slide, active indicator bar, and press */
+.nav-item {
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-left 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nav-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  background: var(--accent-primary);
+  transform: scaleY(0);
+  transform-origin: center;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nav-item:hover:not(.active) {
+  transform: translateX(3px);
+}
+.nav-item:active {
+  transform: scale(0.975);
+}
+.nav-item.active {
+  animation: selectPop 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nav-item.active::before {
+  transform: scaleY(1);
+}
+.nav-item svg {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease, opacity 150ms ease;
+}
+.nav-item:hover svg,
+.nav-item.active svg {
+  transform: scale(1.08);
+}
+
+/* Inner Tabs (.tab-btn) */
+.tab-btn {
+  position: relative;
+  overflow: hidden;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.tab-btn:hover {
+  color: var(--text-heading) !important;
+  background-color: rgba(255, 92, 0, 0.05) !important;
+}
+.tab-btn:active {
+  transform: scale(0.96);
+}
+.tab-btn.active {
+  animation: selectPop 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Filter Chips, Facets & Selectable Cards */
+.filter-chip {
+  position: relative;
+  overflow: hidden;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.filter-chip:hover {
+  transform: translateY(-1px);
+}
+.filter-chip:active {
+  transform: scale(0.95);
+}
+.filter-chip.active {
+  animation: selectPop 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.os-card {
+  overflow: hidden;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms ease;
+}
+.os-card:hover {
+  transform: translateY(-2px);
+}
+.os-card:active {
+  transform: scale(0.97);
+}
+.os-card.selected {
+  animation: selectPop 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: inset 0 0 0 1px var(--accent-primary);
+}
+.os-card.selected::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 20px 20px 0;
+  border-color: transparent var(--accent-primary) transparent transparent;
+}
+
+/* Interactive Cards & Tiles */
+.glass-card.interactive,
+.app-card,
+.connect-tile,
+.stat-box {
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+.glass-card.interactive:hover,
+.connect-tile:hover {
+  transform: translateY(-2px);
+}
+.glass-card.interactive:active,
+.app-card:active,
+.connect-tile:active {
+  transform: scale(0.99);
+}
+
+/* Custom Select Dropdown & Options */
+.custom-select-trigger {
+  position: relative;
+  overflow: hidden;
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    background-color 150ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.custom-select-trigger:hover:not(:disabled) {
+  border-color: var(--border-hover);
+}
+.custom-select-trigger:active:not(:disabled) {
+  transform: scale(0.99);
+}
+.custom-select-trigger.is-open {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px var(--accent-primary-light);
+}
+.custom-select-options {
+  transform-origin: top center;
+  animation: optionSlideIn 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.custom-select-option {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  transition:
+    background-color 130ms ease,
+    color 130ms ease,
+    padding-left 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 110ms ease;
+}
+.custom-select-option:hover:not(.selected) {
+  padding-left: 16px;
+}
+.custom-select-option:active {
+  transform: scale(0.985);
+}
+
+/* Checkboxes, Facets & Table Rows */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+  transition: transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+input[type="checkbox"]:active,
+input[type="radio"]:active {
+  transform: scale(0.86);
+}
+input[type="checkbox"]:checked,
+input[type="radio"]:checked {
+  animation: selectPop 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vm-facet-item:active {
+  transform: scale(0.98);
+}
+.table tbody tr {
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+.table tbody tr[style*="cursor: pointer"]:active {
+  background-color: var(--bg-surface-active);
+}
 
 /* Pulse animation for provisioning badges */
 .animate-pulse { animation: badgePulse 1.6s ease-in-out infinite; }

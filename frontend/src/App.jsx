@@ -960,13 +960,16 @@ const App = () => {
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               title="Переключить тему"
             >
-              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+              <span key={theme} className="theme-icon-spin">
+                {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+              </span>
             </button>
           </div>
           </div>
         </header>
 
         <main className="content-container">
+          <div key={selectedVMDetailName ? `vm-detail-${selectedVMDetailName}` : `tab-${activeTab}`} className="tab-view-enter">
           
           {selectedVMDetailName ? (
             /* VM Detail Page View */
@@ -1123,6 +1126,7 @@ const App = () => {
           ) : activeTab === 'users' ? (
             <UsersAdminPanel apiToken={localStorage.getItem('aegis_admin_token')} apiUrl={window.location.origin} />
           ) : null}
+          </div>
 
         </main>
       </div>
