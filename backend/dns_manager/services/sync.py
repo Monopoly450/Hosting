@@ -83,13 +83,14 @@ class ZoneDiffCalculator:
                 to_create.append(loc)
 
         # 3. Удалённые локально записи, оставшиеся на стороне Timeweb
-        # (временные ACME DNS-01 записи _acme-challenge не трогаем при фоновой сверке,
-        # чтобы не прервать выпуск сертификата Caddy)
+        # (временные ACME DNS-01 записи _acme-challenge / _aegis-challenge не трогаем
+        # при фоновой сверке, чтобы не прервать выпуск сертификата Caddy)
         to_delete: List[DnsRecord] = [
             rem
             for idx, rem in enumerate(remote_records)
             if idx not in matched_remote_indices
             and not rem.subdomain.startswith("_acme-challenge")
+            and not rem.subdomain.startswith("_aegis-challenge")
         ]
 
         return ZoneDiff(
@@ -218,8 +219,25 @@ class DnsSyncService:
                         status="success",
                     )
 
+            protected_fqdns = set()
+            try:
+                from app.services import domains as _dsvc_prot
+                protected_fqdns = {
+                    v.strip().lower().rstrip(".")
+                    for v in _dsvc_prot.system_domains().values()
+                    if v and v.strip()
+                }
+            except Exception:
+                pass
+
+            unchanged_list = list(diff.unchanged)
             if reconcile_remote_Deletions:
                 for rem_del in diff.to_delete:
+                    if rem_del.fqdn in protected_fqdns:
+                        if self._record_repo is not None and zone.id is not None:
+                            self._record_repo.save_synced_record(zone.id, rem_del, SyncStatus.SYNCED.value)
+                        unchanged_list.append(rem_del)
+                        continue
                     if rem_del.remote_id:
                         provider.delete_record(zone.name, rem_del.remote_id)
                         total_attempts += max(1, provider.last_attempts) - 1
@@ -237,7 +255,7 @@ class DnsSyncService:
                                 status="success",
                             )
 
-            for unch in diff.unchanged:
+            for unch in unchanged_list:
                 if self._record_repo is not None and zone.id is not None:
                     self._record_repo.save_synced_record(zone.id, unch, SyncStatus.SYNCED.value)
 
@@ -246,7 +264,7 @@ class DnsSyncService:
                 "created": created_cnt,
                 "updated": updated_cnt,
                 "deleted": deleted_cnt,
-                "unchanged": len(diff.unchanged),
+                "unchanged": len(unchanged_list),
             }
             report = SyncReport(
                 zone_name=zone.name,
@@ -255,7 +273,7 @@ class DnsSyncService:
                 created_cnt=created_cnt,
                 updated_cnt=updated_cnt,
                 deleted_cnt=deleted_cnt,
-                unchanged_cnt=len(diff.unchanged),
+                unchanged_cnt=len(unchanged_list),
                 attempts=max(1, total_attempts),
                 http_status=200,
                 duration_ms=duration_ms,

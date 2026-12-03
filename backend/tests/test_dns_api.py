@@ -288,3 +288,25 @@ def test_timeweb_upsert_handles_nested_data_and_subdomain_registration():
     ok3, msg3 = tw.upsert("minio.byteburners.ru", "A", "192.168.31.26")
     assert ok3 is True and "актуальна" in msg3
     assert all(c[0] == "GET" for c in calls[before_len:])
+
+
+def test_timeweb_adapter_parses_fqdn_based_subdomain_records():
+    from dns_manager.providers.timeweb import TimewebDnsAdapter
+    from dns_manager.domain.models import RecordType
+
+    # Случай, когда Timeweb возвращает fqdn поддомена, а data.subdomain пустой
+    rec = TimewebDnsAdapter._parse_record(
+        "byteburners.ru",
+        {
+            "id": 999,
+            "type": "A",
+            "fqdn": "home.byteburners.ru",
+            "ttl": 600,
+            "data": {"value": "192.168.31.26", "subdomain": ""},
+        },
+    )
+    assert rec is not None
+    assert rec.rtype == RecordType.A
+    assert rec.subdomain == "home"
+    assert rec.fqdn == "home.byteburners.ru"
+    assert rec.value == "192.168.31.26"

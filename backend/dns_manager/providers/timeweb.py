@@ -1,6 +1,6 @@
 """Адаптер REST API провайдера Timeweb Cloud v1 (паттерн Adapter)."""
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from ..domain.exceptions import DnsProviderApiError, DnsZoneNotFoundError
@@ -152,13 +152,28 @@ class TimewebDnsAdapter(DnsProvider):
         sub_raw = nested.get("subdomain")
         if sub_raw is None:
             sub_raw = raw.get("subdomain")
-        subdomain = (str(sub_raw).strip().strip(".").lower() if sub_raw else "") or "@"
+        sub_part = str(sub_raw).strip().strip(".").lower() if sub_raw else ""
+
+        # В Timeweb API v1/v2 запись может нести базовое имя в raw["fqdn"]
+        # (например, "home.byteburners.ru" при пустом data.subdomain).
+        rec_fqdn = normalize_fqdn(str(raw.get("fqdn") or ""))
+        if rec_fqdn and rec_fqdn != zone_clean and rec_fqdn.endswith("." + zone_clean):
+            base_sub = rec_fqdn[: -(len(zone_clean) + 1)]
+            if sub_part and sub_part != "@":
+                if not sub_part.endswith("." + base_sub) and sub_part != base_sub:
+                    sub_part = f"{sub_part}.{base_sub}"
+            else:
+                sub_part = base_sub
+
+        subdomain = sub_part or "@"
         if subdomain == zone_clean:
             subdomain = "@"
         elif subdomain.endswith("." + zone_clean):
             subdomain = subdomain[: -(len(zone_clean) + 1)] or "@"
 
         value = nested.get("value")
+        if value is None:
+            value = nested.get("host")
         if value is None:
             value = raw.get("value") or ""
 
@@ -201,31 +216,130 @@ class TimewebDnsAdapter(DnsProvider):
             payload.setdefault("protocol", "_tcp" if "._tcp" in record.subdomain else "_udp")
         return payload
 
-    def list_records(self, zone: str) -> List[DnsRecord]:
-        zone_clean = normalize_fqdn(zone)
-        parsed: List[DnsRecord] = []
-        total_attempts = 0
+    def _collect_endpoint_records(self, zone_clean: str, path: str, *, allow_errors: bool = False) -> Tuple[List[DnsRecord], int]:
+        out: List[DnsRecord] = []
+        attempts = 0
         for page in range(self.MAX_PAGES):
-            payload = self._request(
-                "GET",
-                f"/domains/{zone_clean}/dns-records",
-                operation="list_records",
-                zone=zone_clean,
-                params={"limit": self.PER_PAGE, "offset": page * self.PER_PAGE},
-            ) or {}
-            total_attempts += self.last_attempts
-            items = payload.get("dns_records") or []
+            try:
+                payload = self._request(
+                    "GET",
+                    path,
+                    operation="list_records",
+                    zone=zone_clean,
+                    params={"limit": self.PER_PAGE, "offset": page * self.PER_PAGE},
+                    allow_404=allow_errors,
+                ) or {}
+            except Exception:
+                if allow_errors:
+                    break
+                raise
+            attempts += self.last_attempts
+            items = payload.get("dns_records")
+            if items is None:
+                items = payload.get("user_records") or []
             for item in items:
                 rec = self._parse_record(zone_clean, item)
                 if rec is not None:
-                    parsed.append(rec)
+                    out.append(rec)
             if len(items) < self.PER_PAGE:
                 break
+        return out, attempts
+
+    def list_records(self, zone: str) -> List[DnsRecord]:
+        zone_clean = normalize_fqdn(zone)
+        parsed, total_attempts = self._collect_endpoint_records(
+            zone_clean,
+            f"/domains/{zone_clean}/dns-records",
+            allow_errors=False,
+        )
+
+        # В боевом API Timeweb Cloud (/dns-records) отдаёт записи корня домена,
+        # тогда как записи всех поддоменов («Домен — Все») возвращаются в
+        # /user-records (как в libdns/timeweb) и/или у объектов поддоменов.
+        if self._transport is None:
+            seen_ids = {r.remote_id for r in parsed if r.remote_id}
+            seen_keys = {r.canonical_key() for r in parsed}
+
+            extra_user, _ = self._collect_endpoint_records(
+                zone_clean,
+                f"/domains/{zone_clean}/user-records",
+                allow_errors=True,
+            )
+            for rec in extra_user:
+                if (rec.remote_id and rec.remote_id in seen_ids) or rec.canonical_key() in seen_keys:
+                    continue
+                parsed.append(rec)
+                if rec.remote_id:
+                    seen_ids.add(rec.remote_id)
+                seen_keys.add(rec.canonical_key())
+
+            try:
+                dom_info = self._request(
+                    "GET",
+                    f"/domains/{zone_clean}",
+                    operation="get_domain",
+                    zone=zone_clean,
+                    allow_404=True,
+                ) or {}
+                dom_obj = dom_info.get("domain") if isinstance(dom_info.get("domain"), dict) else dom_info
+                subs = dom_obj.get("subdomains") if isinstance(dom_obj, dict) else []
+                for sub_item in subs or []:
+                    sub_fqdn = normalize_fqdn((sub_item or {}).get("fqdn") or "")
+                    if not sub_fqdn or sub_fqdn == zone_clean:
+                        continue
+                    sub_recs, _ = self._collect_endpoint_records(
+                        zone_clean,
+                        f"/domains/{sub_fqdn}/dns-records",
+                        allow_errors=True,
+                    )
+                    for srec in sub_recs:
+                        # Если у записи поддомена subdomain пришёл как "@", привязываем к имени поддомена
+                        if srec.subdomain == "@" and sub_fqdn.endswith("." + zone_clean):
+                            rel_sub = sub_fqdn[: -(len(zone_clean) + 1)]
+                            srec = DnsRecord(
+                                fqdn=sub_fqdn,
+                                subdomain=rel_sub,
+                                rtype=srec.rtype,
+                                value=srec.value,
+                                ttl=srec.ttl,
+                                priority=srec.priority,
+                                weight=srec.weight,
+                                port=srec.port,
+                                remote_id=srec.remote_id,
+                            )
+                        if (srec.remote_id and srec.remote_id in seen_ids) or srec.canonical_key() in seen_keys:
+                            continue
+                        parsed.append(srec)
+                        if srec.remote_id:
+                            seen_ids.add(srec.remote_id)
+                        seen_keys.add(srec.canonical_key())
+            except Exception:
+                pass
+
         self.last_attempts = max(1, total_attempts)
         return parsed
 
+    def _ensure_subdomain_slot(self, zone_clean: str, subdomain: str) -> None:
+        if not subdomain or subdomain == "@" or subdomain.startswith("_"):
+            return
+        top_label = subdomain.split(".")[-1].strip()
+        if not top_label or top_label.startswith("_"):
+            return
+        try:
+            self._request(
+                "POST",
+                f"/domains/{zone_clean}/subdomains/{top_label}",
+                operation="create_subdomain",
+                zone=zone_clean,
+                allow_404=True,
+            )
+        except Exception:
+            pass
+
     def create_record(self, zone: str, record: DnsRecord) -> DnsRecord:
         zone_clean = normalize_fqdn(zone)
+        if self._transport is None and record.rtype in (RecordType.A, RecordType.AAAA, RecordType.CNAME):
+            self._ensure_subdomain_slot(zone_clean, record.subdomain)
         body = self._build_payload(record)
         try:
             resp = self._request(
@@ -237,15 +351,7 @@ class TimewebDnsAdapter(DnsProvider):
             ) or {}
         except (DnsZoneNotFoundError, DnsProviderApiError) as err:
             if record.subdomain and record.subdomain != "@" and getattr(err, "status_code", None) in (400, 404, 422):
-                try:
-                    self._request(
-                        "POST",
-                        f"/domains/{zone_clean}/subdomains/{record.subdomain}",
-                        operation="create_subdomain",
-                        zone=zone_clean,
-                    )
-                except Exception:
-                    pass
+                self._ensure_subdomain_slot(zone_clean, record.subdomain)
                 resp = self._request(
                     "POST",
                     f"/domains/{zone_clean}/dns-records",
