@@ -50,7 +50,7 @@ def test_new_network_disk_uses_direct_lvm_pvc_without_cdi_scratch_or_changing_de
     pvc_body = k8s.core_api.create_namespaced_persistent_volume_claim.call_args.kwargs["body"]
     assert pvc_body["kind"] == "PersistentVolumeClaim"
     assert pvc_body["spec"]["storageClassName"] == "openebs-lvm"
-    assert pvc_body["spec"]["volumeMode"] == "Filesystem"
+    assert pvc_body["spec"]["volumeMode"] == "Block"
     assert pvc_body["spec"]["resources"]["requests"]["storage"] == "2Gi"
     assert pvc_body["metadata"]["annotations"]["volume.kubernetes.io/selected-node"] == "hosting"
     # Для LVM сетевого диска CDI DataVolume НЕ создаётся, чтобы не плодить *-scratch 2x PVC

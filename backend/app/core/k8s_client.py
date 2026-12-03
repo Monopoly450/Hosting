@@ -2514,13 +2514,15 @@ class K8sClient:
         """Создаёт том хранения в Kubernetes.
 
         Для LVM-пула сетевых дисков (openebs-lvm) создаём прямой Kubernetes
-        PersistentVolumeClaim в режиме Filesystem без обёртки CDI DataVolume:
+        PersistentVolumeClaim в режиме Block без обёртки CDI DataVolume:
         1) CDI DataVolume для пустого диска (source: blank) создаёт второй
-           временный *-scratch PVC того же размера (удваивая расход пула: 1 ГБ -> 2 ГБ)
-           и зависает в ImportScheduled/Pending, блокируя hotplug в KubeVirt;
-        2) в режиме Filesystem virt-handler монтирует disk.img поверх LVM-тома
-           без упирания в cgroup v2 BPF / AppArmor на K3s + Ubuntu 24.04, а гость
-           всё так же получает блочный SCSI-диск /dev/sdX.
+           временный *-scratch PVC того же размера (удваивая расход пула) и
+           зависает до Succeeded, блокируя hotplug;
+        2) пустой PVC в режиме Filesystem без CDI не содержит файла disk.img
+           (KubeVirt Issue #20032: "Hotplugging an empty Filesystem-mode PVC
+           never attaches: disk.img is not created for hotplug volumes");
+        3) прямой PVC с volumeMode: Block пробрасывает тонкий LVM-том напрямую
+           в QEMU через virtio-scsi (/dev/sdX) без disk.img и без scratch-томов.
         """
         from app.core.capacity import system_storage_class, is_lvm_storage_class
         storage_class = storage_class or system_storage_class(settings.STORAGE_CLASS)
@@ -2541,7 +2543,7 @@ class K8sClient:
                 "spec": {
                     "accessModes": ["ReadWriteOnce"],
                     "storageClassName": storage_class,
-                    "volumeMode": "Filesystem",
+                    "volumeMode": "Block",
                     "resources": {
                         "requests": {
                             "storage": f"{size_gb}Gi"
@@ -2617,9 +2619,12 @@ class K8sClient:
         if not node_name:
             node_name = self._single_node_name()
 
-        # 1. Если том был создан старой версией через CDI DataVolume и завис до Succeeded,
-        # пересоздаём его как чистый PersistentVolumeClaim (заодно убирая *-scratch том).
+        # 1. Если том был создан старой версией:
+        #    а) через CDI DataVolume и завис до Succeeded, ИЛИ
+        #    б) как пустой Filesystem PVC без disk.img (KubeVirt #20032 не подключает его),
+        #    пересоздаём его как чистый Block PersistentVolumeClaim.
         recreate_needed = False
+        has_succeeded_dv = False
         try:
             dv = self.custom_api.get_namespaced_custom_object(
                 group="cdi.kubevirt.io", version="v1beta1", namespace=namespace,
@@ -2627,14 +2632,29 @@ class K8sClient:
             )
             if isinstance(dv, dict):
                 dv_phase = (dv.get("status") or {}).get("phase")
-                if dv_phase and dv_phase != "Succeeded":
+                if dv_phase == "Succeeded":
+                    has_succeeded_dv = True
+                elif dv_phase:
                     logger.warning(
                         f"DataVolume {pvc_name} завис в фазе {dv_phase} — "
-                        "пересоздаю как прямой PersistentVolumeClaim для hotplug."
+                        "пересоздаю как прямой Block PersistentVolumeClaim для hotplug."
                     )
                     recreate_needed = True
         except Exception:
             pass
+
+        if not recreate_needed and not has_succeeded_dv:
+            try:
+                existing_pvc = self.core_api.read_namespaced_persistent_volume_claim(pvc_name, namespace)
+                vmode = getattr(getattr(existing_pvc, "spec", None), "volume_mode", None)
+                if vmode == "Filesystem":
+                    logger.warning(
+                        f"Пустой сетевой PVC {pvc_name} имел volumeMode=Filesystem без disk.img — "
+                        "пересоздаю с volumeMode=Block для KubeVirt hotplug."
+                    )
+                    recreate_needed = True
+            except Exception:
+                pass
 
         if recreate_needed:
             self.delete_pvc(pvc_name, namespace=namespace)
@@ -2661,7 +2681,7 @@ class K8sClient:
                     "spec": {
                         "accessModes": ["ReadWriteOnce"],
                         "storageClassName": storage_class,
-                        "volumeMode": "Filesystem",
+                        "volumeMode": "Block",
                         "resources": {"requests": {"storage": f"{size_gb}Gi"}},
                     },
                 },
@@ -2744,6 +2764,7 @@ class K8sClient:
         body = {
             "name": volume_name,
             "disk": {
+                "name": volume_name,
                 "disk": {
                     "bus": "scsi"
                 },
