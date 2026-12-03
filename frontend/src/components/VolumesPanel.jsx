@@ -194,7 +194,14 @@ export default function VolumesPanel() {
                                     </td>
                                     <td>
                                         {v.attached_vm_name ? (
-                                            <span style={{ fontWeight: 600 }}>{v.attached_vm_name}</span>
+                                            <div>
+                                                <div style={{ fontWeight: 600 }}>{v.attached_vm_name}</div>
+                                                {v.mount_path && (
+                                                    <div style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                                                        {v.mount_path}
+                                                    </div>
+                                                )}
+                                            </div>
                                         ) : (
                                             <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>—</span>
                                         )}
@@ -292,7 +299,7 @@ export default function VolumesPanel() {
 
                                 <div style={{ background: 'var(--bg-surface-hover)', padding: '12px', borderRadius: '8px', marginTop: '20px', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                     <Info size={16} style={{ marginRight: '8px', verticalAlign: 'middle', color: 'var(--accent-primary)' }} />
-                                    Новые сетевые диски создаются в отдельном LVM-пуле и подключаются к ВМ через hotplug. Ранее созданные диски остаются в своём хранилище.
+                                    Новые сетевые диски создаются в отдельном LVM-пуле, подключаются к работающим ВМ на лету (SCSI hotplug) и автоматически монтируются в Linux-ВМ в каталог <code>/mnt/&lt;имя_диска&gt;</code>.
                                 </div>
                             </div>
 

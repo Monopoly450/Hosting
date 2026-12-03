@@ -26,12 +26,151 @@ class VolumeResponse(BaseModel):
     name: str
     size_gb: int
     attached_vm_name: Optional[str] = None
+    mount_path: Optional[str] = None
     attachment_type: Optional[str] = None
     can_detach: bool = True
     can_delete: bool = True
     status: str
     owner_username: str
     created_at: str
+
+
+def _invalidate_lvm_metrics_cache() -> None:
+    try:
+        from app.api.host import _lvm_cache
+        _lvm_cache["last_updated"] = 0.0
+    except Exception:
+        pass
+
+
+def _guest_ssh_target(vm: VMTask, client: K8sClient):
+    """Возвращает (vm_ip, username, password) для парольной Linux-ВМ или None.
+    Строго соблюдает ssh_access_policy — никогда не трогает key-only и Windows/ISO ВМ."""
+    from app.services.vm_ssh_access import ssh_access_policy
+    if not ssh_access_policy(vm).get("web_terminal_enabled"):
+        return None
+
+    vm_ip = getattr(vm, "static_ip", None)
+    cred_user = None
+    cred_pass = None
+
+    if getattr(vm, "vm_password", None):
+        try:
+            from app.core.crypto import decrypt_secret
+            cred_pass = decrypt_secret(vm.vm_password)
+        except Exception:
+            cred_pass = None
+
+    try:
+        k8s_vm = client.get_vm(vm.name) or {}
+        if not vm_ip:
+            from app.core.netutils import pick_external_ip
+            ips = k8s_vm.get("ips") or []
+            vm_ip = pick_external_ip(ips) if ips else None
+        creds = k8s_vm.get("credentials") or {}
+        cred_user = creds.get("username")
+        if not cred_pass:
+            cred_pass = creds.get("password")
+    except Exception:
+        pass
+
+    if not vm_ip or not cred_pass:
+        return None
+    return vm_ip, (cred_user or "ubuntu"), cred_pass
+
+
+def mount_hotplug_disk_in_guest(vm_ip: str, username: str, password: str,
+                                mount_name: str, serial_id: str) -> bool:
+    """Ждёт появления hotplug SCSI-диска внутри Linux-ВМ, форматирует в ext4
+    ТОЛЬКО полностью пустой том (blkid -p код 2) и монтирует его в /mnt/<mount_name>."""
+    import shlex
+    from app.services.ssh_inspector import SSHInspector
+
+    safe_mnt = re.sub(r"[^a-zA-Z0-9_-]", "", mount_name) or "disk"
+    safe_ser = re.sub(r"[^a-zA-Z0-9_-]", "", serial_id)[:20] or "aegisdisk"
+    q_mnt = shlex.quote(f"/mnt/{safe_mnt}")
+    q_ser = shlex.quote(safe_ser)
+
+    script = (
+        "set -e; "
+        f"SER={q_ser}; MNT={q_mnt}; DEV=''; "
+        "for _ in $(seq 1 30); do "
+        "  for cand in \"/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_${SER}\" /dev/disk/by-id/*\"${SER}\"*; do "
+        "    if [ -b \"$cand\" ]; then DEV=$(readlink -f \"$cand\"); break 2; fi; "
+        "  done; "
+        "  sleep 1; "
+        "done; "
+        "[ -n \"$DEV\" ] && [ -b \"$DEV\" ] || exit 1; "
+        "if findmnt -rn -S \"$DEV\" >/dev/null 2>&1; then exit 0; fi; "
+        "set +e; blkid -p \"$DEV\" >/dev/null 2>&1; RC=$?; set -e; "
+        "FRESH=0; "
+        "if [ \"$RC\" -eq 2 ]; then mkfs.ext4 -F -L \"$SER\" \"$DEV\" >/dev/null 2>&1; FRESH=1; fi; "
+        "mkdir -p \"$MNT\"; "
+        "mount \"$DEV\" \"$MNT\"; "
+        "[ \"$FRESH\" -eq 1 ] && chmod 0777 \"$MNT\" || true; "
+        "UUID=$(blkid -s UUID -o value \"$DEV\" 2>/dev/null || true); "
+        "if [ -n \"$UUID\" ] && ! grep -q \"$UUID\" /etc/fstab 2>/dev/null; then "
+        "  sed -i \"\\#[[:space:]]${MNT}[[:space:]]#d\" /etc/fstab 2>/dev/null || true; "
+        "  printf 'UUID=%s %s ext4 defaults,nofail,x-systemd.device-timeout=5s 0 0\\n' \"$UUID\" \"$MNT\" >> /etc/fstab; "
+        "fi"
+    )
+
+    users_to_try = list(dict.fromkeys(["root", username, "ubuntu"]))
+    for ssh_user in users_to_try:
+        if not ssh_user:
+            continue
+        insp = SSHInspector(vm_ip, ssh_user, password)
+        target = jump = None
+        try:
+            target, jump = insp.open(timeout=6)
+            inner = script if ssh_user == "root" else (
+                f"sudo -n bash -c {shlex.quote(script)} || "
+                f"printf '%s\\n' {shlex.quote(password)} | sudo -S bash -c {shlex.quote(script)}"
+            )
+            _stdin, stdout, _stderr = target.exec_command(f"bash -c {shlex.quote(inner)}", timeout=40)
+            if stdout.channel.recv_exit_status() == 0:
+                logger.info(f"Сетевой диск {safe_ser} смонтирован в {vm_ip}:/mnt/{safe_mnt}")
+                return True
+        except Exception as err:
+            logger.debug(f"Автомонтирование диска {safe_ser} ({ssh_user}@{vm_ip}): {err}")
+        finally:
+            insp.close_clients(target, jump)
+    return False
+
+
+def unmount_hotplug_disk_in_guest(vm_ip: str, username: str, password: str, mount_name: str) -> bool:
+    """Безопасно размонтирует /mnt/<mount_name> в госте перед отсоединением SCSI-диска."""
+    import shlex
+    from app.services.ssh_inspector import SSHInspector
+
+    safe_mnt = re.sub(r"[^a-zA-Z0-9_-]", "", mount_name) or "disk"
+    q_mnt = shlex.quote(f"/mnt/{safe_mnt}")
+    script = (
+        f"MNT={q_mnt}; sync || true; "
+        "if mountpoint -q \"$MNT\" 2>/dev/null; then "
+        "  umount \"$MNT\" 2>/dev/null || umount -l \"$MNT\" 2>/dev/null || true; "
+        "fi; "
+        "sed -i \"\\#[[:space:]]${MNT}[[:space:]]#d\" /etc/fstab 2>/dev/null || true"
+    )
+    for ssh_user in list(dict.fromkeys(["root", username, "ubuntu"])):
+        if not ssh_user:
+            continue
+        insp = SSHInspector(vm_ip, ssh_user, password)
+        target = jump = None
+        try:
+            target, jump = insp.open(timeout=5)
+            inner = script if ssh_user == "root" else (
+                f"sudo -n bash -c {shlex.quote(script)} || "
+                f"printf '%s\\n' {shlex.quote(password)} | sudo -S bash -c {shlex.quote(script)}"
+            )
+            _stdin, stdout, _stderr = target.exec_command(f"bash -c {shlex.quote(inner)}", timeout=10)
+            if stdout.channel.recv_exit_status() == 0:
+                return True
+        except Exception:
+            pass
+        finally:
+            insp.close_clients(target, jump)
+    return False
 
 @router.post("", response_model=VolumeResponse, status_code=status.HTTP_201_CREATED)
 def create_volume(req: VolumeCreateRequest, client: K8sClient = Depends(get_k8s_client), current_user: User = Depends(get_current_user)):
@@ -96,6 +235,7 @@ def create_volume(req: VolumeCreateRequest, client: K8sClient = Depends(get_k8s_
         db.add(new_vol)
         db.commit()
         db.refresh(new_vol)
+        _invalidate_lvm_metrics_cache()
 
         return VolumeResponse(
             id=new_vol.id,
@@ -132,12 +272,14 @@ def list_volumes(current_user: User = Depends(get_current_user), client: K8sClie
 
             # Убираем префикс vol-ID- из отображаемого имени
             display_name = re.sub(r"^vol-\d+-", "", v.name)
+            clean_mnt = re.sub(r"[^a-zA-Z0-9_-]", "", display_name)
 
             res.append(VolumeResponse(
                 id=v.id,
                 name=display_name,
                 size_gb=v.size_gb,
                 attached_vm_name=", ".join(connection.vm_names) if connection else None,
+                mount_path=f"/mnt/{clean_mnt}" if connection and clean_mnt else None,
                 status=connection.status if connection else "Available",
                 attachment_type=connection.attachment_type if connection else None,
                 can_detach=connection.can_detach if connection else False,
@@ -172,9 +314,8 @@ def attach_volume(vol_id: int, vm_name: str, client: K8sClient = Depends(get_k8s
             raise HTTPException(status_code=403, detail="Доступ запрещен: Вы не являетесь владельцем этой виртуальной машины.")
 
         # Горячее подключение в KubeVirt
+        clean_vol_name = re.sub(r"[^a-zA-Z0-9-]", "", re.sub(r"^vol-\d+-", "", vol.name))
         try:
-            # Имя тома внутри ВМ (убираем спецсимволы)
-            clean_vol_name = re.sub(r"[^a-zA-Z0-9-]", "", re.sub(r"^vol-\d+-", "", vol.name))
             client.add_vm_volume(vm.name, vol.name, volume_name=clean_vol_name)
         except Exception as e:
             logger.error(f"Failed to hotplug volume {vol.name} to VM {vm.name}: {e}")
@@ -185,7 +326,26 @@ def attach_volume(vol_id: int, vm_name: str, client: K8sClient = Depends(get_k8s
         vol.status = "Attached"
         db.commit()
 
-        return {"status": "Volume attached successfully", "vm": vm_name}
+        # В фоне форматируем (если диск новый и пустой) и монтируем его в /mnt/<имя> внутри ВМ
+        import os as _os
+        if not _os.environ.get("PYTEST_CURRENT_TEST"):
+            ssh_target = _guest_ssh_target(vm, client)
+            if ssh_target:
+                import threading
+                vm_ip, ssh_user, ssh_pass = ssh_target
+                serial_id = re.sub(r"[^a-zA-Z0-9_-]", "", clean_vol_name)[:20] or "aegisdisk"
+                threading.Thread(
+                    target=mount_hotplug_disk_in_guest,
+                    args=(vm_ip, ssh_user, ssh_pass, clean_vol_name, serial_id),
+                    daemon=True,
+                    name=f"aegis-mount-{clean_vol_name}",
+                ).start()
+
+        return {
+            "status": "Volume attached successfully",
+            "vm": vm_name,
+            "mount_path": f"/mnt/{clean_vol_name}",
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -228,6 +388,14 @@ def detach_volume(vol_id: int, client: K8sClient = Depends(get_k8s_client), curr
                 status_code=400, 
                 detail="Нельзя отключать сетевой диск у выключенной или выключающейся виртуальной машины. Запустите её перед отключением."
             )
+
+        # Размонтируем том внутри гостевой ОС перед горячим извлечением
+        import os as _os
+        if not _os.environ.get("PYTEST_CURRENT_TEST"):
+            ssh_target = _guest_ssh_target(vm, client)
+            if ssh_target:
+                clean_vol_name = re.sub(r"[^a-zA-Z0-9-]", "", re.sub(r"^vol-\d+-", "", vol.name))
+                unmount_hotplug_disk_in_guest(*ssh_target, clean_vol_name)
 
         # Горячее отключение в KubeVirt
         try:
@@ -297,6 +465,7 @@ def delete_volume(vol_id: int, client: K8sClient = Depends(get_k8s_client), curr
         # Удаляем из БД
         db.delete(vol)
         db.commit()
+        _invalidate_lvm_metrics_cache()
         return {"status": "Volume deleted successfully"}
     except HTTPException:
         raise

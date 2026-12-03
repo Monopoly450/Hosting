@@ -63,8 +63,14 @@ CATALOG = [
       WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
       WORDPRESS_DB_NAME: wordpress
       WORDPRESS_CONFIG_EXTRA: |
-        define('WP_HOME', '${PUBLIC_URL}');
-        define('WP_SITEURL', '${PUBLIC_URL}');
+        if (!empty($$_SERVER['HTTP_X_FORWARDED_PROTO']) && $$_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {
+            $$_SERVER['HTTPS'] = 'on';
+        }
+        $$_aegis_proto = (!empty($$_SERVER['HTTPS']) && $$_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $$_aegis_host = !empty($$_SERVER['HTTP_X_FORWARDED_HOST']) ? $$_SERVER['HTTP_X_FORWARDED_HOST'] : (!empty($$_SERVER['HTTP_HOST']) ? $$_SERVER['HTTP_HOST'] : '');
+        $$_aegis_url = $$_aegis_host ? ($$_aegis_proto . '://' . $$_aegis_host) : '${PUBLIC_URL}';
+        define('WP_HOME', $$_aegis_url);
+        define('WP_SITEURL', $$_aegis_url);
     volumes:
       - wp_data:/var/www/html
 volumes:
@@ -131,9 +137,8 @@ volumes:
       POSTGRES_DB: nextcloud
       POSTGRES_USER: nextcloud
       POSTGRES_PASSWORD: ${DB_PASSWORD}
-      NEXTCLOUD_TRUSTED_DOMAINS: ${PUBLIC_HOST}
-      OVERWRITEHOST: ${PUBLIC_HOST}
-      OVERWRITEPROTOCOL: http
+      NEXTCLOUD_TRUSTED_DOMAINS: "${PUBLIC_HOST} localhost"
+      TRUSTED_PROXIES: "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1/32"
     volumes:
       - nc_data:/var/www/html
 volumes:
@@ -450,6 +455,25 @@ def _indent(text: str, spaces: int) -> str:
     return "\n".join(pad + line if line else line for line in text.splitlines())
 
 
+NEXTCLOUD_PROXY_PHP = """<?php
+$aegisHost = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? '';
+$aegisProto = (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https' || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')) ? 'https' : 'http';
+$CONFIG = [
+  'trusted_proxies' => ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.1/32'],
+  'overwriteprotocol' => $aegisProto,
+];
+if ($aegisHost !== '') {
+  $CONFIG['overwritehost'] = $aegisHost;
+  $CONFIG['overwrite.cli.url'] = $aegisProto . '://' . $aegisHost;
+  $CONFIG['trusted_domains'] = array_values(array_unique([
+    'localhost',
+    preg_replace('/:\\d+$/', '', $aegisHost),
+    $aegisHost,
+  ]));
+}
+"""
+
+
 def build_marketplace_cloud_init(app: dict, env: dict, password: str, default_user: str = "ubuntu") -> str:
     """cloud-init: ставит docker, пишет compose и .env, поднимает стек.
 
@@ -469,11 +493,31 @@ def build_marketplace_cloud_init(app: dict, env: dict, password: str, default_us
     env_block = _indent(env_content, 6) if env_content else "      # (без переменных)"
 
     from app.services.cloudinit import (GUEST_AGENT_RETRY_RUNCMD, WAIT_NETWORK_RUNCMD,
-                                        COMPOSE_UP_RUNCMD)
+                                        COMPOSE_UP_RUNCMD, yaml_runcmd_lines,
+                                        hotplug_disk_runcmd)
     from app.services.os_profiles import install_packages_runcmd
 
     # Маркетплейс всегда разворачивает Ubuntu (см. api/marketplace.deploy).
     docker_install_cmd = install_packages_runcmd("ubuntu", ["docker.io", "docker-compose-v2"])
+    hotplug_cmd = hotplug_disk_runcmd("ubuntu")
+
+    extra_files = ""
+    extra_runcmd = ""
+    if app.get("id") == "nextcloud":
+        nc_php_block = _indent(NEXTCLOUD_PROXY_PHP, 6)
+        extra_files = f"""
+  - path: /opt/app/z-aegis-proxy.config.php
+    content: |
+{nc_php_block}"""
+        nc_hook_cmd = (
+            "nohup bash -c 'for _ in $(seq 1 90); do "
+            "cid=$(cd /opt/app && docker compose ps -q app 2>/dev/null | head -n1); "
+            "if [ -n \"$cid\" ] && docker exec \"$cid\" test -f /var/www/html/config/config.php 2>/dev/null; then "
+            "docker cp /opt/app/z-aegis-proxy.config.php \"$cid:/var/www/html/config/z-aegis-proxy.config.php\" && "
+            "docker exec \"$cid\" chown www-data:www-data /var/www/html/config/z-aegis-proxy.config.php && break; "
+            "fi; sleep 5; done' >/dev/null 2>&1 &"
+        )
+        extra_runcmd = "\n" + yaml_runcmd_lines([nc_hook_cmd])
 
     return f"""#cloud-config
 ssh_pwauth: True
@@ -495,15 +539,16 @@ write_files:
 {compose_block}
   - path: /opt/app/.env
     content: |
-{env_block}
+{env_block}{extra_files}
 runcmd:
   - sed -i 's/^#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config || true
   - sed -i 's/^PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config || true
   - systemctl restart ssh || systemctl restart sshd || true
+{hotplug_cmd}
 {WAIT_NETWORK_RUNCMD}
   - {docker_install_cmd}
   - systemctl enable --now docker 2>/dev/null || true
   - usermod -aG docker {default_user} 2>/dev/null || true
-{COMPOSE_UP_RUNCMD}
+{COMPOSE_UP_RUNCMD}{extra_runcmd}
 {GUEST_AGENT_RETRY_RUNCMD}
 """

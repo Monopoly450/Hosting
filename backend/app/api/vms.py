@@ -352,7 +352,7 @@ def generate_linux_manifest(req: VMCreationRequest, password: str) -> dict:
     # Автологин в консоли — через drop-in для systemd-юнита getty. В системах
     # без systemd (Alpine с OpenRC) этот файл никто не прочитает, а команды
     # systemctl только зашумят лог ошибками, поэтому там их просто нет.
-    from app.services.cloudinit import WAIT_NETWORK_RUNCMD, guest_agent_runcmd
+    from app.services.cloudinit import WAIT_NETWORK_RUNCMD, guest_agent_runcmd, hotplug_disk_runcmd
     from app.services import os_profiles
     from app.services.os_profiles import has_systemd
     if has_systemd(req.os_type):
@@ -375,6 +375,8 @@ write_files:
     # «apt-get: command not found», хотя всё в итоге отрабатывало.
     restart_ssh_cmd = "  - " + os_profiles.restart_ssh_cmd(req.os_type)
     GUEST_AGENT_RETRY_RUNCMD = guest_agent_runcmd(req.os_type)
+    _hp = hotplug_disk_runcmd(req.os_type)
+    hotplug_runcmd = f"\n{_hp}" if _hp else ""
 
     # firewalld в RHEL и openSUSE включён по умолчанию и не пропускает :80 —
     # см. подробное пояснение в os_profiles.disable_guest_firewall_cmd
@@ -513,7 +515,7 @@ runcmd:
   - echo "{default_user}:{password}" | chpasswd
   - sed -i 's/^#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config || true
 {ssh_enable_commands}
-{restart_ssh_cmd}{autologin_runcmd}{firewall_runcmd}
+{restart_ssh_cmd}{autologin_runcmd}{firewall_runcmd}{hotplug_runcmd}
 {WAIT_NETWORK_RUNCMD}
 {GUEST_AGENT_RETRY_RUNCMD}{runcmd_yaml}
 """,

@@ -223,17 +223,37 @@ def _enrich(dep: AppDeployment, owner_name: str, request=None) -> DeploymentResp
             if ssh_port:
                 ssh_command = f"ssh ubuntu@{host} -p {ssh_port}"
             # Внешний порт приложения хранится в ports_config ВМ (int_port == app_port)
-            if dep.vm_id:
+            bound_domain_url = None
+            if dep.vm_id or dep.id:
                 db2 = SessionLocal()
                 try:
-                    vmt = db2.query(VMTask).filter(VMTask.id == dep.vm_id).first()
-                    if vmt and vmt.ports_config:
-                        for p in json.loads(vmt.ports_config):
-                            if p.get("int_port") == dep.app_port:
-                                ext_app_port = p.get("ext_port")
+                    from app.models.models import Domain
+                    dom_q = db2.query(Domain).filter(
+                        Domain.dns_ok == True,  # noqa: E712
+                        Domain.ownership_ok == True,  # noqa: E712
+                    )
+                    bound_dom = dom_q.filter(
+                        Domain.target_type == "deployment",
+                        Domain.target_id == dep.id,
+                    ).first()
+                    if not bound_dom and dep.vm_id:
+                        bound_dom = dom_q.filter(
+                            Domain.target_type == "vm",
+                            Domain.target_id == dep.vm_id,
+                        ).first()
+                    if bound_dom:
+                        bound_domain_url = f"https://{bound_dom.domain}"
+                    if dep.vm_id:
+                        vmt = db2.query(VMTask).filter(VMTask.id == dep.vm_id).first()
+                        if vmt and vmt.ports_config:
+                            for p in json.loads(vmt.ports_config):
+                                if p.get("int_port") == dep.app_port:
+                                    ext_app_port = p.get("ext_port")
                 finally:
                     db2.close()
-            if ext_app_port:
+            if bound_domain_url:
+                app_url = bound_domain_url
+            elif ext_app_port:
                 app_url = f"http://{host}:{ext_app_port}"
         except Exception as e:
             logger.warning(f"enrich deployment {dep.name}: {e}")

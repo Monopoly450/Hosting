@@ -98,10 +98,13 @@ def _owned(db, domain_id: int, user: User) -> Domain:
     return d
 
 
-def _apply_config(db):
+def _apply_config(db, *, force_vm_sync: bool = False):
     # Сама логика — в сервисе: ровно то же самое делает фоновая
     # доперепроверка доменов в воркере (dsvc.autoverify_tick).
-    return dsvc.apply_config(db)
+    try:
+        return dsvc.apply_config(db, force_vm_sync=force_vm_sync)
+    except TypeError:
+        return dsvc.apply_config(db)
 
 
 @router.get("/status")
@@ -302,7 +305,7 @@ def verify_domain(domain_id: int, request: Request, current_user: User = Depends
         res = dsvc.verify_domain_row(db, dom, expected)
         ready, own_ok = res["ready"], res["ownership_ok"]
 
-        applied = _apply_config(db) if ready else {
+        applied = _apply_config(db, force_vm_sync=True) if ready else {
             "applied": False,
             "reason": "Владение доменом не подтверждено" if not own_ok else "DNS не подтверждён",
         }
@@ -325,7 +328,7 @@ def reapply(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Только для администратора")
     db = SessionLocal()
     try:
-        return _apply_config(db)
+        return _apply_config(db, force_vm_sync=True)
     finally:
         db.close()
 

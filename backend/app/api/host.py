@@ -860,7 +860,9 @@ def resize_lvm_storage(req: StorageResizeRequest, current_user: User = Depends(g
             host_run(["pvresize", loop_dev], check=True)
 
             action_name = "расширено"
-            
+
+        _lvm_cache["last_updated"] = 0.0
+
         return {
             "status": "success",
             "message": f"Блочное хранилище успешно {action_name} с {current_gb} ГБ до {req.size_gb} ГБ.",

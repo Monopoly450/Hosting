@@ -142,3 +142,28 @@ def test_vm_creation_never_uses_or_checks_lvm_pool_even_with_legacy_env(create_e
     win_manifest = generate_windows_manifest(win_req)
     for dvt in win_manifest["spec"]["dataVolumeTemplates"]:
         assert dvt["spec"]["storage"]["storageClassName"] == "local-path"
+
+
+def test_hotplug_uses_scsi_bus_serial_and_immediate_bind(create_env):
+    """KubeVirt не подключает bus=virtio на лету к работающей ВМ — только bus=scsi.
+    А временный prime-PVC от CDI с аннотацией populatedFor не должен удваивать
+    занятое место в LVM-пуле."""
+    factory, k8s, user = create_env
+    volumes.create_volume(volumes.VolumeCreateRequest(name="shared", size_gb=2), k8s, user)
+    dv_body = k8s.custom_api.create_namespaced_custom_object.call_args.kwargs["body"]
+    assert dv_body["metadata"]["annotations"]["cdi.kubevirt.io/storage.bind.immediate.requested"] == "true"
+
+    k8s.api_client = MagicMock()
+    k8s.api_client.configuration.api_key = {}
+    k8s.add_vm_volume("vm1", "vol-1-shared", "shared")
+    hp_body = k8s.api_client.call_api.call_args.kwargs["body"]
+    assert hp_body["disk"]["disk"]["bus"] == "scsi"
+    assert hp_body["disk"]["serial"] == "shared"
+
+    prime_pvc = NS(
+        metadata=NS(name="prime-12345", annotations={"cdi.kubevirt.io/storage.populatedFor": "vol-1-shared"}),
+        spec=NS(storage_class_name="openebs-lvm", resources=NS(requests={"storage": "2Gi"})),
+    )
+    target_pvc = pvc("vol-1-shared", "openebs-lvm", "2Gi")
+    k8s.core_api.list_namespaced_persistent_volume_claim.return_value = NS(items=[target_pvc, prime_pvc])
+    assert cap.lvm_storage_allocations_gb(k8s) == {"vol-1-shared": 2.0}

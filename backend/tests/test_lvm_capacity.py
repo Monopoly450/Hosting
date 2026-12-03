@@ -43,6 +43,17 @@ def test_thin_pool_free_space_is_not_lost_from_capacity():
     assert result == {"active": True, "total_gb": 100.0, "free_gb": 80.0}
 
 
+def test_lvm_rounding_prefix_on_thin_pool_does_not_inflate_used_space():
+    """Реальный случай с живого сервера: пул 10 ГБ, сетевой диск 2 ГБ, а LVM2
+    печатает размер thin-pool как '<4.00|0.00|thin-pool' (за вычетом метаданных).
+    Из-за '<' float() падал с ValueError, и дашборд показывал Занято 4 ГБ / Свободно 6 ГБ."""
+    result = cap._parse_lvm_capacity(
+        "<10.00 6.00\n",
+        "<4.00|0.00|thin-pool\n2.00|0.50|thin\n",
+    )
+    assert result == {"active": True, "total_gb": 10.0, "free_gb": 10.0}
+
+
 def test_thick_pool_capacity_remains_vg_free():
     assert cap._parse_lvm_capacity("100,00 42,50\n") == {
         "active": True, "total_gb": 100.0, "free_gb": 42.5,

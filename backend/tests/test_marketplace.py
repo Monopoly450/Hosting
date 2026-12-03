@@ -249,3 +249,21 @@ def test_template_app_in_a_cluster_keeps_both_interfaces():
         _TplReq("grafana", cluster_network="cluster-net"), "pw"))
     nd = yaml.safe_load(ci["networkData"])
     assert nd["ethernets"]["stable-nic"]["addresses"] == ["172.20.0.55/24"]
+
+
+def test_nextcloud_adapts_to_attached_https_domain_without_local_redirect():
+    """Жёсткие OVERWRITEHOST=${PUBLIC_HOST} и OVERWRITEPROTOCOL=http уводили
+    https://nextcloud.<домен> редиректом обратно на http://192.168.x.x:280xx."""
+    import yaml
+
+    nc = mp.get_app("nextcloud")
+    assert "OVERWRITEPROTOCOL: http" not in nc["compose"]
+    assert "OVERWRITEHOST:" not in nc["compose"]
+    assert "TRUSTED_PROXIES:" in nc["compose"]
+
+    env = mp.add_public_url(mp.resolve_env(nc, {}), "192.168.31.26", 28004)
+    ci = mp.build_marketplace_cloud_init(nc, env, "pw")
+    doc = yaml.safe_load(ci)
+    paths = {f["path"]: f["content"] for f in doc["write_files"]}
+    assert "/opt/app/z-aegis-proxy.config.php" in paths
+    assert "HTTP_X_FORWARDED_HOST" in paths["/opt/app/z-aegis-proxy.config.php"]

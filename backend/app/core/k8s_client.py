@@ -437,12 +437,15 @@ class K8sClient:
                             logger.error(f"Не удалось удалить DataVolume {dv_name}: {e}")
                 if "persistentVolumeClaim" in vol:
                     pvc_name = vol["persistentVolumeClaim"]["claimName"]
-                    try:
-                        self.core_api.delete_namespaced_persistent_volume_claim(pvc_name, namespace)
-                        logger.info(f"Удален PVC: {pvc_name}")
-                    except ApiException as e:
-                        if e.status != 404:
-                            logger.error(f"Не удалось удалить PVC {pvc_name}: {e}")
+                    # Независимые сетевые диски пользователей (vol-<owner>-<name>)
+                    # живут отдельно от ВМ — при удалении ВМ их удалять нельзя.
+                    if not pvc_name.startswith("vol-"):
+                        try:
+                            self.core_api.delete_namespaced_persistent_volume_claim(pvc_name, namespace)
+                            logger.info(f"Удален PVC: {pvc_name}")
+                        except ApiException as e:
+                            if e.status != 404:
+                                logger.error(f"Не удалось удалить PVC {pvc_name}: {e}")
 
             return {"status": "deleted", "name": name}
         except ApiException as e:
@@ -2496,7 +2499,7 @@ class K8sClient:
 
     def create_pvc(self, name: str, size_gb: int, namespace: str = "default", *, storage_class: str = None):
         """Создает DataVolume в Kubernetes для автоматического создания disk.img и поддержки NFS/LVM"""
-        from app.core.capacity import system_storage_class
+        from app.core.capacity import system_storage_class, is_lvm_storage_class
         storage_class = storage_class or system_storage_class(settings.STORAGE_CLASS)
         volume_mode = "Block"
         access_mode = "ReadWriteOnce"
@@ -2509,13 +2512,22 @@ class K8sClient:
             volume_mode = "Filesystem"
             access_mode = "ReadWriteOnce"
 
+        metadata = {
+            "name": name,
+            "namespace": namespace,
+        }
+        if is_lvm_storage_class(storage_class):
+            # openebs-lvm использует WaitForFirstConsumer: без немедленного бинда
+            # пустой DataVolume висит в Pending/WaitForFirstConsumer, пока к нему
+            # не подключится под, что задерживает hotplug в работающую ВМ.
+            metadata["annotations"] = {
+                "cdi.kubevirt.io/storage.bind.immediate.requested": "true",
+            }
+
         body = {
             "apiVersion": "cdi.kubevirt.io/v1beta1",
             "kind": "DataVolume",
-            "metadata": {
-                "name": name,
-                "namespace": namespace
-            },
+            "metadata": metadata,
             "spec": {
                 "source": {
                     "blank": {}
@@ -2557,7 +2569,14 @@ class K8sClient:
                 raise e
 
     def add_vm_volume(self, vm_name: str, pvc_name: str, volume_name: str, namespace: str = "default"):
-        """Горячее подключение (hotplug) тома PVC к виртуальной машине KubeVirt"""
+        """Горячее подключение (hotplug) тома PVC к виртуальной машине KubeVirt.
+
+        ВАЖНО: KubeVirt поддерживает горячее подключение к работающей ВМ ТОЛЬКО
+        через шину `scsi` (virtio-scsi). С `bus: virtio` диск помечался как
+        требующий перезагрузки и не появлялся в гостевой ОС (lsblk/df).
+        Поле `serial` прокидывает предсказуемый ID в /dev/disk/by-id/scsi-*_<serial>.
+        """
+        import re as _re
         path = f"/apis/subresources.kubevirt.io/v1/namespaces/{namespace}/virtualmachines/{vm_name}/addvolume"
         headers = {}
         conf = self.api_client.configuration
@@ -2565,12 +2584,14 @@ class K8sClient:
             for k, v in conf.api_key.items():
                 headers[k] = v
         headers['Content-Type'] = 'application/json'
+        serial = _re.sub(r"[^a-zA-Z0-9_-]", "", volume_name)[:20] or "aegisdisk"
         body = {
             "name": volume_name,
             "disk": {
                 "disk": {
-                    "bus": "virtio"
-                }
+                    "bus": "scsi"
+                },
+                "serial": serial,
             },
             "volumeSource": {
                 "persistentVolumeClaim": {

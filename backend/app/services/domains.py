@@ -361,7 +361,17 @@ def build_caddyfile(entries: list, email: str = "") -> str:
             lines.append(f"\t\t\tpropagation_timeout {ACME_PROPAGATION_TIMEOUT}")
             lines.append("\t\t}")
             lines.append("\t}")
-        lines.append(f"\treverse_proxy {e['upstream']}")
+        lines.append(f"\treverse_proxy {e['upstream']} {{")
+        lines.append("\t\theader_up X-Forwarded-Host {host}")
+        lines.append("\t\theader_up X-Forwarded-Port 443")
+        # Приложения в ВМ (Nextcloud, WordPress, Grafana и др.) изначально знают
+        # только свой локальный IP:порт из cloud-init и при первом заходе по
+        # домену могут ответить 301/302 Location на http://192.168.x.x:280xx или
+        # http://172.20.0.x:8081. Переписываем такие редиректы на HTTPS-домен.
+        lines.append('\t\theader_down Location "^https?://([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+|localhost)(:[0-9]+)?(/.*)?$" "https://{host}$3"')
+        lines.append('\t\theader_down Location "^https?://{host}:[0-9]+(/.*)?$" "https://{host}$1"')
+        lines.append('\t\theader_down Location "^http://{host}(/.*)?$" "https://{host}$1"')
+        lines.append("\t}")
         lines.append("}")
         lines.append("")
 
@@ -790,7 +800,121 @@ def reconcile_caddy(db, k8s, docker_client) -> bool:
     return True
 
 
-def apply_config(db, k8s=None) -> dict:
+_synced_vm_domains: set = set()
+
+
+def sync_domain_to_vm_app(domain: str, vm_ip: str, password: str) -> bool:
+    """Обновляет PUBLIC_HOST/PUBLIC_URL и прокси-настройки приложения маркетплейса
+    внутри уже запущенной ВМ (например, Nextcloud, Ghost, Grafana, n8n), чтобы
+    при переходе по HTTPS-домену оно не редиректило на локальный IP:порт."""
+    import base64
+    import shlex
+    from app.services.marketplace import NEXTCLOUD_PROXY_PHP
+    from app.services.ssh_inspector import SSHInspector
+
+    if not is_valid_domain(domain) or not vm_ip or not password:
+        return False
+
+    q_dom = shlex.quote(domain)
+    q_url = shlex.quote(f"https://{domain}")
+    php_b64 = base64.b64encode(NEXTCLOUD_PROXY_PHP.encode("utf-8")).decode("ascii")
+
+    remote_script = (
+        "set -e; "
+        "if [ ! -f /opt/app/docker-compose.yml ]; then exit 0; fi; "
+        "changed=0; "
+        "if [ -f /opt/app/.env ]; then "
+        f"  if ! grep -qxF 'PUBLIC_URL=https://{domain}' /opt/app/.env 2>/dev/null; then "
+        f"    sed -i '/^PUBLIC_HOST=/d;/^PUBLIC_URL=/d' /opt/app/.env; "
+        f"    printf 'PUBLIC_HOST=%s\\nPUBLIC_URL=%s\\n' {q_dom} {q_url} >> /opt/app/.env; "
+        "    changed=1; "
+        "  fi; "
+        "fi; "
+        "if grep -qi 'nextcloud:' /opt/app/docker-compose.yml 2>/dev/null; then "
+        f"  printf '%s' '{php_b64}' | base64 -d > /opt/app/z-aegis-proxy.config.php; "
+        "  cid=$(cd /opt/app && (docker compose ps -q app 2>/dev/null || docker-compose ps -q app 2>/dev/null) | head -n1); "
+        "  if [ -n \"$cid\" ]; then "
+        "    docker cp /opt/app/z-aegis-proxy.config.php \"$cid:/var/www/html/config/z-aegis-proxy.config.php\" && "
+        "    docker exec \"$cid\" chown www-data:www-data /var/www/html/config/z-aegis-proxy.config.php || true; "
+        f"    docker exec -u www-data \"$cid\" php occ config:system:set overwritehost --value={q_dom} >/dev/null 2>&1 || true; "
+        "    docker exec -u www-data \"$cid\" php occ config:system:set overwriteprotocol --value=https >/dev/null 2>&1 || true; "
+        f"    docker exec -u www-data \"$cid\" php occ config:system:set overwrite.cli.url --value={q_url} >/dev/null 2>&1 || true; "
+        f"    docker exec -u www-data \"$cid\" php occ config:system:set trusted_domains 2 --value={q_dom} >/dev/null 2>&1 || true; "
+        "  fi; "
+        "elif [ \"$changed\" -eq 1 ]; then "
+        "  cd /opt/app && (docker compose up -d >/dev/null 2>&1 || docker-compose up -d >/dev/null 2>&1 || true); "
+        "fi"
+    )
+
+    for ssh_user in ("root", "ubuntu"):
+        insp = SSHInspector(vm_ip, ssh_user, password)
+        target = jump = None
+        try:
+            target, jump = insp.open(timeout=6)
+            cmd = remote_script if ssh_user == "root" else f"sudo -n bash -c {shlex.quote(remote_script)}"
+            _stdin, stdout, _stderr = target.exec_command(f"bash -c {shlex.quote(cmd)}", timeout=25)
+            code = stdout.channel.recv_exit_status()
+            if code == 0:
+                logger.info(f"Настройки домена {domain} синхронизированы с приложением в ВМ {vm_ip}.")
+                return True
+        except Exception as err:
+            logger.debug(f"SSH-синхронизация домена {domain} ({ssh_user}@{vm_ip}): {err}")
+        finally:
+            insp.close_clients(target, jump)
+    return False
+
+
+def schedule_domain_vm_sync(db, k8s, *, force: bool = False) -> None:
+    """В фоне обновляет PUBLIC_URL/Nextcloud-конфиг у готовых доменов маркетплейса."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        import threading
+        from app.core.crypto import decrypt_secret
+        from app.models.models import AppDeployment, Domain, VMTask
+        from app.services.vm_ssh_access import ssh_access_policy
+
+        ready = db.query(Domain).filter(
+            Domain.dns_ok == True, Domain.ownership_ok == True  # noqa: E712
+        ).all()
+        jobs = []
+        for dom in ready:
+            if dom.target_type == "deployment":
+                dep = db.query(AppDeployment).filter(AppDeployment.id == dom.target_id).first()
+                vm = db.query(VMTask).filter(VMTask.id == dep.vm_id).first() if dep and dep.vm_id else None
+            else:
+                vm = db.query(VMTask).filter(VMTask.id == dom.target_id).first()
+            if not vm or not getattr(vm, "vm_password", None):
+                continue
+            if not ssh_access_policy(vm).get("web_terminal_enabled"):
+                continue
+            upstream, _err = resolve_upstream(db, k8s, dom)
+            vm_ip = upstream.rsplit(":", 1)[0] if upstream and ":" in upstream else vm.static_ip
+            if not vm_ip:
+                continue
+            key = (vm_ip, dom.domain)
+            if not force and key in _synced_vm_domains:
+                continue
+            try:
+                pw = decrypt_secret(vm.vm_password)
+            except Exception:
+                continue
+            jobs.append((key, dom.domain, vm_ip, pw))
+
+        if not jobs:
+            return
+
+        def _worker():
+            for key, dname, vip, vpw in jobs:
+                if sync_domain_to_vm_app(dname, vip, vpw):
+                    _synced_vm_domains.add(key)
+
+        threading.Thread(target=_worker, daemon=True, name="aegis-domain-vm-sync").start()
+    except Exception as err:
+        logger.debug(f"Пропуск фоновой синхронизации домена с ВМ: {err}")
+
+
+def apply_config(db, k8s=None, *, force_vm_sync: bool = False) -> dict:
     """Пересобирает Caddyfile из активных доменов и применяет его.
 
     Никогда не бросает исключение: применение конфига — побочный эффект
@@ -814,6 +938,7 @@ def apply_config(db, k8s=None) -> dict:
         return {"applied": False, "reason": str(e)}
     try:
         ensure_caddy(docker_client, caddyfile)
+        schedule_domain_vm_sync(db, k8s, force=force_vm_sync)
         return {"applied": True, "sites": len(entries)}
     except Exception as e:
         logger.error(f"Не удалось применить конфиг Caddy: {e}")

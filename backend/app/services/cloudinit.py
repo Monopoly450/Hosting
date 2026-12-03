@@ -106,6 +106,37 @@ def guest_agent_runcmd(os_type: str = "ubuntu") -> str:
 GUEST_AGENT_RETRY_RUNCMD = guest_agent_runcmd("ubuntu")
 
 
+# Автоформатирование (только полностью пустого диска, blkid -p == 2) и
+# автомонтирование в /mnt/<имя> для горяче-подключаемых (hotplug) SCSI-дисков
+# KubeVirt. Запускается через systemd-run вне mount-namespace udevd, чтобы
+# точка монтирования /mnt/<имя> сразу была видна в df -h и приложениям гостя.
+def hotplug_disk_runcmd(os_type: str = "ubuntu") -> str:
+    from app.services.os_profiles import has_systemd
+    if not has_systemd(os_type):
+        return ""
+    setup_cmd = (
+        "install -m 0755 /dev/stdin /usr/local/sbin/aegis-hotplug-mount <<'AEGIS_HP'\n"
+        "#!/bin/sh\n"
+        "DEV=\"$1\"; NAME=$(printf '%s' \"$2\" | tr -cd 'a-zA-Z0-9_-')\n"
+        "[ -b \"$DEV\" ] && [ -n \"$NAME\" ] || exit 0\n"
+        "findmnt -rn -S \"$DEV\" >/dev/null 2>&1 && exit 0\n"
+        "blkid -p \"$DEV\" >/dev/null 2>&1; RC=$?\n"
+        "[ \"$RC\" -eq 2 ] && mkfs.ext4 -F -L \"$NAME\" \"$DEV\" >/dev/null 2>&1\n"
+        "mkdir -p \"/mnt/$NAME\" && mount \"$DEV\" \"/mnt/$NAME\"\n"
+        "[ \"$RC\" -eq 2 ] && chmod 0777 \"/mnt/$NAME\" || true\n"
+        "AEGIS_HP\n"
+        "printf '%s\\n' 'SUBSYSTEM==\"block\", ACTION==\"add\", ENV{DEVTYPE}==\"disk\", "
+        "ENV{ID_BUS}==\"scsi\", ENV{ID_VENDOR}==\"QEMU*\", ENV{ID_SERIAL_SHORT}==\"?*\", "
+        "RUN+=\"/usr/bin/systemd-run --no-block /usr/local/sbin/aegis-hotplug-mount $devnode $env{ID_SERIAL_SHORT}\"' "
+        "> /etc/udev/rules.d/99-aegis-hotplug.rules && "
+        "(udevadm control --reload-rules && udevadm trigger --subsystem-match=block --action=add) 2>/dev/null || true"
+    )
+    return yaml_runcmd_lines([setup_cmd])
+
+
+HOTPLUG_DISK_RUNCMD = None  # инициализируется после объявления yaml_runcmd_lines
+
+
 # Ожидание сети перед шагами, которым нужен интернет. Ограничено по времени —
 # это принципиально: раньше здесь стоял `while ! ping ...; do sleep 2; done`
 # БЕЗ верхней границы, и всё, что идёт после (установка guest-agent и команды

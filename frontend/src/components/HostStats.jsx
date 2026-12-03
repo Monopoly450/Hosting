@@ -292,9 +292,9 @@ const HostStats = ({ onMetricsLoaded }) => {
               />
             </div>
             <div className="stat-box-meta">
-              <span>Общая емкость пула: {metrics.lvm.total_gb} ГБ | Занято: {metrics.lvm.used_gb} ГБ</span>
+              <span>Использовано в пуле: {metrics.lvm.used_gb} из {metrics.lvm.total_gb} ГБ</span>
               <span>Выделено сетевым дискам: {metrics.lvm.network_reserved_gb == null ? 'Нет данных' : `${metrics.lvm.network_reserved_gb} ГБ`}</span>
-              <span style={{ fontWeight: 600, color: 'var(--accent-primary)' }}>Свободно (доступно): {metrics.lvm.free_gb} ГБ</span>
+              <span>Доступно для новых дисков: {metrics.lvm.free_gb} ГБ</span>
             </div>
           </div>
         )}

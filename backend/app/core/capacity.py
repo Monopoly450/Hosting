@@ -193,21 +193,29 @@ LVM_LOOP_IMAGE = "/var/lib/aegis/lvm-storage.img"
 LVM_BACKING_MIN_FREE_GB = 5.0
 
 
+def _clean_lvm_num(raw: str) -> float:
+    """Парсит число из vgs/lvs, снимая префиксы округления LVM2 ('<4.00', '>0.00')."""
+    return float((raw or "0").strip().lstrip("<>~").replace(",", "."))
+
+
 def _parse_lvm_capacity(vgs_output: str, lvs_output: str = "") -> dict | None:
     """Физическая ёмкость VG с учётом свободного места внутри thin-pool."""
     parts = vgs_output.strip().split()
     if len(parts) < 2:
         return None
-    total = float(parts[0].replace(",", "."))
-    vg_free = float(parts[1].replace(",", "."))
+    try:
+        total = _clean_lvm_num(parts[0])
+        vg_free = _clean_lvm_num(parts[1])
+    except ValueError:
+        return None
     free_inside_thin_pools = 0.0
     for line in lvs_output.splitlines():
         fields = [field.strip() for field in line.split("|")]
         if len(fields) < 3 or fields[2] != "thin-pool":
             continue
         try:
-            pool_size = float(fields[0].replace(",", "."))
-            used_percent = float((fields[1] or "0").replace(",", "."))
+            pool_size = _clean_lvm_num(fields[0])
+            used_percent = _clean_lvm_num(fields[1] or "0")
         except ValueError:
             continue
         free_inside_thin_pools += pool_size * max(
@@ -248,16 +256,19 @@ def read_lvm_pool_gb() -> dict:
     либо падает с ошибкой доступа, и вызывающий код решил бы, что LVM
     неактивен, хотя он просто не смог до него достучаться.
     """
+    import os
     import subprocess
+
+    lvm_env = {**os.environ, "LC_ALL": "C"}
 
     def host_lvm(command):
         res = subprocess.run(
             ["nsenter", "--mount=/proc/1/ns/mnt", *command],
-            capture_output=True, text=True, timeout=2.0,
+            capture_output=True, text=True, timeout=5.0, env=lvm_env,
         )
         if res.returncode != 0:
             res = subprocess.run(
-                command, capture_output=True, text=True, timeout=2.0,
+                command, capture_output=True, text=True, timeout=5.0, env=lvm_env,
             )
         return res
 
@@ -331,8 +342,14 @@ def lvm_storage_allocations_gb(k8s) -> dict:
     claims = k8s.core_api.list_namespaced_persistent_volume_claim(namespace="default").items
     for pvc in claims:
         if is_lvm_storage_class(pvc.spec.storage_class_name):
-            allocations[pvc.metadata.name] = float(parse_quantity(
+            meta = getattr(pvc, "metadata", None)
+            annotations = (getattr(meta, "annotations", None) or {}) if meta else {}
+            # Временный prime-<uid> PVC у CDI создаётся для того же целевого тома
+            # (cdi.kubevirt.io/storage.populatedFor) и не должен считаться дважды.
+            name = annotations.get("cdi.kubevirt.io/storage.populatedFor") or meta.name
+            size = float(parse_quantity(
                 pvc.spec.resources.requests["storage"])) / 1024 ** 3
+            allocations[name] = max(size, allocations.get(name, 0.0))
     dvs = k8s.custom_api.list_namespaced_custom_object(
         "cdi.kubevirt.io", "v1beta1", "default", "datavolumes")
     for dv in dvs.get("items", []):
