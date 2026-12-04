@@ -31,404 +31,233 @@ logger = logging.getLogger("app.services.data_explorer")
 
 WINDOWS_POWERSHELL_COLLECTOR_SCRIPT = r"""
 $ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -EA 0 } catch {}
 
-$os = Get-CimInstance Win32_OperatingSystem
-$cs = Get-CimInstance Win32_ComputerSystem
-$csp = Get-CimInstance Win32_ComputerSystemProduct
-$proc = @(Get-CimInstance Win32_Processor)
-$cpuFirst = if ($proc.Count -gt 0) { $proc[0] } else { $null }
+function Gw($c, $n = 'root\cimv2') { if ($PSVersionTable.PSVersion.Major -ge 6) { Get-CimInstance -Namespace $n -ClassName $c -EA 0 } else { Get-WmiObject -Namespace $n -Class $c -EA 0 } }
+function S($v, $d = '') { if ($null -ne $v -and "$v".Trim() -ne '') { ("$v").Trim() } else { $d } }
+function R($v, $n = 1) { if ($v) { [double][math]::Round([double]$v, $n) } else { 0 } }
+$ccs = 'HKLM:\SYSTEM\CurrentControlSet'
 
-$uptimeSec = 0
-if ($os -and $os.LastBootUpTime) {
-  $uptimeSec = [int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
-}
+# 1. ОС, железо, CPU и RAM
+$os = Gw 'Win32_OperatingSystem'; $cs = Gw 'Win32_ComputerSystem'; $csp = Gw 'Win32_ComputerSystemProduct'
+$proc = @(Gw 'Win32_Processor'); $cpu0 = if ($proc.Count -gt 0) { $proc[0] } else { $null }
+$ntCv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA 0
+$cpuReg = Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -EA 0
+$prodOpt = Get-ItemProperty "$ccs\Control\ProductOptions" -EA 0
+$cryptoReg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -EA 0
+$ipGlobal = try { [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties() } catch { $null }
 
-$totalMb = if ($os) { [math]::Round($os.TotalVisibleMemorySize / 1024, 0) } else { 0 }
-$freeMb = if ($os) { [math]::Round($os.FreePhysicalMemory / 1024, 0) } else { 0 }
-$usedMb = [math]::Max(0, $totalMb - $freeMb)
-$ramPct = if ($totalMb -gt 0) { [math]::Round(($usedMb / $totalMb) * 100, 1) } else { 0 }
-$cpuPct = 0
-if ($proc.Count -gt 0) {
-  $avgLoad = ($proc | Measure-Object -Property LoadPercentage -Average).Average
-  if ($null -ne $avgLoad) { $cpuPct = [math]::Round($avgLoad, 1) }
-}
+$uptimeSec = try { [int](R ([Diagnostics.Stopwatch]::GetTimestamp() / [double][Diagnostics.Stopwatch]::Frequency) 0) } catch { [int][math]::Abs([Environment]::TickCount / 1000) }
+$totalMb = if ($os.TotalVisibleMemorySize) { [int](R ($os.TotalVisibleMemorySize / 1024) 0) } elseif ($cs.TotalPhysicalMemory) { [int](R ($cs.TotalPhysicalMemory / 1MB) 0) } else { 0 }
+$freeMb = if ($os.FreePhysicalMemory) { [int](R ($os.FreePhysicalMemory / 1024) 0) } else { 0 }
+if ($totalMb -le 0) { try { Add-Type -AssemblyName Microsoft.VisualBasic -EA Stop; $ci = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; $totalMb = [int](R ($ci.TotalPhysicalMemory / 1MB) 0); $freeMb = [int](R ($ci.AvailablePhysicalMemory / 1MB) 0) } catch {} }
+$usedMb = [int][math]::Max(0, $totalMb - $freeMb); $ramPct = if ($totalMb -gt 0) { R (($usedMb / [double]$totalMb) * 100) 1 } else { 0 }
 
-$bootMode = 'BIOS'
-try {
-  if (Confirm-SecureBootUEFI -ErrorAction Stop) { $bootMode = 'UEFI (SecureBoot)' }
-  else { $bootMode = 'UEFI' }
-} catch {
-  if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State') { $bootMode = 'UEFI' }
-}
+$cpuLog = if ($cs.NumberOfLogicalProcessors) { [int]$cs.NumberOfLogicalProcessors } else { [int][Environment]::ProcessorCount }
+$cpuCor = if ($proc.Count -gt 0) { [int](($proc | Measure-Object -Property NumberOfCores -Sum).Sum) } else { 0 }
+if ($cpuCor -le 0) { $cpuCor = $cpuLog }
+$cpuMod = S $cpu0.Name (S $cpuReg.ProcessorNameString 'x86_64 Processor')
+$cpuPct = if ($proc.Count -gt 0 -and $null -ne ($avgL = ($proc | Measure-Object -Property LoadPercentage -Average).Average)) { R $avgL 1 } else { 0 }
 
-# Роли и компоненты Windows Server / Windows Client
+$bootMode = if (Test-Path "$ccs\Control\SecureBoot\State") { 'UEFI' } else { 'BIOS' }
+$osCap = S $os.Caption (if ($ntCv.ProductName) { "Microsoft $($ntCv.ProductName)" } else { 'Microsoft Windows' })
+$osVer = S $os.Version ([Environment]::OSVersion.Version.ToString()); $osBld = S $os.BuildNumber (S $ntCv.CurrentBuild)
+$osArc = S $os.OSArchitecture (if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' })
+$hName = S $env:COMPUTERNAME ([Environment]::MachineName)
+$domStr = S $cs.Domain (S $ipGlobal.DomainName (S $env:USERDNSDOMAIN (S $env:USERDOMAIN 'WORKGROUP')))
+
+$drc = if ($cs -and $null -ne $cs.DomainRole) { [int]$cs.DomainRole } else { -1 }
+$ptStr = S $prodOpt.ProductType; $isDc = ($drc -in @(4, 5)) -or ($ptStr -eq 'LanmanNT')
+$domRole = if ($isDc) { 'Active Directory DC' } elseif ($drc -in @(2, 3) -or $ptStr -eq 'ServerNT') { 'Windows Server' } else { 'Windows Workstation' }
+
+$allSvcs = @(Get-Service -EA 0); $svcMap = @{}; foreach ($s in $allSvcs) { $svcMap[[string]$s.Name] = $s }
+
+# 2. Роли Windows
 $roles = @()
-if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
-  $roles = @(Get-WindowsFeature | Where-Object { $_.Installed } | Select-Object -First 40 | ForEach-Object {
-    @{ name = [string]$_.Name; display_name = [string]$_.DisplayName }
-  })
-} elseif (Get-Command Get-WindowsOptionalFeature -ErrorAction SilentlyContinue) {
-  $roles = @(Get-WindowsOptionalFeature -Online | Where-Object { $_.State -eq 'Enabled' } | Select-Object -First 35 | ForEach-Object {
-    @{ name = [string]$_.FeatureName; display_name = [string]$_.FeatureName }
-  })
+if (Get-Command Get-WindowsFeature -EA 0) { $roles = @(Get-WindowsFeature -EA 0 | Where-Object { $_.Installed -and $_.Depth -le 2 } | Select-Object -First 30 | ForEach-Object { @{ name = S $_.Name; display_name = S $_.DisplayName } }) }
+$rNames = @($roles | ForEach-Object { $_.name })
+foreach ($row in ('NTDS|AD-Domain-Services|Active Directory (AD DS);ADWS|ADWS|AD Web Services;Kdc|KDC|Kerberos KDC;DNS|DNS|DNS Server;DHCPServer|DHCP|DHCP Server;DFSR|DFSR|DFS Replication;W3SVC|Web-Server|IIS Web Server;vmms|Hyper-V|Microsoft Hyper-V;MSSQLSERVER|MSSQL|SQL Server;TermService|RDS|Remote Desktop (RDP);LanmanServer|File-Services|SMB File Server;WinRM|WinRM|WinRM;sshd|OpenSSH|OpenSSH Server' -split ';')) {
+  $rp = $row -split '\|'
+  if ($svcMap.ContainsKey($rp[0]) -and ($rNames -notcontains $rp[1]) -and ($rp[0] -notin @('TermService','LanmanServer','WinRM') -or [string]$svcMap[$rp[0]].Status -eq 'Running' -or $roles.Count -lt 3)) {
+    $roles += @{ name = $rp[1]; display_name = $rp[2] }
+  }
 }
 
-# Глубокая инспекция Hyper-V (хост, виртуальные коммутаторы, вложенные ВМ, VHDX, чекпоинты)
-$vmmsSvc = Get-Service -Name 'vmms' -ErrorAction SilentlyContinue
-$hasHyperVCmd = [bool](Get-Command 'Hyper-V\Get-VM' -ErrorAction SilentlyContinue) -or [bool](Get-Command 'Get-VM' -ErrorAction SilentlyContinue)
-$hyperv = @{
-  enabled = [bool]($vmmsSvc -or $hasHyperVCmd)
-  vmms_status = if ($vmmsSvc) { [string]$vmmsSvc.Status } else { 'NotInstalled' }
-  host = $null
-  switches = @()
-  vms = @()
-}
+# 3. Базовый профиль доменных служб
+$ntdsSvc = $svcMap['NTDS']; $dnsSvc = $svcMap['DNS']; $dhcpSvc = $svcMap['DHCPServer']; $iisSvc = $svcMap['W3SVC']
+$domainServices = @{ enabled = [bool]($isDc -or $ntdsSvc -or $dnsSvc -or $dhcpSvc -or $iisSvc); is_domain_controller = [bool]($isDc -or $ntdsSvc); domain_name = $domStr; ntds_status = S $ntdsSvc.Status; dns_status = S $dnsSvc.Status; kdc_status = S $svcMap['Kdc'].Status; dfsr_status = S $svcMap['DFSR'].Status; netlogon_status = S $svcMap['Netlogon'].Status; dns_zones = @(); domain_controllers = @(); ous = @(); computers = @() }
 
+# 4. Hyper-V
+$vmmsSvc = $svcMap['vmms']; $hasHv = [bool](Get-Command 'Get-VM' -EA 0)
+$hyperv = @{ enabled = [bool]($vmmsSvc -or $hasHv); vmms_status = S $vmmsSvc.Status 'NotInstalled'; host = $null; switches = @(); vms = @() }
 if ($hyperv.enabled) {
-  $hvHost = Get-VMHost -ErrorAction SilentlyContinue
-  if ($hvHost) {
-    $hyperv.host = @{
-      virtual_machine_path = [string]$hvHost.VirtualMachinePath
-      virtual_hard_disk_path = [string]$hvHost.VirtualHardDiskPath
-      logical_processors = [int]$hvHost.LogicalProcessorCount
-      memory_capacity_mb = [math]::Round($hvHost.MemoryCapacity / 1MB, 0)
-      enhanced_session_mode = [bool]$hvHost.EnableEnhancedSessionMode
-      numa_spanning = [bool]$hvHost.NumaSpanningEnabled
-    }
-  }
-
-  $hyperv.switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | ForEach-Object {
-    @{
-      name = [string]$_.Name
-      type = [string]$_.SwitchType
-      switch_type = [string]$_.SwitchType
-      adapter = [string]$_.NetAdapterInterfaceDescription
-      adapter_description = [string]$_.NetAdapterInterfaceDescription
-      allow_mgmt_os = [bool]$_.AllowManagementOS
-      allow_management_os = [bool]$_.AllowManagementOS
-    }
-  })
-
-  $hyperv.vms = @(Get-VM -ErrorAction SilentlyContinue | ForEach-Object {
+  $hvH = Get-VMHost -EA 0
+  if ($hvH) { $hyperv.host = @{ virtual_machine_path = S $hvH.VirtualMachinePath; virtual_hard_disk_path = S $hvH.VirtualHardDiskPath } }
+  $hyperv.switches = @(Get-VMSwitch -EA 0 | ForEach-Object { @{ name = S $_.Name; type = S $_.SwitchType; adapter = S $_.NetAdapterInterfaceDescription; allow_mgmt_os = [bool]$_.AllowManagementOS } })
+  $hyperv.vms = @(Get-VM -EA 0 | ForEach-Object {
     $v = $_
-    $vDisks = @(Get-VMHardDiskDrive -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
-      $d = $_
-      $vhd = Get-VHD -Path $d.Path -ErrorAction SilentlyContinue
-      $exists = if ($d.Path) { [bool](Test-Path -LiteralPath $d.Path -ErrorAction SilentlyContinue) } else { $true }
-      @{
-        controller = "$($d.ControllerType) $($d.ControllerNumber):$($d.ControllerLocation)"
-        path = [string]$d.Path
-        exists = $exists
-        vhd_format = if ($vhd) { [string]$vhd.VhdFormat } else { '' }
-        vhd_type = if ($vhd) { [string]$vhd.VhdType } else { '' }
-        file_size_gb = if ($vhd) { [math]::Round($vhd.FileSize / 1GB, 2) } else { 0 }
-        max_size_gb = if ($vhd) { [math]::Round($vhd.Size / 1GB, 2) } else { 0 }
-        parent_path = if ($vhd -and $vhd.ParentPath) { [string]$vhd.ParentPath } else { '' }
-      }
-    })
-    $vNics = @(Get-VMNetworkAdapter -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
-      $vlanObj = Get-VMNetworkAdapterVlan -VMNetworkAdapter $_ -ErrorAction SilentlyContinue
-      $vlanId = if ($vlanObj -and $vlanObj.AccessVlanId) { [int]$vlanObj.AccessVlanId } else { 0 }
-      @{
-        name = [string]$_.Name
-        switch_name = [string]$_.SwitchName
-        mac = [string]$_.MacAddress
-        ips = @($_.IPAddresses | ForEach-Object { [string]$_ })
-        status = [string]($_.Status -join ', ')
-        vlan_id = if ($vlanId -gt 0) { $vlanId } else { $null }
-      }
-    })
-    $vSnaps = @(Get-VMSnapshot -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
-      @{
-        name = [string]$_.Name
-        type = [string]$_.SnapshotType
-        snapshot_type = [string]$_.SnapshotType
-        created_at = if ($_.CreationTime) { $_.CreationTime.ToString('yyyy-MM-dd HH:mm') } else { '' }
-      }
-    })
-    $vInt = @(Get-VMIntegrationService -VMName $v.Name -ErrorAction SilentlyContinue | Where-Object { $_.Enabled } | ForEach-Object {
-      [string]$_.Name
-    })
-    @{
-      name = [string]$v.Name
-      id = [string]$v.Id
-      state = [string]$v.State
-      status = [string]$v.Status
-      generation = [int]$v.Generation
-      version = [string]$v.Version
-      cpu_count = [int]$v.ProcessorCount
-      cpu_usage_pct = [int]$v.CPUUsage
-      memory_assigned_mb = [math]::Round($v.MemoryAssigned / 1MB, 0)
-      memory_startup_mb = [math]::Round($v.MemoryStartup / 1MB, 0)
-      memory_min_mb = [math]::Round($v.MemoryMinimum / 1MB, 0)
-      memory_max_mb = [math]::Round($v.MemoryMaximum / 1MB, 0)
-      memory_minimum_mb = [math]::Round($v.MemoryMinimum / 1MB, 0)
-      memory_maximum_mb = [math]::Round($v.MemoryMaximum / 1MB, 0)
-      dynamic_memory = [bool]$v.DynamicMemoryEnabled
-      uptime_sec = if ($v.Uptime) { [int]$v.Uptime.TotalSeconds } else { 0 }
-      auto_start = [string]$v.AutomaticStartAction
-      notes = [string]$v.Notes
-      disks = $vDisks
-      nics = $vNics
-      adapters = $vNics
-      checkpoints = $vSnaps
-      integration_services = $vInt
-    }
+    $vD = @(Get-VMHardDiskDrive -VMName $v.Name -EA 0 | ForEach-Object { $d = $_; $vhd = Get-VHD -Path $d.Path -EA 0; @{ controller = "$($d.ControllerType) $($d.ControllerNumber):$($d.ControllerLocation)"; path = S $d.Path; exists = if ($d.Path) { [bool](Test-Path -LiteralPath $d.Path -EA 0) } else { $true }; vhd_format = S $vhd.VhdFormat; vhd_type = S $vhd.VhdType; file_size_gb = R ($vhd.FileSize / 1GB) 2; max_size_gb = R ($vhd.Size / 1GB) 2 } })
+    $vN = @(Get-VMNetworkAdapter -VMName $v.Name -EA 0 | ForEach-Object { $vl = Get-VMNetworkAdapterVlan -VMNetworkAdapter $_ -EA 0; $vid = if ($vl.AccessVlanId) { [int]$vl.AccessVlanId } else { 0 }; @{ name = S $_.Name; switch_name = S $_.SwitchName; mac = S $_.MacAddress; ips = @($_.IPAddresses | ForEach-Object { "$_" }); status = [string]($_.Status -join ', '); vlan_id = if ($vid -gt 0) { $vid } else { $null } } })
+    $vS = @(Get-VMSnapshot -VMName $v.Name -EA 0 | ForEach-Object { @{ name = S $_.Name; type = S $_.SnapshotType; created_at = if ($_.CreationTime) { $_.CreationTime.ToString('yyyy-MM-dd HH:mm') } else { '' } } })
+    @{ name = S $v.Name; id = S $v.Id; state = S $v.State; status = S $v.Status; generation = [int]$v.Generation; cpu_count = [int]$v.ProcessorCount; cpu_usage_pct = [int]$v.CPUUsage; memory_assigned_mb = R ($v.MemoryAssigned / 1MB) 0; memory_startup_mb = R ($v.MemoryStartup / 1MB) 0; memory_min_mb = R ($v.MemoryMinimum / 1MB) 0; memory_max_mb = R ($v.MemoryMaximum / 1MB) 0; dynamic_memory = [bool]$v.DynamicMemoryEnabled; uptime_sec = if ($v.Uptime) { [int]$v.Uptime.TotalSeconds } else { 0 }; disks = $vD; nics = $vN; checkpoints = $vS; integration_services = @() }
   })
 }
+# __AD_EXT_HOOK__
 
-# WSL2 дистрибутивы (из реестра профилей без блокирующего запуска wsl.exe)
-$wslList = @()
-Get-ChildItem 'Registry::HKEY_USERS\*\Software\Microsoft\Windows\CurrentVersion\Lxss\*' -ErrorAction SilentlyContinue | ForEach-Object {
-  $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
-  if ($p -and $p.DistributionName) {
-    $wslList += @{
-      name = [string]$p.DistributionName
-      version = if ($p.Version) { "WSL$($p.Version)" } else { 'WSL' }
-      base_path = [string]$p.BasePath
+# 5. WSL2 и Docker
+$wslList = @(); $containers = @(); if (Get-Command docker -EA 0) { foreach ($line in @(docker ps -a --format "{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}" 2>$null)) { $pt = $line -split '\|', 6; if ($pt.Count -ge 5) { $containers += @{ id = $pt[0]; name = $pt[1]; image = $pt[2]; state = $pt[3]; status = $pt[4]; ports = if ($pt.Count -ge 6) { $pt[5] } else { '' } } } } }
+
+# 6. Диски, тома и SMB-шары
+$physDisks = @(Gw 'Win32_DiskDrive' | ForEach-Object { $stV = S $_.Status; @{ name = "Disk $($_.Index)"; model = S $_.Model (S $_.Caption); type = S $_.MediaType 'Disk'; bus = S $_.InterfaceType 'Storage'; size_gb = R ($_.Size / 1GB) 1; health = if (-not $stV -or $stV -eq 'OK') { 'Healthy' } else { $stV }; children = @() } })
+$volumes = try { @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.TotalSize -gt 0 } | ForEach-Object { $tG = R ($_.TotalSize / 1GB) 2; $fG = R ($_.AvailableFreeSpace / 1GB) 2; $uG = R ([math]::Max(0, $tG - $fG)) 2; $rS = S $_.Name; @{ device = $rS.TrimEnd('\'); label = S $_.VolumeLabel; fstype = S $_.DriveFormat; total_gb = $tG; used_gb = $uG; free_gb = $fG; used_pct = if ($tG -gt 0) { R (($uG / $tG) * 100) 1 } else { 0 }; mount = $rS } }) } catch { @() }
+$shares = @(); $shReg = Get-Item "$ccs\Services\LanmanServer\Shares" -EA 0
+if ($shReg) { foreach ($vn in $shReg.GetValueNames()) { if ($vn -and $vn -notlike '*$') { $pV = ''; $dV = ''; foreach ($ln in @($shReg.GetValue($vn))) { if ($ln -like 'Path=*') { $pV = $ln.Substring(5) } elseif ($ln -like 'Remark=*') { $dV = $ln.Substring(7) } }; $shares += @{ name = "$vn"; path = $pV; description = $dV } } } }
+
+# 7. Сетевые адаптеры и порты
+$netIfaces = @()
+try {
+  foreach ($ni in @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.NetworkInterfaceType -ne 'Loopback' })) {
+    $ipP = $ni.GetIPProperties(); $ipsA = @()
+    foreach ($ua in $ipP.UnicastAddresses) { $ipS = S $ua.Address.IPAddressToString; if ($ipS -and $ipS -notlike '127.*' -and $ipS -notlike 'fe80*') { $ipsA += "$ipS/$(if ($ua.PrefixLength -gt 0) { [int]$ua.PrefixLength } else { 24 })" } }
+    $gwA = @($ipP.GatewayAddresses | Where-Object { $_.Address -and $_.Address.IPAddressToString -ne '0.0.0.0' } | ForEach-Object { S $_.Address.IPAddressToString })
+    $dnA = @($ipP.DnsAddresses | Where-Object { $_ -and $_.IPAddressToString -notlike 'fec0*' } | ForEach-Object { S $_.IPAddressToString })
+    $rM = S $ni.GetPhysicalAddress().ToString(); $stS = S $ni.OperationalStatus
+    if ($stS -eq 'Up' -or $ipsA.Count -gt 0) {
+      $spS = if ($ni.Speed -ge 1000000000) { "$(R ($ni.Speed / 1000000000) 1) Gbps" } elseif ($ni.Speed -gt 0) { "$(R ($ni.Speed / 1000000) 0) Mbps" } else { '' }
+      $netIfaces += @{ name = S $ni.Name; description = S $ni.Description; state = $stS; mac = if ($rM.Length -ge 12) { ($rM -replace '(..)(?=.)', '$1-') } else { $rM }; speed = $spS; ips = $ipsA; gateways = $gwA; dns_servers = $dnA }
+    }
+  }
+} catch {}
+$procMap = @{}; Get-Process -EA 0 | ForEach-Object { $procMap[[int]$_.Id] = S $_.ProcessName }
+$listenPorts = @(); $seenPk = @{}
+foreach ($nln in @(netstat.exe -ano -p tcp 2>$null)) {
+  if ($nln -match '^\s*TCP\s+(\S+)\s+\S+:0\s+.+?\s+(\d+)\s*$') {
+    $lep = $matches[1]; $pidN = [int]$matches[2]; $lc = $lep.LastIndexOf(':')
+    if ($lc -gt 0 -and $listenPorts.Count -lt 55) {
+      $ap = $lep.Substring(0, $lc).Trim('[', ']'); $pp = [int]$lep.Substring($lc + 1); $dk = "$ap`:$pp"
+      if (-not $seenPk.ContainsKey($dk)) { $seenPk[$dk] = $true; $listenPorts += @{ proto = 'tcp'; address = $ap; port = $pp; pid = $pidN; process = if ($procMap.ContainsKey($pidN)) { $procMap[$pidN] } else { "PID $pidN" } } }
     }
   }
 }
 
-# Контейнеры Docker (если установлены в Windows)
-$containers = @()
-if (Get-Command docker -ErrorAction SilentlyContinue) {
-  $dOut = @(docker ps -a --format "{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}" 2>$null)
-  foreach ($line in $dOut) {
-    $parts = $line -split '\|', 6
-    if ($parts.Count -ge 5) {
-      $containers += @{
-        id = $parts[0]
-        name = $parts[1]
-        image = $parts[2]
-        state = $parts[3]
-        status = $parts[4]
-        ports = if ($parts.Count -ge 6) { $parts[5] } else { '' }
-      }
-    }
-  }
-}
+# 8. Службы и процессы
+$svcs = @($allSvcs | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 45 | ForEach-Object { @{ name = S $_.Name; display_name = S $_.DisplayName; description = S $_.DisplayName; status = 'running'; start_type = S $_.StartType } })
+$topProcs = @(Get-Process -EA 0 | Sort-Object WorkingSet64 -Descending | Select-Object -First 18 | ForEach-Object { @{ pid = "$($_.Id)"; name = S $_.ProcessName; user = ''; cpu = "$(R $_.CPU 1)"; mem_mb = R ($_.WorkingSet64 / 1MB) 1; command = S $_.ProcessName } })
 
-# Физические диски и логические тома Windows
-$physDisks = @()
-if (Get-Command Get-PhysicalDisk -ErrorAction SilentlyContinue) {
-  $physDisks = @(Get-PhysicalDisk | ForEach-Object {
-    @{
-      name = "Disk $($_.DeviceId)"
-      model = [string]$_.FriendlyName
-      type = [string]$_.MediaType
-      bus = [string]$_.BusType
-      size_gb = [math]::Round($_.Size / 1GB, 1)
-      health = [string]$_.HealthStatus
-      children = @()
-    }
-  })
-}
-
-$volumes = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.Size -gt 0 } | ForEach-Object {
-  $totGb = [math]::Round($_.Size / 1GB, 2)
-  $freeGb = [math]::Round($_.SizeRemaining / 1GB, 2)
-  $uGb = [math]::Round([math]::Max(0, $totGb - $freeGb), 2)
-  $uPct = if ($totGb -gt 0) { [math]::Round(($uGb / $totGb) * 100, 1) } else { 0 }
-  $drv = if ($_.DriveLetter) { "$($_.DriveLetter):" } else { [string]$_.FileSystemLabel }
-  $mntVal = if ($_.DriveLetter) { "$($_.DriveLetter):\" } else { '(System Volume)' }
-  @{
-    device = $drv
-    label = [string]$_.FileSystemLabel
-    fstype = [string]$_.FileSystem
-    total_gb = $totGb
-    used_gb = $uGb
-    free_gb = $freeGb
-    used_pct = $uPct
-    usage_pct = $uPct
-    mount = $mntVal
-    mountpoint = $mntVal
-  }
-})
-
-$shares = @()
-if (Get-Command Get-SmbShare -ErrorAction SilentlyContinue) {
-  $shares = @(Get-SmbShare | Where-Object { -not $_.Special } | Select-Object -First 20 | ForEach-Object {
-    @{ name = [string]$_.Name; path = [string]$_.Path; description = [string]$_.Description }
-  })
-}
-
-# Сетевые адаптеры и прослушиваемые порты
-$netIfaces = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
-  $na = $_
-  $ips = @(Get-NetIPAddress -InterfaceIndex $na.ifIndex -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike 'fe80*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
-  @{
-    name = [string]$na.Name
-    description = [string]$na.InterfaceDescription
-    state = [string]$na.Status
-    mac = [string]$na.MacAddress
-    speed = [string]$na.LinkSpeed
-    ips = $ips
-  }
-})
-
-$procMap = @{}
-Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[[int]$_.Id] = [string]$_.ProcessName }
-
-$listenPorts = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -First 45 | ForEach-Object {
-  $pidVal = [int]$_.OwningProcess
-  @{
-    proto = 'tcp'
-    address = [string]$_.LocalAddress
-    port = [int]$_.LocalPort
-    pid = $pidVal
-    process = if ($procMap.ContainsKey($pidVal)) { $procMap[$pidVal] } else { "PID $pidVal" }
-  }
-})
-
-# Службы и топ процессов
-$svcs = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 35 | ForEach-Object {
-  @{
-    name = [string]$_.Name
-    description = [string]$_.DisplayName
-    status = 'running'
-    start_type = [string]$_.StartType
-  }
-})
-
-$topProcs = @(Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 | ForEach-Object {
-  @{
-    pid = [string]$_.Id
-    user = ''
-    cpu = if ($null -ne $_.CPU) { [string][math]::Round($_.CPU, 1) } else { '0' }
-    mem_mb = [math]::Round($_.WorkingSet64 / 1MB, 1)
-    command = [string]$_.ProcessName
-  }
-})
-
-# Диагностика ошибок Windows, служб, дисков и Hyper-V («где ошибка»)
+# 9. Диагностика («где ошибка»)
 $diagnostics = @()
-$skipAutoSvcs = @('sppsvc','MapsBroker','RemoteRegistry','TrustedInstaller','CDPSvc','edgeupdate','edgeupdatem','MicrosoftEdgeElevationService','gupdate','gupdatem','WbioSrvc','ShellHWDetection','SysMain','DoSvc','StateRepository','tiledatamodelsvc','cbdhsvc','OneSyncSvc','AJRouter','dmwappushservice','wuauserv','UsoSvc')
-Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } | ForEach-Object {
-  $sn = [string]$_.Name
-  $baseSn = ($sn -split '_')[0]
-  if ($skipAutoSvcs -notcontains $sn -and $skipAutoSvcs -notcontains $baseSn) {
-    $diagnostics += @{
-      severity = 'error'
-      layer = 'services'
-      component = "Служба $sn"
-      title = "Остановлена автозапускаемая служба $($_.DisplayName)"
-      message = "Служба '$sn' имеет тип запуска Automatic, но сейчас в статусе $($_.Status)."
-      fix_hint = "Запустите службу: Start-Service -Name '$sn' и проверьте журнал событий."
-    }
+$skipSvcs = 'sppsvc|MapsBroker|RemoteRegistry|TrustedInstaller|CDPSvc|edgeupdate|edgeupdatem|MicrosoftEdgeElevationService|gupdate|gupdatem|WbioSrvc|ShellHWDetection|SysMain|DoSvc|StateRepository|tiledatamodelsvc|cbdhsvc|OneSyncSvc|AJRouter|dmwappushservice|wuauserv|UsoSvc|GISvc|iaStorDataMgrSvc' -split '\|'
+$allSvcs | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } | ForEach-Object {
+  $sn = S $_.Name; $bsn = ($sn -split '_')[0]
+  if ($skipSvcs -notcontains $sn -and $skipSvcs -notcontains $bsn) {
+    $isAd = $sn -in @('NTDS','DNS','Kdc','Netlogon','DFSR','ADWS')
+    $diagnostics += @{ severity = if ($isAd) {'critical'} else {'error'}; layer = if ($isAd) {'ad'} else {'services'}; component = "Служба $sn"; title = "Остановлена $($_.DisplayName)"; message = "$sn ($($_.Status))"; fix_hint = "Start-Service '$sn'" }
   }
 }
-
-if ($hyperv.enabled -and $hyperv.vmms_status -ne 'Running') {
-  $diagnostics += @{
-    severity = 'critical'
-    layer = 'hyperv'
-    component = 'Hyper-V VMMS'
-    title = 'Служба управления Hyper-V (vmms) остановлена'
-    message = "Текущий статус службы vmms: $($hyperv.vmms_status)."
-    fix_hint = "Выполните Start-Service vmms в PowerShell от имени Администратора."
-  }
-}
-
+if ($hyperv.enabled -and $hyperv.vmms_status -ne 'Running') { $diagnostics += @{ severity = 'critical'; layer = 'hyperv'; component = 'VMMS'; title = 'Служба Hyper-V остановлена'; message = $hyperv.vmms_status; fix_hint = 'Start-Service vmms' } }
 foreach ($hvVm in $hyperv.vms) {
-  if ($hvVm.status -and $hvVm.status -notmatch 'Operating normally|Работает нормально') {
-    $diagnostics += @{
-      severity = 'error'
-      layer = 'hyperv'
-      component = "Hyper-V ВМ $($hvVm.name)"
-      title = "Сбой статуса вложенной ВМ $($hvVm.name)"
-      message = "Состояние: $($hvVm.state), операционный статус: $($hvVm.status)."
-      fix_hint = "Проверьте журнал Microsoft-Windows-Hyper-V-Worker-Admin и доступность дисков VHDX."
-    }
-  }
-  foreach ($vd in $hvVm.disks) {
-    if ($vd.path -and ($vd.exists -eq $false)) {
-      $diagnostics += @{
-        severity = 'critical'
-        layer = 'hyperv'
-        component = "Диск VHDX ($($hvVm.name))"
-        title = "Не найден файл виртуального диска VHDX"
-        message = "Отсутствует файл диска по пути: $($vd.path)."
-        fix_hint = "Проверьте подключение тома хранения или перепривяжите VHDX в диспетчере Hyper-V."
-      }
-    }
+  if ($hvVm.status -and $hvVm.status -notmatch 'Operating normally|Работает нормально') { $diagnostics += @{ severity = 'error'; layer = 'hyperv'; component = $hvVm.name; title = "Сбой ВМ $($hvVm.name)"; message = "$($hvVm.state) / $($hvVm.status)"; fix_hint = 'Проверьте Hyper-V-Worker-Admin' } }
+  foreach ($vd in $hvVm.disks) { if ($vd.path -and ($vd.exists -eq $false)) { $diagnostics += @{ severity = 'critical'; layer = 'hyperv'; component = $hvVm.name; title = 'Не найден VHDX'; message = $vd.path; fix_hint = 'Проверьте путь VHDX' } } }
+}
+foreach ($ln in @('Directory Service','DNS Server','DFS Replication','Microsoft-Windows-Hyper-V-VMMS-Admin','Microsoft-Windows-Hyper-V-Worker-Admin','System','Application')) {
+  foreach ($ev in @(Get-WinEvent -FilterHashtable @{ LogName = $ln; Level = 1,2; StartTime = (Get-Date).AddHours(-24) } -MaxEvents 4 -EA 0)) {
+    $pv = S $ev.ProviderName; $mS = (S $ev.Message -replace '\s+', ' ').Trim(); if ($mS.Length -gt 200) { $mS = $mS.Substring(0, 200) + '...' }
+    $eL = if ($ln -in @('Directory Service','DNS Server','DFS Replication') -or $pv -match 'NTDS|ActiveDirectory|Netlogon|Kerberos|DFSR') {'ad'} elseif ($ln -like '*Hyper-V*' -or $pv -like '*Hyper-V*') {'hyperv'} elseif ($pv -match 'Disk|Ntfs|Stor|Volsnap|partmgr') {'storage'} elseif ($pv -match 'Tcpip|DNS|NetBT|Smb|VMSMP') {'network'} elseif ($pv -match 'Service Control') {'services'} else {'os'}
+    $diagnostics += @{ severity = if ($ev.Level -eq 1) {'critical'} else {'error'}; layer = $eL; component = "$pv ($($ev.Id))"; title = "$ln · EventID $($ev.Id)"; message = $mS; timestamp = if ($ev.TimeCreated) { $ev.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') } else { '' }; fix_hint = "Event Viewer -> $ln ($($ev.Id))" }
   }
 }
 
-foreach ($logName in @('Microsoft-Windows-Hyper-V-VMMS-Admin','Microsoft-Windows-Hyper-V-Worker-Admin','System','Application')) {
-  $evts = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; Level = 1,2; StartTime = (Get-Date).AddHours(-24) } -MaxEvents 4 -ErrorAction SilentlyContinue)
-  foreach ($ev in $evts) {
-    $prov = [string]$ev.ProviderName
-    $msgShort = ([string]$ev.Message -replace '\s+', ' ').Trim()
-    if ($msgShort.Length -gt 240) { $msgShort = $msgShort.Substring(0, 240) + '...' }
-    $evLayer = if ($logName -like '*Hyper-V*' -or $prov -like '*Hyper-V*') { 'hyperv' }
-      elseif ($prov -match 'Disk|Ntfs|Stor|Volsnap|partmgr') { 'storage' }
-      elseif ($prov -match 'Tcpip|DNS|NetBT|Smb| VMSMP') { 'network' }
-      elseif ($prov -match 'Service Control') { 'services' }
-      else { 'os' }
-    $diagnostics += @{
-      severity = if ($ev.Level -eq 1) { 'critical' } else { 'error' }
-      layer = $evLayer
-      component = "$prov (EventID $($ev.Id))"
-      title = "Ошибка журнала $logName · EventID $($ev.Id)"
-      message = $msgShort
-      timestamp = if ($ev.TimeCreated) { $ev.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') } else { '' }
-      fix_hint = "Откройте Event Viewer -> $logName (Источник: $prov, код $($ev.Id))."
-    }
-  }
-}
-
-$machineUuid = if ($csp -and $csp.UUID -and $csp.UUID -ne 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF') { [string]$csp.UUID } else { [string]$env:COMPUTERNAME }
-
+$mUuid = if ($csp.UUID -and $csp.UUID -ne 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF') { S $csp.UUID } else { S $cryptoReg.MachineGuid $hName }
 $result = @{
-  platform = 'windows'
-  machine_id = $machineUuid
+  platform = 'windows'; machine_id = $mUuid
   os_info = @{
-    os_name = if ($os) { [string]$os.Caption } else { 'Microsoft Windows' }
-    version = if ($os) { [string]$os.Version } else { '' }
-    build = if ($os) { [string]$os.BuildNumber } else { '' }
-    kernel = if ($os) { "NT $($os.Version)" } else { '' }
-    arch = if ($os) { [string]$os.OSArchitecture } else { '64-bit' }
-    hostname = [string]$env:COMPUTERNAME
-    domain = if ($cs) { [string]$cs.Domain } else { 'WORKGROUP' }
-    boot_mode = $bootMode
-    uptime_sec = $uptimeSec
-    init_system = 'Windows SCM'
-    virt_env = if ($cs -and $cs.HypervisorPresent) { "Hypervisor / $($cs.Model)" } else { 'Bare Metal' }
-    nested_virt_supported = [bool]($hyperv.enabled -or ($cpuFirst -and $cpuFirst.VirtualizationFirmwareEnabled))
-    cpu_model = if ($cpuFirst) { [string]$cpuFirst.Name.Trim() } else { 'x86_64 Processor' }
-    cpu_cores = if ($cpuFirst) { [int]$cpuFirst.NumberOfCores } else { 1 }
-    cpu_logical = if ($cs) { [int]$cs.NumberOfLogicalProcessors } else { 1 }
-    cpu_usage_pct = $cpuPct
-    ram_total_mb = $totalMb
-    ram_used_mb = $usedMb
-    ram_usage_pct = $ramPct
+    os_name = $osCap; version = $osVer; build = $osBld; kernel = "NT $osVer"; arch = $osArc
+    hostname = $hName; domain = $domStr; domain_role = $domRole; boot_mode = $bootMode
+    uptime_sec = $uptimeSec; init_system = 'Windows SCM'
+    virt_env = if ($cs.HypervisorPresent) { "Hypervisor / $(S $cs.Model)" } else { S $cs.Model 'Bare Metal' }
+    nested_virt_supported = [bool]($hyperv.enabled -or $cpu0.VirtualizationFirmwareEnabled)
+    cpu_model = $cpuMod; cpu_cores = $cpuCor; cpu_logical = $cpuLog; cpu_usage_pct = $cpuPct
+    ram_total_mb = $totalMb; ram_used_mb = $usedMb; ram_usage_pct = $ramPct
   }
-  roles = $roles
-  hyperv = $hyperv
-  wsl_distros = $wslList
-  docker_containers = $containers
-  block_devices = $physDisks
-  filesystems = $volumes
-  smb_shares = $shares
-  shares = $shares
-  guest_interfaces = $netIfaces
-  listening_ports = $listenPorts
-  services = $svcs
-  processes = $topProcs
+  roles = $roles; domain_services = $domainServices; hyperv = $hyperv; wsl_distros = $wslList; docker_containers = $containers
+  block_devices = $physDisks; filesystems = $volumes; smb_shares = $shares
+  guest_interfaces = $netIfaces; listening_ports = $listenPorts; services = $svcs; processes = $topProcs
   diagnostics = @($diagnostics | Select-Object -First 25)
 }
+$result | ConvertTo-Json -Depth 8 -Compress
+"""
 
-$result | ConvertTo-Json -Depth 7 -Compress
+
+WINDOWS_AD_DNS_EXTENDED_POWERSHELL = r"""
+Get-ChildItem 'Registry::HKEY_USERS\*\Software\Microsoft\Windows\CurrentVersion\Lxss\*' -EA 0 | ForEach-Object { $p = Get-ItemProperty $_.PSPath -EA 0; if ($p.DistributionName) { $wslList += @{ name = S $p.DistributionName; version = "WSL$($p.Version)" } } }
+$domainServices['forest_name'] = ''; $domainServices['domain_mode'] = ''; $domainServices['pdc_owner'] = ''
+$domainServices['users_count'] = 0; $domainServices['computers_count'] = 0; $domainServices['groups_count'] = 0; $domainServices['ous_count'] = 0
+$domainServices['dhcp_scopes'] = @(); $domainServices['iis_sites'] = @()
+if ($dnsSvc) {
+  $seenZ = @{}
+  foreach ($zr in @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\DNS Server\Zones\*', "$ccs\Services\DNS\Zones\*")) {
+    Get-Item $zr -EA 0 | ForEach-Object {
+      $zn = S $_.PSChildName
+      if ($zn -and -not $seenZ.ContainsKey($zn) -and $zn -notin @('0.in-addr.arpa','127.in-addr.arpa','255.in-addr.arpa','TrustAnchors','..Cache')) {
+        $seenZ[$zn] = $true; $zp = Get-ItemProperty $_.PSPath -EA 0
+        $domainServices.dns_zones += @{ name = $zn; type = switch ($zp.Type) { 1 {'Primary'} 2 {'Secondary'} 3 {'Stub'} 4 {'Forwarder'} default {'AD-Primary'} } }
+      }
+    }
+  }
+}
+if ($roles.Count -le 3) {
+  foreach ($wf in @(Gw 'Win32_ServerFeature' | Where-Object { $_.ParentID -eq 0 } | Select-Object -First 35)) {
+    if ($wf.Name -and ($roles.display_name -notcontains (S $wf.Name))) { $roles += @{ name = "F-$($wf.ID)"; display_name = S $wf.Name } }
+  }
+}
+if ($hyperv.enabled) {
+  if ($hyperv.switches.Count -eq 0) { $hyperv.switches = @(Gw 'Msvm_VirtualEthernetSwitch' 'root\virtualization\v2' | ForEach-Object { @{ name = S $_.ElementName; type = 'vSwitch'; adapter = S $_.Description; allow_mgmt_os = $true } }) }
+  if ($hyperv.vms.Count -eq 0) { $hyperv.vms = @(Gw 'Msvm_ComputerSystem' 'root\virtualization\v2' | Where-Object { $_.Name -ne $hName -and $null -ne $_.ProcessID } | ForEach-Object { @{ name = S $_.ElementName; id = S $_.Name; state = (switch ([int]$_.EnabledState) { 2 {'Running'} 3 {'Off'} 32768 {'Paused'} default {'Saved'} }); status = 'Operating normally'; generation = 2; cpu_count = 1; memory_assigned_mb = 0; memory_startup_mb = 0; disks = @(); nics = @(); checkpoints = @(); integration_services = @() } }) }
+}
+function QAd($flt, $lim, [string[]]$prp) {
+  $s = New-Object DirectoryServices.DirectorySearcher($flt); $s.PageSize = 500; $s.SizeLimit = $lim
+  $s.ServerTimeLimit = [TimeSpan]::FromSeconds(3); $s.ClientTimeout = [TimeSpan]::FromSeconds(4)
+  foreach ($p in $prp) { [void]$s.PropertiesToLoad.Add($p) }; return $s.FindAll()
+}
+if (($isDc -or $ntdsSvc) -and (-not $ntdsSvc -or [string]$ntdsSvc.Status -eq 'Running')) {
+  try {
+    $adDom = [DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain()
+    if ($adDom) {
+      $domainServices.domain_name = S $adDom.Name $domStr
+      $domainServices.forest_name = S $adDom.Forest.Name
+      $domainServices.domain_mode = S $adDom.DomainMode
+      $domainServices.pdc_owner = S $adDom.PdcRoleOwner.Name
+      $domainServices.domain_controllers = @($adDom.DomainControllers | Select-Object -First 15 | ForEach-Object { @{ name = S $_.Name; ip = S $_.IPAddress; os = S $_.OSVersion; site = S $_.SiteName } })
+    }
+  } catch {}
+  try { $r0 = QAd '(objectCategory=organizationalUnit)' 300 @('ou'); $domainServices.ous_count = [int]$r0.Count; $oa = @(); foreach ($x in $r0) { if ($oa.Count -lt 24 -and $x.Properties['ou'].Count -gt 0) { $oa += S $x.Properties['ou'][0] } }; $domainServices.ous = $oa; $r0.Dispose() } catch {}
+  try { $r1 = QAd '(objectClass=computer)' 500 @('cn','dNSHostName','operatingSystem'); $domainServices.computers_count = [int]$r1.Count; $ca = @(); foreach ($x in $r1) { if ($ca.Count -lt 24 -and $x.Properties['cn'].Count -gt 0) { $ca += @{ name = S $x.Properties['cn'][0]; dns_name = S $x.Properties['dnshostname'][0]; os = S $x.Properties['operatingsystem'][0] } } }; $domainServices.computers = $ca; $r1.Dispose() } catch {}
+  try { $r2 = QAd '(&(objectCategory=person)(objectClass=user))' 2000 @('cn'); $domainServices.users_count = [int]$r2.Count; $r2.Dispose() } catch {}
+  try { $r3 = QAd '(objectClass=group)' 2000 @('cn'); $domainServices.groups_count = [int]$r3.Count; $r3.Dispose() } catch {}
+}
+if ($dhcpSvc) {
+  Get-Item "$ccs\Services\DHCPServer\Configuration\Subnets\*" -EA 0 | Select-Object -First 20 | ForEach-Object {
+    $sp = Get-ItemProperty $_.PSPath -EA 0; $domainServices.dhcp_scopes += @{ subnet = S $_.PSChildName; name = S $sp.SubnetName }
+  }
+}
+if ($iisSvc -and (Test-Path "$env:SystemRoot\System32\inetsrv\config\applicationHost.config")) {
+  try {
+    [xml]$ix = Get-Content -LiteralPath "$env:SystemRoot\System32\inetsrv\config\applicationHost.config" -Raw -EA Stop
+    foreach ($st in @($ix.configuration.'system.applicationHost'.sites.site | Select-Object -First 20)) {
+      if ($st.name) { $domainServices.iis_sites += @{ name = S $st.name; bindings = (@($st.bindings.binding | ForEach-Object { "$($_.protocol):$($_.bindingInformation)" }) -join ', ') } }
+    }
+  } catch {}
+}
 """
 
 
 def encode_powershell_command(script: str) -> str:
     """Кодирует PowerShell-скрипт для запуска через cmd/OpenSSH/WinRM.
 
-    Для длинных скриптов использует Deflate-сжатие без двойного UTF-16LE раздувания,
-    чтобы строка гарантированно была короче лимита Windows cmd.exe (8191 символ).
+    Для длинных скриптов применяет безопасную минификацию PowerShell вне строковых литералов
+    и Deflate-сжатие без двойного UTF-16LE раздувания, чтобы строка гарантированно была короче
+    лимита Windows cmd.exe (8191 символ).
     """
     if len(script) > 1200:
         compact_lines = [
@@ -437,6 +266,26 @@ def encode_powershell_command(script: str) -> str:
             if ln.strip() and not ln.strip().startswith("#")
         ]
         compact_script = "\n".join(compact_lines)
+        aliases = (
+            ("ForEach-Object", "%"),
+            ("Where-Object", "?"),
+            ("Select-Object", "select"),
+            ("Get-ItemProperty", "gp"),
+            ("Get-ChildItem", "gci"),
+            ("Get-Command", "gcm"),
+            ("Get-Item", "gi"),
+            ("Get-Service", "gsv"),
+            ("Get-Process", "gps"),
+        )
+        tokens = re.split(r"('[^']*'|\"[^\"]*\")", compact_script)
+        for idx in range(0, len(tokens), 2):
+            seg = tokens[idx]
+            for full_cmd, short_alias in aliases:
+                seg = re.sub(r"\b" + full_cmd + r"\b", short_alias, seg)
+            seg = re.sub(r"[ \t]*([=;{}|,])[ \t]*", r"\1", seg)
+            seg = re.sub(r"[ \t]+", " ", seg)
+            tokens[idx] = seg
+        compact_script = "".join(tokens)
         compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
         compressed = compressor.compress(compact_script.encode("utf-8")) + compressor.flush()
         b64_deflate = base64.b64encode(compressed).decode("ascii")
@@ -444,7 +293,7 @@ def encode_powershell_command(script: str) -> str:
             "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
             f"$m=New-Object IO.MemoryStream(,[Convert]::FromBase64String('{b64_deflate}'));"
             "$r=New-Object IO.StreamReader((New-Object IO.Compression.DeflateStream($m,[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8);"
-            "Invoke-Expression $r.ReadToEnd()"
+            "iex $r.ReadToEnd()"
         )
         return f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{bootstrap}"'
     b64 = base64.b64encode(script.encode("utf-16le")).decode("ascii")
@@ -1067,34 +916,122 @@ def _parse_linux_diag_section(diag_raw: str) -> list[dict[str, Any]]:
     return issues[:20]
 
 
+def _as_list(val: Any) -> list[Any]:
+    """Приводит скаляр/словарь из PowerShell 5.1 ConvertTo-Json к списку Python."""
+    if val is None or val == "":
+        return []
+    if isinstance(val, list):
+        return val
+    if isinstance(val, tuple):
+        return list(val)
+    return [val]
+
+
+def _as_dict_list(val: Any) -> list[dict[str, Any]]:
+    return [x for x in _as_list(val) if isinstance(x, dict)]
+
+
+def _as_str_list(val: Any) -> list[str]:
+    return [str(x).strip() for x in _as_list(val) if x is not None and str(x).strip()]
+
+
+def _normalize_block_dev_tree(items: Any) -> list[dict[str, Any]]:
+    out = _as_dict_list(items)
+    for b in out:
+        b["children"] = _normalize_block_dev_tree(b.get("children"))
+    return out
+
+
 def normalize_guest_snapshot(snap: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """Приводит ключи слепка (Windows / Linux / Push Agent) к единому формату для схем и таблиц."""
+    """Приводит ключи слепка (Windows / Linux / Push Agent) к единому формату для схем и таблиц,
+    гарантируя, что одиночные объекты PowerShell 5.1 всегда обёрнуты в массивы."""
     if not snap or not isinstance(snap, dict):
         return snap
+
+    for dict_list_key in (
+        "roles",
+        "wsl_distros",
+        "docker_containers",
+        "filesystems",
+        "storage_pools",
+        "guest_interfaces",
+        "listening_ports",
+        "services",
+        "processes",
+        "diagnostics",
+        "kvm_domains",
+        "lxc_containers",
+        "k8s_pods",
+    ):
+        if dict_list_key in snap:
+            snap[dict_list_key] = _as_dict_list(snap.get(dict_list_key))
+
+    snap["block_devices"] = _normalize_block_dev_tree(snap.get("block_devices"))
+
+    raw_shares = snap.get("smb_shares")
+    if not raw_shares and snap.get("shares"):
+        raw_shares = snap.get("shares")
+    snap["smb_shares"] = _as_dict_list(raw_shares)
+    if "shares" in snap:
+        snap["shares"] = snap["smb_shares"]
+
+    for ifc in snap.get("guest_interfaces") or []:
+        ifc["ips"] = _as_str_list(ifc.get("ips"))
+        if "gateways" in ifc or ifc.get("gateway"):
+            ifc["gateways"] = _as_str_list(ifc.get("gateways") or ifc.get("gateway"))
+        if "dns_servers" in ifc:
+            ifc["dns_servers"] = _as_str_list(ifc.get("dns_servers"))
+
     hv = snap.get("hyperv")
     if isinstance(hv, dict):
-        for sw in hv.get("switches") or []:
+        hv["switches"] = _as_dict_list(hv.get("switches"))
+        hv["vms"] = _as_dict_list(hv.get("vms"))
+        for sw in hv["switches"]:
             sw.setdefault("type", sw.get("switch_type") or "Internal")
             sw.setdefault("adapter", sw.get("adapter_description") or "")
-        for v in hv.get("vms") or []:
+        for v in hv["vms"]:
             if "nics" not in v and "adapters" in v:
                 v["nics"] = v["adapters"]
+            v["disks"] = _as_dict_list(v.get("disks"))
+            v["nics"] = _as_dict_list(v.get("nics"))
+            v["checkpoints"] = _as_dict_list(v.get("checkpoints"))
+            for vnic in v["nics"]:
+                vnic["ips"] = _as_str_list(vnic.get("ips"))
             v.setdefault("memory_min_mb", v.get("memory_minimum_mb") or 0)
             v.setdefault("memory_max_mb", v.get("memory_maximum_mb") or 0)
-            ints = v.get("integration_services") or []
-            if ints and isinstance(ints[0], dict):
-                v["integration_services"] = [x.get("name", "") for x in ints if x.get("enabled", True) and x.get("name")]
+            ints_raw = _as_list(v.get("integration_services"))
+            if ints_raw and isinstance(ints_raw[0], dict):
+                v["integration_services"] = [
+                    str(x.get("name", "")) for x in ints_raw if isinstance(x, dict) and x.get("enabled", True) and x.get("name")
+                ]
+            else:
+                v["integration_services"] = _as_str_list(ints_raw)
         if isinstance(hv.get("host"), dict):
             h = hv["host"]
             h.setdefault("vhd_path", h.get("virtual_hard_disk_path") or "")
             h.setdefault("vm_path", h.get("virtual_machine_path") or "")
+
+    pve = snap.get("proxmox")
+    if isinstance(pve, dict):
+        pve["vms"] = _as_dict_list(pve.get("vms"))
+        pve["lxc"] = _as_dict_list(pve.get("lxc"))
+        pve["storages"] = _as_dict_list(pve.get("storages"))
+
+    dom_svcs = snap.get("domain_services")
+    if isinstance(dom_svcs, dict):
+        dom_svcs["domain_controllers"] = _as_dict_list(dom_svcs.get("domain_controllers"))
+        dom_svcs["ous"] = _as_str_list(dom_svcs.get("ous"))
+        dom_svcs["computers"] = _as_dict_list(dom_svcs.get("computers"))
+        dom_svcs["dns_zones"] = _as_dict_list(dom_svcs.get("dns_zones"))
+        dom_svcs["dhcp_scopes"] = _as_dict_list(dom_svcs.get("dhcp_scopes"))
+        dom_svcs["iis_sites"] = _as_dict_list(dom_svcs.get("iis_sites"))
+
     for fs in snap.get("filesystems") or []:
         fs.setdefault("mount", fs.get("mountpoint") or "")
         fs.setdefault("mountpoint", fs.get("mount") or "")
         fs.setdefault("used_pct", fs.get("usage_pct") or 0)
         fs.setdefault("usage_pct", fs.get("used_pct") or 0)
-    if "smb_shares" not in snap and "shares" in snap:
-        snap["smb_shares"] = snap["shares"]
+
     return snap
 
 
@@ -1618,7 +1555,32 @@ def build_architecture_layers(node: dict[str, Any]) -> list[dict[str, Any]]:
             "summary": f"Образ: {node.get('os_type', 'unknown').upper()} (ожидание глубокого опроса гостевой ОС)",
         })
 
-    # Слой 3: Вложенная виртуализация и контейнеризация (Hyper-V / Proxmox / Docker / K8s / WSL2)
+    # Слой 3А: Доменные службы Active Directory, DNS, DHCP, IIS
+    dom_svcs = snap.get("domain_services") or {}
+    if dom_svcs.get("enabled"):
+        ad_parts = []
+        if dom_svcs.get("is_domain_controller"):
+            ad_parts.append(
+                f"Active Directory ({dom_svcs.get('domain_name') or os_info.get('domain') or 'AD'}): "
+                f"DC {len(dom_svcs.get('domain_controllers') or []) or 1}, "
+                f"пользователей {dom_svcs.get('users_count') or 0}, "
+                f"ПК {dom_svcs.get('computers_count') or 0}, "
+                f"OU {dom_svcs.get('ous_count') or len(dom_svcs.get('ous') or [])}"
+            )
+        if dom_svcs.get("dns_zones"):
+            ad_parts.append(f"Зон DNS: {len(dom_svcs['dns_zones'])}")
+        if dom_svcs.get("dhcp_scopes"):
+            ad_parts.append(f"Подсетей DHCP: {len(dom_svcs['dhcp_scopes'])}")
+        if dom_svcs.get("iis_sites"):
+            ad_parts.append(f"Сайтов IIS: {len(dom_svcs['iis_sites'])}")
+        if ad_parts:
+            layers.append({
+                "layer": "Уровень 3 · Доменные и инфраструктурные службы (AD / DNS / DHCP / IIS)",
+                "kind": "ad",
+                "summary": " · ".join(ad_parts),
+            })
+
+    # Слой 3Б: Вложенная виртуализация и контейнеризация (Hyper-V / Proxmox / Docker / K8s / WSL2)
     nested_parts = []
     hv = snap.get("hyperv") or {}
     if hv.get("enabled"):
@@ -1649,12 +1611,17 @@ def build_architecture_layers(node: dict[str, Any]) -> list[dict[str, Any]]:
 
     # Слой 4: Хранилище и диски
     fs_list = snap.get("filesystems") or []
+    blk_list = snap.get("block_devices") or []
+    smb_list = snap.get("smb_shares") or []
     att_vols = node.get("attached_volumes") or []
-    disk_summary_parts = [f"Дисков ВМ: {len(node.get('disks') or hw.get('disks') or [])}"]
+    disk_cnt = len(blk_list) or len(node.get("disks") or hw.get("disks") or [])
+    disk_summary_parts = [f"Физических/вирт. дисков: {disk_cnt}"]
     if att_vols:
         disk_summary_parts.append(f"Сетевых LVM-дисков: {len(att_vols)} ({', '.join(v['name'] for v in att_vols)})")
     if fs_list:
         disk_summary_parts.append(f"Томов ФС: {len(fs_list)}")
+    if smb_list:
+        disk_summary_parts.append(f"Общих папок SMB: {len(smb_list)}")
     layers.append({
         "layer": "Уровень 4 · Дисковая подсистема и тома",
         "kind": "storage",
@@ -1663,12 +1630,15 @@ def build_architecture_layers(node: dict[str, Any]) -> list[dict[str, Any]]:
 
     # Слой 5: Сеть, кластер, домены и порты
     ports = snap.get("listening_ports") or []
+    ifaces = snap.get("guest_interfaces") or []
     doms = node.get("bound_domains") or []
     net_parts = []
     if node.get("cluster_name"):
         net_parts.append(f"Кластер «{node['cluster_name']}» ({node.get('cluster_ip') or 'L2 Multus'})")
     if node.get("primary_ip"):
         net_parts.append(f"IP: {node['primary_ip']}")
+    if ifaces:
+        net_parts.append(f"Сетевых адаптеров: {len(ifaces)}")
     if ports:
         net_parts.append(f"Слушающих портов: {len(ports)}")
     if doms:
@@ -1678,6 +1648,15 @@ def build_architecture_layers(node: dict[str, Any]) -> list[dict[str, Any]]:
         "kind": "network",
         "summary": " · ".join(net_parts) if net_parts else "Сетевой интерфейс не активен",
     })
+
+    svcs = snap.get("services") or []
+    procs = snap.get("processes") or []
+    if svcs or procs:
+        layers.append({
+            "layer": "Уровень 6 · Системные службы и процессы",
+            "kind": "services",
+            "summary": f"Активных служб: {len(svcs)} · Топ процессов в памяти: {len(procs)}",
+        })
 
     return layers
 
@@ -2756,13 +2735,19 @@ def build_windows_agent_script(
     candidate_urls = [f"{b}/api/data-explorer/agent/report?{qs}" for b in _build_candidate_base_urls(panel_url)]
     ps_urls_literal = ", ".join(f"'{u}'" for u in candidate_urls)
 
-    collector_body = WINDOWS_POWERSHELL_COLLECTOR_SCRIPT.replace(
-        "$result | ConvertTo-Json -Depth 7 -Compress",
-        "$jsonPayload = $result | ConvertTo-Json -Depth 7 -Compress",
+    full_win_collector = WINDOWS_POWERSHELL_COLLECTOR_SCRIPT.replace(
+        "# __AD_EXT_HOOK__",
+        WINDOWS_AD_DNS_EXTENDED_POWERSHELL,
+    )
+    collector_body = re.sub(
+        r"\$result\s*\|\s*ConvertTo-Json[^\r\n]*",
+        "$jsonPayload = $result | ConvertTo-Json -Depth 8 -Compress",
+        full_win_collector,
     )
 
     inner_utf8_script = f"""$ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try {{ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction SilentlyContinue }} catch {{}}
 try {{
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
   [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {{ $true }}
@@ -2773,7 +2758,7 @@ $ReportUrls = @({ps_urls_literal})
 $LoopSeconds = {max(0, int(loop_seconds or 0))}
 
 function Send-ByteBurnersSnapshot {{
-  Write-Host "[ByteBurners] Сбор архитектуры ОС, дисков, сети, Hyper-V и диагностика ошибок..." -ForegroundColor Cyan
+  Write-Host "[ByteBurners] Сбор полной архитектуры ОС, дисков, сети, AD/DNS, Hyper-V и диагностика ошибок..." -ForegroundColor Cyan
 {collector_body}
   $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
   $sentOk = $false
@@ -2792,12 +2777,18 @@ function Send-ByteBurnersSnapshot {{
         $irArgs['NoProxy'] = $true
       }}
       $resp = Invoke-RestMethod @irArgs
-      $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ $result.hyperv.vms.Count }} else {{ 0 }}
-      $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ $result.diagnostics.Count }}
+      $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ @($result.hyperv.vms).Count }} else {{ 0 }}
+      $volCnt = if ($result.filesystems) {{ @($result.filesystems).Count }} else {{ 0 }}
+      $nicCnt = if ($result.guest_interfaces) {{ @($result.guest_interfaces).Count }} else {{ 0 }}
+      $prtCnt = if ($result.listening_ports) {{ @($result.listening_ports).Count }} else {{ 0 }}
+      $rolCnt = if ($result.roles) {{ @($result.roles).Count }} else {{ 0 }}
+      $ramGb = [math]::Round(($result.os_info.ram_total_mb / 1024), 1)
+      $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ @($result.diagnostics).Count }}
+      $summaryLine = "Узел: $($result.os_info.hostname) ($($result.os_info.os_name), $($result.os_info.cpu_logical) vCPU, $ramGb ГБ RAM, томов: $volCnt, NIC: $nicCnt, портов: $prtCnt, ролей: $rolCnt, Hyper-V ВМ: $hvCnt)"
       if ($errCnt -gt 0) {{
-        Write-Host "[OK] Отправлено на хостинг ($u)! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Найдено проблем: $errCnt (см. схему в панели)" -ForegroundColor Yellow
+        Write-Host "[OK] Отправлено ($u)! $summaryLine | Найдено проблем: $errCnt" -ForegroundColor Yellow
       }} else {{
-        Write-Host "[OK] Отправлено на хостинг ($u)! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Ошибок не обнаружено" -ForegroundColor Green
+        Write-Host "[OK] Отправлено ($u)! $summaryLine | Ошибок не обнаружено" -ForegroundColor Green
       }}
       $sentOk = $true
       break

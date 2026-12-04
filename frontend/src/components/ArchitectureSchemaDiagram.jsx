@@ -18,12 +18,26 @@ import {
 const LAYER_LABELS = {
   hardware: 'Железо / Гипервизор',
   os: 'ОС и ядро',
+  ad: 'Active Directory / DNS',
   hyperv: 'Hyper-V',
   containers: 'Контейнеры / Среды',
   storage: 'Диски и ФС',
   network: 'Сеть и порты',
   services: 'Службы',
 };
+
+const asArr = (v) => (Array.isArray(v) ? v : v !== null && v !== undefined && v !== '' ? [v] : []);
+
+function formatUptimeShort(sec) {
+  const s = Number(sec || 0);
+  if (!s || s <= 0) return '';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}д ${h}ч`;
+  if (h > 0) return `${h}ч ${m}м`;
+  return `${Math.max(1, m)}м`;
+}
 
 function SchemaPortDot({ color = 'var(--accent-primary)' }) {
   return (
@@ -84,15 +98,31 @@ export function SingleNodeSchematicCard({
   const snap = node.guest_snapshot || {};
   const osInfo = snap.os_info || {};
   const hv = snap.hyperv || {};
+  const domSvcs = snap.domain_services || {};
   const pve = snap.proxmox || {};
-  const containers = snap.docker_containers || [];
-  const k8sPods = snap.k8s_pods || [];
-  const wslList = snap.wsl_distros || [];
-  const blockDevs = snap.block_devices || [];
-  const fsList = snap.filesystems || [];
-  const ports = snap.listening_ports || [];
-  const roles = snap.roles || [];
-  const issues = node.issues || [];
+  const containers = asArr(snap.docker_containers);
+  const k8sPods = asArr(snap.k8s_pods);
+  const wslList = asArr(snap.wsl_distros);
+  const kvmDomains = asArr(snap.kvm_domains);
+  const lxcContainers = asArr(snap.lxc_containers);
+  const blockDevs = asArr(snap.block_devices);
+  const fsList = asArr(snap.filesystems);
+  const storagePools = asArr(snap.storage_pools);
+  const smbShares = asArr(snap.smb_shares || snap.shares);
+  const netIfaces = asArr(snap.guest_interfaces);
+  const ports = asArr(snap.listening_ports);
+  const roles = asArr(snap.roles);
+  const services = asArr(snap.services);
+  const processes = asArr(snap.processes);
+  const issues = asArr(node.issues);
+
+  const hasAdBlock = Boolean(
+    domSvcs.enabled &&
+      (domSvcs.is_domain_controller ||
+        asArr(domSvcs.dns_zones).length > 0 ||
+        asArr(domSvcs.dhcp_scopes).length > 0 ||
+        asArr(domSvcs.iis_sites).length > 0)
+  );
 
   const issueLayers = new Set(issues.map((i) => i.layer));
   const hasCritical = issues.some((i) => i.severity === 'critical');
@@ -278,16 +308,52 @@ export function SingleNodeSchematicCard({
               <strong style={{ color: 'var(--text-heading)' }}>
                 {osInfo.os_name || node.kubevirt_hardware?.guest_agent?.os_name || `ОС: ${(node.os_type || 'linux').toUpperCase()}`}
               </strong>
+              {osInfo.build && (
+                <span className="badge" style={{ fontSize: '0.67rem', padding: '1px 5px', fontFamily: 'var(--font-mono)' }}>
+                  Build {osInfo.build}
+                </span>
+              )}
               {osInfo.kernel && (
                 <code style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
                   [{osInfo.kernel}]
                 </code>
               )}
+              {osInfo.boot_mode && (
+                <span style={{ fontSize: '0.69rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  · {osInfo.boot_mode}
+                </span>
+              )}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginTop: '4px', color: 'var(--text-secondary)' }}>
-              <span>{node.cpu_cores || osInfo.cpu_logical || 1} vCPU{node.live_cpu_pct != null ? ` (${node.live_cpu_pct}%)` : ''}</span>
+              {osInfo.cpu_model && (
+                <>
+                  <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{osInfo.cpu_model}</span>
+                  <SchemaConnectorArrow width={14} />
+                </>
+              )}
+              <span>
+                {node.cpu_cores || osInfo.cpu_logical || 1} vCPU
+                {(node.live_cpu_pct ?? osInfo.cpu_usage_pct) != null ? ` (${node.live_cpu_pct ?? osInfo.cpu_usage_pct}%)` : ''}
+              </span>
               <SchemaConnectorArrow width={16} />
-              <span>{node.memory_gb || (osInfo.ram_total_mb ? Math.round(osInfo.ram_total_mb / 1024) : '—')} ГБ RAM</span>
+              <span>
+                {osInfo.ram_total_mb
+                  ? `${Math.round((osInfo.ram_used_mb || 0) / 1024 * 10) / 10} / ${Math.round(osInfo.ram_total_mb / 1024 * 10) / 10} ГБ RAM${osInfo.ram_usage_pct ? ` (${osInfo.ram_usage_pct}%)` : ''}`
+                  : `${node.memory_gb || '—'} ГБ RAM`}
+              </span>
+              {(osInfo.domain || osInfo.domain_role) && (
+                <>
+                  <SchemaConnectorArrow width={16} />
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.71rem', color: domSvcs.is_domain_controller ? '#4f46e5' : 'var(--text-secondary)', fontWeight: domSvcs.is_domain_controller ? 700 : 500 }}>
+                    {osInfo.domain_role ? `${osInfo.domain_role}: ` : ''}{osInfo.domain || ''}
+                  </span>
+                </>
+              )}
+              {osInfo.uptime_sec > 0 && (
+                <span style={{ marginLeft: 'auto', fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  ⏱ {formatUptimeShort(osInfo.uptime_sec)}
+                </span>
+              )}
               {node.kubevirt_hardware && (
                 <>
                   <SchemaConnectorArrow width={16} />
@@ -297,7 +363,7 @@ export function SingleNodeSchematicCard({
             </div>
             {roles.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
-                {roles.slice(0, expanded ? 18 : 6).map((r, ri) => (
+                {roles.slice(0, expanded ? 24 : 8).map((r, ri) => (
                   <span
                     key={ri}
                     style={{
@@ -316,6 +382,172 @@ export function SingleNodeSchematicCard({
             )}
           </div>
         </div>
+
+        {/* УРОВЕНЬ 3А-AD: ВНУТРЕННЯЯ СХЕМА ДОМЕНА ACTIVE DIRECTORY, DNS, DHCP И IIS */}
+        {hasAdBlock && (
+          <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '16px', flexShrink: 0 }}>
+              <SchemaPortDot color={issueLayers.has('ad') ? 'var(--status-danger)' : '#4f46e5'} />
+              <div style={{ width: '2px', flex: 1, background: 'var(--border-hover)', minHeight: '14px' }} />
+            </div>
+            <div
+              style={{
+                flex: 1,
+                marginBottom: '8px',
+                padding: '10px',
+                background: issueLayers.has('ad') ? 'rgba(239, 68, 68, 0.06)' : 'rgba(79, 70, 229, 0.06)',
+                border: issueLayers.has('ad') ? '1.5px solid var(--status-danger)' : '1.5px solid rgba(79, 70, 229, 0.38)',
+                borderRadius: 'var(--radius-sm)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                fontSize: '0.73rem',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem', fontWeight: 800, color: '#4f46e5' }}>
+                  <Database size={14} />
+                  {domSvcs.is_domain_controller
+                    ? `КОНТРОЛЛЕР ДОМЕНА ACTIVE DIRECTORY · ${domSvcs.domain_name || osInfo.domain || node.name}`
+                    : `ИНФРАСТРУКТУРНЫЕ СЛУЖБЫ WINDOWS (DNS / DHCP / IIS)`}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', fontFamily: 'var(--font-mono)', fontSize: '0.67rem' }}>
+                  {[
+                    ['NTDS', domSvcs.ntds_status],
+                    ['DNS', domSvcs.dns_status],
+                    ['KDC', domSvcs.kdc_status],
+                    ['DFSR', domSvcs.dfsr_status],
+                    ['Netlogon', domSvcs.netlogon_status],
+                  ]
+                    .filter(([, st]) => st)
+                    .map(([svcLabel, st]) => {
+                      const ok = String(st).toLowerCase() === 'running';
+                      return (
+                        <span
+                          key={svcLabel}
+                          style={{
+                            padding: '1px 6px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: ok ? 'var(--status-success-bg)' : 'var(--status-danger-bg)',
+                            color: ok ? 'var(--status-success)' : 'var(--status-danger)',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {svcLabel}: {st}
+                        </span>
+                      );
+                    })}
+                </div>
+              </div>
+
+              {domSvcs.is_domain_controller && (
+                <div
+                  style={{
+                    padding: '6px 8px',
+                    background: 'var(--bg-surface)',
+                    border: '1px dashed rgba(79, 70, 229, 0.45)',
+                    borderRadius: 'var(--radius-sm)',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.71rem',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {domSvcs.forest_name && <span>Лес: <strong>{domSvcs.forest_name}</strong></span>}
+                  {domSvcs.domain_mode && <span>Режим: <strong>{domSvcs.domain_mode}</strong></span>}
+                  {domSvcs.pdc_owner && <span>PDC: <strong>{domSvcs.pdc_owner}</strong></span>}
+                  <span>Пользователей AD: <strong style={{ color: 'var(--text-heading)' }}>{domSvcs.users_count || 0}</strong></span>
+                  <span>Компьютеров: <strong style={{ color: 'var(--text-heading)' }}>{domSvcs.computers_count || asArr(domSvcs.computers).length}</strong></span>
+                  <span>Групп: <strong style={{ color: 'var(--text-heading)' }}>{domSvcs.groups_count || 0}</strong></span>
+                  <span>Подразделений (OU): <strong style={{ color: 'var(--text-heading)' }}>{domSvcs.ous_count || asArr(domSvcs.ous).length}</strong></span>
+                </div>
+              )}
+
+              {/* Контроллеры домена и компьютеры домена на схеме */}
+              {(asArr(domSvcs.domain_controllers).length > 0 || asArr(domSvcs.computers).length > 0) && (
+                <>
+                  <SchemaVerticalDrop height={16} color="#4f46e5" />
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: expanded ? 'repeat(auto-fit, minmax(210px, 1fr))' : '1fr',
+                      gap: '6px',
+                    }}
+                  >
+                    {asArr(domSvcs.domain_controllers).slice(0, expanded ? 12 : 4).map((dc, dci) => (
+                      <div
+                        key={`dc-${dci}`}
+                        style={{
+                          padding: '6px 8px',
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-default)',
+                          borderLeft: '3px solid #4f46e5',
+                          borderRadius: 'var(--radius-sm)',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '0.7rem',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, color: 'var(--text-heading)' }}>🏛 DC: {dc.name}</div>
+                        <div style={{ color: 'var(--text-secondary)', fontSize: '0.68rem' }}>
+                          {dc.ip ? `IP ${dc.ip}` : ''}{dc.site ? ` · Site ${dc.site}` : ''}{dc.os ? ` · ${dc.os}` : ''}
+                        </div>
+                      </div>
+                    ))}
+                    {asArr(domSvcs.computers).slice(0, expanded ? 18 : 6).map((comp, ci) => (
+                      <div
+                        key={`adcomp-${ci}`}
+                        style={{
+                          padding: '6px 8px',
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-subtle)',
+                          borderLeft: '3px solid var(--accent-primary)',
+                          borderRadius: 'var(--radius-sm)',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '0.7rem',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, color: 'var(--text-heading)' }}>💻 {comp.name}</div>
+                        {(comp.os || comp.dns_name) && (
+                          <div style={{ color: 'var(--text-secondary)', fontSize: '0.67rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {comp.os || comp.dns_name}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {/* Подразделения OU, Зоны DNS, Области DHCP, Сайты IIS */}
+              {(asArr(domSvcs.ous).length > 0 || asArr(domSvcs.dns_zones).length > 0 || asArr(domSvcs.dhcp_scopes).length > 0 || asArr(domSvcs.iis_sites).length > 0) && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '2px', fontFamily: 'var(--font-mono)', fontSize: '0.69rem' }}>
+                  {asArr(domSvcs.ous).slice(0, expanded ? 16 : 6).map((ou, oi) => (
+                    <span key={`ou-${oi}`} style={{ padding: '1px 6px', background: 'var(--bg-surface)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
+                      📁 OU: {ou}
+                    </span>
+                  ))}
+                  {asArr(domSvcs.dns_zones).slice(0, expanded ? 16 : 6).map((z, zi) => (
+                    <span key={`zn-${zi}`} style={{ padding: '1px 6px', background: 'rgba(79,70,229,0.10)', color: '#4f46e5', borderRadius: 'var(--radius-sm)', fontWeight: 600 }}>
+                      🌐 DNS: {z.name} [{z.type}]
+                    </span>
+                  ))}
+                  {asArr(domSvcs.dhcp_scopes).map((sc, sci) => (
+                    <span key={`dhcp-${sci}`} style={{ padding: '1px 6px', background: 'var(--status-success-bg)', color: 'var(--status-success)', borderRadius: 'var(--radius-sm)' }}>
+                      📡 DHCP: {sc.subnet} {sc.name ? `(${sc.name})` : ''}
+                    </span>
+                  ))}
+                  {asArr(domSvcs.iis_sites).map((st, sti) => (
+                    <span key={`iis-${sti}`} style={{ padding: '1px 6px', background: 'var(--bg-surface-active)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
+                      🕸 IIS: {st.name} ({st.bindings})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* УРОВЕНЬ 3А: ВЛОЖЕННАЯ СХЕМА MICROSOFT HYPER-V (если включен Hyper-V) */}
         {hv.enabled && (
@@ -339,12 +571,12 @@ export function SingleNodeSchematicCard({
                   <Layers size={14} /> ГИПЕРВИЗОР HYPER-V (VMMS: {hv.vmms_status || 'Running'})
                 </div>
                 <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
-                  vSwitch: {(hv.switches || []).length} · ВМ: {(hv.vms || []).length}
+                  vSwitch: {asArr(hv.switches).length} · ВМ: {asArr(hv.vms).length}
                 </span>
               </div>
 
               {/* Шины виртуальных коммутаторов Hyper-V */}
-              {(hv.switches || []).length > 0 && (
+              {asArr(hv.switches).length > 0 && (
                 <>
                   <SchemaVerticalDrop height={16} color="#0284c7" />
                   <div
@@ -362,7 +594,7 @@ export function SingleNodeSchematicCard({
                       fontFamily: 'var(--font-mono)',
                     }}
                   >
-                    {(hv.switches || []).map((sw, si) => (
+                    {asArr(hv.switches).map((sw, si) => (
                       <span key={si} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                         <Network size={12} style={{ color: '#0284c7' }} />
                         <strong>{sw.name}</strong>
@@ -374,7 +606,7 @@ export function SingleNodeSchematicCard({
               )}
 
               {/* Вложенные ВМ внутри Hyper-V как дочерние узлы схемы */}
-              {(hv.vms || []).length > 0 && (
+              {asArr(hv.vms).length > 0 && (
                 <>
                   <SchemaVerticalDrop height={18} color="#0284c7" />
                   <div
@@ -384,7 +616,7 @@ export function SingleNodeSchematicCard({
                       gap: '8px',
                     }}
                   >
-                    {(hv.vms || []).map((hvm, hi) => {
+                    {asArr(hv.vms).map((hvm, hi) => {
                       const vmUp = String(hvm.state || '').toLowerCase() === 'running';
                       const vmBad = hvm.status && !/operating normally|работает нормально/i.test(hvm.status);
                       return (
@@ -421,7 +653,7 @@ export function SingleNodeSchematicCard({
                             {hvm.cpu_count} vCPU · {hvm.memory_assigned_mb || hvm.memory_startup_mb || 0} МБ RAM
                             {hvm.dynamic_memory ? ' (Dyn)' : ''}
                           </div>
-                          {(hvm.disks || []).map((vd, vdi) => (
+                          {asArr(hvm.disks).map((vd, vdi) => (
                             <div
                               key={vdi}
                               style={{
@@ -444,7 +676,7 @@ export function SingleNodeSchematicCard({
                               )}
                             </div>
                           ))}
-                          {(hvm.nics || []).map((nic, nci) => (
+                          {asArr(hvm.nics).map((nic, nci) => (
                             <div
                               key={nci}
                               style={{
@@ -458,9 +690,9 @@ export function SingleNodeSchematicCard({
                             >
                               <span>└─ 🔌 {nic.switch_name || 'NIC'}</span>
                               {nic.vlan_id ? <span>VLAN {nic.vlan_id}</span> : null}
-                              {(nic.ips || []).length > 0 && (
+                              {asArr(nic.ips).length > 0 && (
                                 <span style={{ color: 'var(--status-success)', fontWeight: 600 }}>
-                                  → {nic.ips.join(', ')}
+                                  → {asArr(nic.ips).join(', ')}
                                 </span>
                               )}
                             </div>
@@ -475,8 +707,8 @@ export function SingleNodeSchematicCard({
           </div>
         )}
 
-        {/* УРОВЕНЬ 3Б: PROXMOX / DOCKER / WSL2 / K8S ВНУТРИ УЗЛА */}
-        {(pve.enabled || containers.length > 0 || wslList.length > 0 || k8sPods.length > 0) && (
+        {/* УРОВЕНЬ 3Б: PROXMOX / KVM / DOCKER / WSL2 / K8S ВНУТРИ УЗЛА */}
+        {(pve.enabled || kvmDomains.length > 0 || lxcContainers.length > 0 || containers.length > 0 || wslList.length > 0 || k8sPods.length > 0) && (
           <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '16px', flexShrink: 0 }}>
               <SchemaPortDot color={issueLayers.has('containers') ? 'var(--status-danger)' : 'var(--accent-secondary)'} />
@@ -498,14 +730,24 @@ export function SingleNodeSchematicCard({
                 Вложенные контейнеры и среды виртуализации
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
-                {(pve.vms || []).map((q) => (
+                {asArr(pve.vms).map((q) => (
                   <span key={`qm-${q.vmid}`} style={{ padding: '2px 7px', background: 'rgba(234,88,12,0.12)', color: '#ea580c', borderRadius: 'var(--radius-sm)', fontWeight: 600 }}>
                     QEMU #{q.vmid} {q.name} ({q.status})
                   </span>
                 ))}
-                {(pve.lxc || []).map((c) => (
+                {asArr(pve.lxc).map((c) => (
                   <span key={`pct-${c.vmid}`} style={{ padding: '2px 7px', background: 'rgba(234,88,12,0.08)', color: '#ea580c', borderRadius: 'var(--radius-sm)' }}>
                     LXC #{c.vmid} {c.name} ({c.status})
+                  </span>
+                ))}
+                {kvmDomains.map((kd, kdi) => (
+                  <span key={`kvm-${kdi}`} style={{ padding: '2px 7px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
+                    KVM: {kd.name} ({kd.state})
+                  </span>
+                ))}
+                {lxcContainers.map((lc, lci) => (
+                  <span key={`lxc-${lci}`} style={{ padding: '2px 7px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
+                    LXC: {lc.name} ({lc.state})
                   </span>
                 ))}
                 {containers.slice(0, expanded ? 20 : 6).map((c, ci) => {
@@ -540,7 +782,7 @@ export function SingleNodeSchematicCard({
           </div>
         )}
 
-        {/* УРОВЕНЬ 4: СХЕМА ДИСКОВ И ТОМОВ */}
+        {/* УРОВЕНЬ 4: СХЕМА ДИСКОВ, ТОМОВ И ОБЩИХ ПАПОК SMB */}
         <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '16px', flexShrink: 0 }}>
             <SchemaPortDot color={issueLayers.has('storage') ? 'var(--status-danger)' : 'var(--accent-primary)'} />
@@ -559,17 +801,32 @@ export function SingleNodeSchematicCard({
           >
             <div style={{ fontWeight: 700, color: 'var(--text-heading)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <HardDrive size={14} style={{ color: 'var(--accent-primary)' }} />
-              Дисковая схема и файловые системы
+              Дисковая схема, файловые системы и шары
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
-              {blockDevs.slice(0, expanded ? 10 : 3).map((bd, bdi) => (
-                <div key={bdi} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px', color: 'var(--text-secondary)' }}>
-                  <strong style={{ color: 'var(--text-heading)' }}>{bd.name}</strong>
-                  <span>({bd.size_gb}ГБ)</span>
-                  {(bd.children || []).length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
+              {blockDevs.slice(0, expanded ? 12 : 4).map((bd, bdi) => (
+                <div key={bdi} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px', color: 'var(--text-secondary)' }}>
+                  <strong style={{ color: 'var(--text-heading)' }}>💽 {bd.name}</strong>
+                  {bd.model && <span>{bd.model}</span>}
+                  {bd.size_gb > 0 && <span>({bd.size_gb} ГБ{bd.bus ? ` · ${bd.bus}` : ''})</span>}
+                  {bd.health && (
+                    <span
+                      style={{
+                        padding: '0px 5px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: /healthy|ok/i.test(bd.health) ? 'var(--status-success-bg)' : 'var(--status-danger-bg)',
+                        color: /healthy|ok/i.test(bd.health) ? 'var(--status-success)' : 'var(--status-danger)',
+                        fontSize: '0.66rem',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {bd.health}
+                    </span>
+                  )}
+                  {asArr(bd.children).length > 0 && (
                     <>
                       <SchemaConnectorArrow width={16} />
-                      {(bd.children || []).map((ch, chi) => (
+                      {asArr(bd.children).map((ch, chi) => (
                         <span
                           key={chi}
                           style={{
@@ -580,59 +837,138 @@ export function SingleNodeSchematicCard({
                           }}
                         >
                           {ch.name}{ch.mountpoint ? `:${ch.mountpoint}` : ''}
-                          {(ch.children || []).length > 0 ? ` → ${ch.children.map((x) => `${x.name}(${x.mountpoint || x.fstype})`).join(',')}` : ''}
+                          {asArr(ch.children).length > 0 ? ` → ${asArr(ch.children).map((x) => `${x.name}(${x.mountpoint || x.fstype})`).join(',')}` : ''}
                         </span>
                       ))}
                     </>
                   )}
                 </div>
               ))}
-              {fsList.slice(0, expanded ? 8 : 3).map((fs, fsi) => {
+              {fsList.slice(0, expanded ? 12 : 4).map((fs, fsi) => {
                 const pct = Number(fs.used_pct ?? fs.usage_pct ?? 0);
                 return (
-                  <div key={`fs-${fsi}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                    <span>{fs.mount || fs.mountpoint} [{fs.fstype}]</span>
-                    <strong style={{ color: pct >= 85 ? 'var(--status-danger)' : 'var(--text-primary)' }}>
-                      {fs.used_gb}/{fs.total_gb} ГБ ({pct}%)
-                    </strong>
+                  <div key={`fs-${fsi}`} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                      <span>
+                        <strong>{fs.mount || fs.mountpoint || fs.device}</strong> [{fs.fstype || 'FS'}{fs.label ? ` · ${fs.label}` : ''}]
+                      </span>
+                      <strong style={{ color: pct >= 85 ? 'var(--status-danger)' : 'var(--text-primary)' }}>
+                        {fs.used_gb}/{fs.total_gb} ГБ ({pct}%)
+                      </strong>
+                    </div>
+                    {expanded && (
+                      <div className="progress-track" style={{ height: '4px' }}>
+                        <div
+                          className="progress-fill primary"
+                          style={{
+                            width: `${Math.min(100, Math.max(2, pct))}%`,
+                            background: pct >= 85 ? 'var(--status-danger)' : undefined,
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
-              {(node.attached_volumes || []).map((v) => (
+              {storagePools.map((sp, spi) => (
+                <div key={`sp-${spi}`} style={{ color: 'var(--text-secondary)' }}>
+                  Пул {sp.kind}: <strong>{sp.name}</strong> ({sp.size}, свободно {sp.free}) {sp.details}
+                </div>
+              ))}
+              {smbShares.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' }}>
+                  {smbShares.slice(0, expanded ? 16 : 5).map((sh, shi) => (
+                    <span
+                      key={`smb-${shi}`}
+                      style={{
+                        padding: '1px 6px',
+                        background: 'var(--bg-surface-hover)',
+                        border: '1px solid var(--border-default)',
+                        borderRadius: 'var(--radius-sm)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      📂 \\{node.name}\{sh.name}{sh.path ? ` → ${sh.path}` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {asArr(node.attached_volumes).map((v) => (
                 <div key={`lvm-${v.id}`} style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>
                   + Сетевой LVM диск: {v.name} ({v.size_gb} ГБ)
                 </div>
               ))}
-              {blockDevs.length === 0 && fsList.length === 0 && (node.attached_volumes || []).length === 0 && (
+              {blockDevs.length === 0 && fsList.length === 0 && smbShares.length === 0 && asArr(node.attached_volumes).length === 0 && (
                 <span className="text-muted">Выделено хранилище: {node.disk_gb || '—'} ГБ</span>
               )}
             </div>
           </div>
         </div>
 
-        {/* УРОВЕНЬ 5: СЕТЬ, ПОРТЫ, БД И ДОМЕНЫ */}
+        {/* УРОВЕНЬ 5: СЕТЕВЫЕ АДАПТЕРЫ, ШЛЮЗЫ, DNS, ПОРТЫ И ДОМЕНЫ */}
         <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '16px', flexShrink: 0 }}>
             <SchemaPortDot color={issueLayers.has('network') ? 'var(--status-danger)' : 'var(--status-success)'} />
-            {hasErrors && <div style={{ width: '2px', flex: 1, background: 'var(--status-danger)', minHeight: '10px' }} />}
+            {(services.length > 0 || processes.length > 0 || hasErrors) && (
+              <div style={{ width: '2px', flex: 1, background: 'var(--border-hover)', minHeight: '12px' }} />
+            )}
           </div>
           <div
             style={{
               flex: 1,
-              marginBottom: hasErrors ? '8px' : 0,
+              marginBottom: services.length > 0 || processes.length > 0 || hasErrors ? '8px' : 0,
               padding: '8px 10px',
               background: layerBg('network'),
               border: layerBorder('network'),
               borderRadius: 'var(--radius-sm)',
               fontSize: '0.73rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '5px',
             }}
           >
-            <div style={{ fontWeight: 700, color: 'var(--text-heading)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div style={{ fontWeight: 700, color: 'var(--text-heading)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Globe size={14} style={{ color: 'var(--status-success)' }} />
-              Сеть, открытые порты и связанные сервисы
+              Сетевые интерфейсы, маршрутизация и открытые порты
             </div>
+
+            {netIfaces.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontFamily: 'var(--font-mono)', fontSize: '0.69rem' }}>
+                {netIfaces.slice(0, expanded ? 10 : 3).map((ifc, ii) => (
+                  <div
+                    key={`nic-${ii}`}
+                    style={{
+                      padding: '4px 7px',
+                      background: 'var(--bg-surface-hover)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: 'var(--radius-sm)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <strong style={{ color: 'var(--text-heading)' }}>🔌 {ifc.name}</strong>
+                    {ifc.speed && <span className="text-muted">[{ifc.speed}]</span>}
+                    {asArr(ifc.ips).map((ip, ipi) => (
+                      <span key={ipi} style={{ color: 'var(--accent-primary)', fontWeight: 700 }}>
+                        {ip}
+                      </span>
+                    ))}
+                    {asArr(ifc.gateways).length > 0 && (
+                      <span style={{ color: 'var(--text-secondary)' }}>GW: {asArr(ifc.gateways).join(', ')}</span>
+                    )}
+                    {asArr(ifc.dns_servers).length > 0 && (
+                      <span style={{ color: 'var(--text-secondary)' }}>DNS: {asArr(ifc.dns_servers).join(', ')}</span>
+                    )}
+                    {ifc.mac && <span style={{ color: 'var(--text-muted)', marginLeft: 'auto' }}>{ifc.mac}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>
-              {(node.bound_domains || []).map((d, di) => (
+              {asArr(node.bound_domains).map((d, di) => (
                 <span
                   key={`d-${di}`}
                   style={{
@@ -646,7 +982,7 @@ export function SingleNodeSchematicCard({
                   🌐 {d.domain} → :{d.port}
                 </span>
               ))}
-              {(node.bound_databases || []).map((dbi) => (
+              {asArr(node.bound_databases).map((dbi) => (
                 <span
                   key={`db-${dbi.id}`}
                   style={{
@@ -659,7 +995,7 @@ export function SingleNodeSchematicCard({
                   🗄 {dbi.name} ({dbi.engine}:{dbi.port})
                 </span>
               ))}
-              {ports.slice(0, expanded ? 18 : 7).map((p, pi) => (
+              {ports.slice(0, expanded ? 28 : 8).map((p, pi) => (
                 <span
                   key={`p-${pi}`}
                   style={{
@@ -673,7 +1009,7 @@ export function SingleNodeSchematicCard({
                   :{p.port}{p.process ? ` ${p.process}` : ''}
                 </span>
               ))}
-              {ports.length === 0 && (node.port_forwards || []).map((pf, pfi) => (
+              {ports.length === 0 && asArr(node.port_forwards).map((pf, pfi) => (
                 <span key={`pf-${pfi}`} className="badge" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
                   {pf.name || 'PORT'} :{pf.ext_port ?? pf.external}→:{pf.int_port ?? pf.internal}
                 </span>
@@ -681,6 +1017,77 @@ export function SingleNodeSchematicCard({
             </div>
           </div>
         </div>
+
+        {/* УРОВЕНЬ 6: АКТИВНЫЕ СЛУЖБЫ ОС И ТОП ПРОЦЕССОВ */}
+        {(services.length > 0 || processes.length > 0) && (
+          <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '16px', flexShrink: 0 }}>
+              <SchemaPortDot color={issueLayers.has('services') ? 'var(--status-danger)' : 'var(--accent-secondary)'} />
+              {hasErrors && <div style={{ width: '2px', flex: 1, background: 'var(--status-danger)', minHeight: '10px' }} />}
+            </div>
+            <div
+              style={{
+                flex: 1,
+                marginBottom: hasErrors ? '8px' : 0,
+                padding: '8px 10px',
+                background: layerBg('services'),
+                border: layerBorder('services'),
+                borderRadius: 'var(--radius-sm)',
+                fontSize: '0.73rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '5px',
+              }}
+            >
+              <div style={{ fontWeight: 700, color: 'var(--text-heading)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <Activity size={14} style={{ color: 'var(--accent-secondary)' }} />
+                  Системные службы ({services.length}) и активные процессы ({processes.length})
+                </span>
+              </div>
+              {services.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
+                  {services.slice(0, expanded ? 22 : 7).map((sv, svi) => (
+                    <span
+                      key={`sv-${svi}`}
+                      title={sv.display_name || sv.description || sv.name}
+                      style={{
+                        padding: '1px 6px',
+                        background: 'var(--bg-surface-hover)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 'var(--radius-sm)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      ⚙ {sv.name}
+                    </span>
+                  ))}
+                  {!expanded && services.length > 7 && (
+                    <span className="text-muted">+{services.length - 7}</span>
+                  )}
+                </div>
+              )}
+              {processes.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+                  {processes.slice(0, expanded ? 12 : 4).map((pr, pri) => (
+                    <span
+                      key={`pr-${pri}`}
+                      style={{
+                        padding: '1px 6px',
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 'var(--radius-sm)',
+                      }}
+                    >
+                      {pr.name || pr.command}
+                      {pr.mem_mb != null ? ` (${pr.mem_mb} МБ)` : pr.mem_pct ? ` (${pr.mem_pct}% RAM)` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* БЛОК ДИАГНОСТИКИ «ГДЕ ОШИБКА» НА САМОЙ СХЕМЕ */}
         {hasErrors && (

@@ -860,3 +860,126 @@ def test_external_agent_scripts_push_report_and_error_diagnostics(explorer_db, m
     assert any(i["layer"] == "hyperv" for i in hv_ext["issues"])
     assert any(i["layer"] == "storage" for i in hv_ext["issues"])
 
+
+def test_ad_domain_controller_agent_report_and_ps51_scalar_normalization(explorer_db, monkeypatch):
+    """Проверяет кейс контроллера домена AD (KARIMOV) без Hyper-V и развёртывание одиночных объектов PowerShell 5.1 в списки."""
+    from app.services.data_explorer import (
+        WINDOWS_POWERSHELL_COLLECTOR_SCRIPT,
+        encode_powershell_command,
+        ensure_agent_token,
+        ingest_agent_report,
+    )
+
+    monkeypatch.setattr(explorer_db, "close", lambda: None)
+    monkeypatch.setattr(data_explorer_api, "SessionLocal", lambda: explorer_db)
+
+    # Сжатая команда коллектора для WinRM/SSH обязана укладываться в лимит cmd.exe (< 8191)
+    assert len(encode_powershell_command(WINDOWS_POWERSHELL_COLLECTOR_SCRIPT)) < 8191
+
+    admin = User(username="admin", password_hash="h", role="admin")
+    explorer_db.add(admin)
+    explorer_db.commit()
+
+    tok = ensure_agent_token(explorer_db, admin.id)
+    fake_req = Request({"type": "http", "method": "GET", "path": "/api/data-explorer/agent/install.ps1", "headers": [(b"host", b"panel.unic.byteburners.ru")]})
+    ps1_resp = data_explorer_api.download_windows_agent_script(
+        fake_req, token=tok, loop=0, vm_name="", label="", base_url="", download=1
+    )
+    ps1_text = ps1_resp.body.decode("utf-8")
+    assert all(ord(ch) < 128 for ch in ps1_text)
+    decoded_inner = base64.b64decode("".join(re.findall(r"'([A-Za-z0-9+/=]+)'", ps1_text))).decode("utf-8")
+    # В install.ps1 обязаны присутствовать чистые .NET и ADSI резервы, работающие даже при Restricted GPO
+    assert "[IO.DriveInfo]::GetDrives()" in decoded_inner
+    assert "[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()" in decoded_inner
+    assert "netstat.exe -ano -p tcp" in decoded_inner
+    assert "DirectoryServices.DirectorySearcher" in decoded_inner
+
+    # Имитируем слепок PowerShell 5.1 с одиночными словарями вместо списков (без обёртки массив)
+    karimov_ad_payload = {
+        "platform": "windows",
+        "machine_id": "KARIMOV-DC-GUID-01",
+        "os_info": {
+            "os_name": "Microsoft Windows Server 2022 Standard",
+            "version": "10.0.20348",
+            "build": "20348",
+            "kernel": "NT 10.0.20348",
+            "arch": "64-bit",
+            "hostname": "KARIMOV",
+            "domain": "KARIMOV.LOCAL",
+            "domain_role": "Active Directory DC",
+            "boot_mode": "UEFI",
+            "uptime_sec": 432000,
+            "cpu_model": "Intel(R) Xeon(R) E-2336 CPU @ 2.90GHz",
+            "cpu_cores": 6,
+            "cpu_logical": 12,
+            "cpu_usage_pct": 9.4,
+            "ram_total_mb": 32768,
+            "ram_used_mb": 11200,
+            "ram_usage_pct": 34.2,
+        },
+        # Намеренно передаём одиночные словари (как делает PowerShell 5.1 ConvertTo-Json для 1 элемента)
+        "roles": {"name": "AD-Domain-Services", "display_name": "Active Directory (AD DS)"},
+        "domain_services": {
+            "enabled": True,
+            "is_domain_controller": True,
+            "domain_name": "karimov.local",
+            "forest_name": "karimov.local",
+            "pdc_owner": "dc01.karimov.local",
+            "ntds_status": "Running",
+            "dns_status": "Running",
+            "kdc_status": "Running",
+            "dfsr_status": "Running",
+            "users_count": 48,
+            "computers_count": 19,
+            "groups_count": 26,
+            "ous_count": 5,
+            "domain_controllers": {"name": "KARIMOV.karimov.local", "ip": "10.104.10.5", "site": "Default-First-Site-Name"},
+            "ous": "Workstations",
+            "computers": {"name": "BUH-PC01", "dns_name": "buh-pc01.karimov.local", "os": "Windows 10 Pro"},
+            "dns_zones": {"name": "karimov.local", "type": "AD-Primary"},
+        },
+        "hyperv": {"enabled": False, "vmms_status": "NotInstalled", "switches": [], "vms": []},
+        "block_devices": {"name": "Disk 0", "model": "Samsung SSD 980 PRO 1TB", "bus": "NVMe", "size_gb": 931.5, "health": "Healthy"},
+        "filesystems": {"device": "C:", "mount": "C:\\", "fstype": "NTFS", "total_gb": 930.8, "used_gb": 214.5, "used_pct": 23.0},
+        "shares": {"name": "SYSVOL", "path": "C:\\Windows\\SYSVOL\\sysvol", "description": "Logon server share"},
+        "guest_interfaces": {
+            "name": "Ethernet0",
+            "description": "Intel I210 Gigabit",
+            "state": "Up",
+            "mac": "00-1B-21-AA-BB-CC",
+            "ips": "10.104.10.5/24",
+            "gateways": "10.104.10.1",
+            "dns_servers": "127.0.0.1",
+        },
+        "listening_ports": {"proto": "tcp", "address": "0.0.0.0", "port": 389, "pid": 712, "process": "lsass"},
+        "services": {"name": "NTDS", "display_name": "Active Directory Domain Services", "status": "running"},
+        "processes": {"pid": "712", "name": "lsass", "mem_mb": 642.5},
+        "diagnostics": {
+            "severity": "error",
+            "layer": "ad",
+            "component": "DNS-Server-Service (4013)",
+            "title": "DNS Server · EventID 4013",
+            "message": "Ожидание начальной синхронизации каталога AD DS",
+            "fix_hint": "Event Viewer -> DNS Server",
+        },
+    }
+
+    ing = ingest_agent_report(explorer_db, token_str=tok, snapshot=karimov_ad_payload, client_ip="10.104.10.5")
+    assert ing["status"] == "ok"
+    assert ing["hostname"] == "KARIMOV"
+    assert ing["issues_count"] == 1
+
+    overview = data_explorer_api.get_data_explorer_overview(fake_req, live=False, current_user=admin)
+    node = next(n for n in overview["nodes"] if n["name"] == "KARIMOV")
+    snap = node["guest_snapshot"]
+    assert isinstance(snap["roles"], list) and len(snap["roles"]) == 1
+    assert isinstance(snap["filesystems"], list) and snap["filesystems"][0]["mount"] == "C:\\"
+    assert isinstance(snap["smb_shares"], list) and snap["smb_shares"][0]["name"] == "SYSVOL"
+    assert snap["guest_interfaces"][0]["ips"] == ["10.104.10.5/24"]
+    assert snap["guest_interfaces"][0]["gateways"] == ["10.104.10.1"]
+    assert snap["domain_services"]["is_domain_controller"] is True
+    assert snap["domain_services"]["dns_zones"][0]["name"] == "karimov.local"
+    assert snap["domain_services"]["computers"][0]["name"] == "BUH-PC01"
+    assert any(l["kind"] == "ad" for l in node["architecture_layers"])
+
+

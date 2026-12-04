@@ -1982,7 +1982,7 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
                   {[
                     { id: 'schema', label: `Схема и ошибки${(selectedNode.issues_count || 0) > 0 ? ` (${selectedNode.issues_count})` : ''}` },
                     { id: 'layers', label: 'Слои и ОС' },
-                    { id: 'virtualization', label: 'Hyper-V и виртуализация' },
+                    { id: 'virtualization', label: 'Hyper-V / AD и среды' },
                     { id: 'storage', label: 'Диски и ФС' },
                     { id: 'network', label: 'Сеть и порты' },
                     { id: 'services', label: 'Службы и процессы' },
@@ -2145,9 +2145,54 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
                   </div>
                 )}
 
-                {/* 2. ВКЛАДКА: HYPER-V И ВЛОЖЕННАЯ ВИРТУАЛИЗАЦИЯ */}
+                {/* 2. ВКЛАДКА: HYPER-V, ACTIVE DIRECTORY И ВЛОЖЕННАЯ ВИРТУАЛИЗАЦИЯ */}
                 {inspectorTab === 'virtualization' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    {selectedNode.guest_snapshot?.domain_services?.enabled && (
+                      <div
+                        style={{
+                          padding: '14px',
+                          background: 'rgba(79, 70, 229, 0.06)',
+                          border: '1px solid rgba(79, 70, 229, 0.35)',
+                          borderRadius: 'var(--radius-sm)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '10px',
+                          fontSize: '0.8rem',
+                        }}
+                      >
+                        <div style={{ fontWeight: 800, color: '#4f46e5', fontSize: '0.88rem' }}>
+                          Доменная инфраструктура Active Directory, DNS, DHCP и IIS · {selectedNode.guest_snapshot.domain_services.domain_name || selectedNode.name}
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
+                          {selectedNode.guest_snapshot.domain_services.forest_name && <span>Лес: <strong>{selectedNode.guest_snapshot.domain_services.forest_name}</strong></span>}
+                          {selectedNode.guest_snapshot.domain_services.pdc_owner && <span>PDC: <strong>{selectedNode.guest_snapshot.domain_services.pdc_owner}</strong></span>}
+                          <span>Пользователей: <strong>{selectedNode.guest_snapshot.domain_services.users_count || 0}</strong></span>
+                          <span>Компьютеров домена: <strong>{selectedNode.guest_snapshot.domain_services.computers_count || 0}</strong></span>
+                          <span>Групп: <strong>{selectedNode.guest_snapshot.domain_services.groups_count || 0}</strong></span>
+                          <span>OU: <strong>{selectedNode.guest_snapshot.domain_services.ous_count || 0}</strong></span>
+                        </div>
+                        {(selectedNode.guest_snapshot.domain_services.computers || []).length > 0 && (
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '6px' }}>
+                            {selectedNode.guest_snapshot.domain_services.computers.map((cp, cpi) => (
+                              <div key={cpi} style={{ padding: '6px 9px', background: 'var(--bg-surface)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
+                                <strong>💻 {cp.name}</strong>
+                                {(cp.os || cp.dns_name) && <div className="text-muted" style={{ fontSize: '0.7rem' }}>{cp.os || cp.dns_name}</div>}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {(selectedNode.guest_snapshot.domain_services.dns_zones || []).length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>
+                            {selectedNode.guest_snapshot.domain_services.dns_zones.map((zn, zni) => (
+                              <span key={zni} style={{ padding: '2px 7px', background: 'var(--bg-surface)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
+                                🌐 DNS: <strong>{zn.name}</strong> ({zn.type})
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {selectedNode.guest_snapshot?.hyperv?.enabled ? (
                       <HyperVArchitectureSection hyperv={selectedNode.guest_snapshot.hyperv} compact={false} />
                     ) : (selectedNode.os_family === 'windows' || selectedNode.os_type === 'windows') ? (

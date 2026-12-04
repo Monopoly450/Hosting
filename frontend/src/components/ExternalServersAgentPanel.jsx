@@ -13,7 +13,9 @@ import {
   Monitor,
   Key,
   Layers,
+  X,
 } from 'lucide-react';
+import Portal from './Portal';
 import { SingleNodeSchematicCard } from './ArchitectureSchemaDiagram';
 
 const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer }) => {
@@ -30,6 +32,8 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
   const [rotatingToken, setRotatingToken] = useState(false);
 
   const [selectedNodeKey, setSelectedNodeKey] = useState(null);
+  const [inspectorNode, setInspectorNode] = useState(null);
+  const [inspectorTab, setInspectorTab] = useState('schema');
 
   const fetchAgentOverview = async (silent = false) => {
     if (!silent) setRefreshing(true);
@@ -88,7 +92,7 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
   const oneLineCommand = useMemo(() => {
     if (!scriptUrl) return '';
     if (scriptOs === 'windows') {
-      return `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; irm "${scriptUrl}" | iex`;
+      return `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; irm "${scriptUrl}" | iex`;
     }
     return `curl -fsSLk "${scriptUrl}" | sh`;
   }, [scriptUrl, scriptOs]);
@@ -332,6 +336,12 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
           >
             {oneLineCommand}
           </pre>
+          {scriptOs === 'windows' && (
+            <div style={{ fontSize: '0.73rem', color: '#94a3b8', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '6px' }}>
+              Если ПК без прямого интернета и вы скачали файл <code>install.ps1</code>, запустите его в PowerShell от Администратора командой:{' '}
+              <code style={{ color: '#38bdf8', fontFamily: 'var(--font-mono)' }}>powershell -ExecutionPolicy Bypass -File .\install.ps1</code>
+            </div>
+          )}
         </div>
       </div>
 
@@ -459,6 +469,10 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
               {/* Полная развёрнутая визуальная схема внешнего компьютера/сервера */}
               <SingleNodeSchematicCard
                 node={activeNode}
+                onSelectNode={(n) => {
+                  setInspectorNode(n);
+                  setInspectorTab('layers');
+                }}
                 onProbeNode={activeNode.source === 'external' ? handleProbeSSH : null}
                 probing={refreshing}
                 expanded
@@ -466,6 +480,186 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
             </div>
           )}
         </div>
+      )}
+
+      {/* Выдвижной детальный инспектор узла прямо во вкладке «Внешние серверы» */}
+      {inspectorNode && (
+        <Portal>
+          <div className="slide-over-overlay" onClick={() => setInspectorNode(null)}>
+            <div
+              className="slide-over-content"
+              style={{ maxWidth: '860px', width: '100%' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="slide-over-header">
+                <div style={{ minWidth: 0 }}>
+                  <h3 style={{ margin: 0, fontSize: '1.06rem', color: 'var(--text-heading)' }}>
+                    Детальный инспектор узла: {inspectorNode.name}
+                  </h3>
+                  <div style={{ fontSize: '0.77rem', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                    {inspectorNode.guest_snapshot?.os_info?.os_name || inspectorNode.os_type} · IP: {inspectorNode.primary_ip || '—'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close"
+                  onClick={() => setInspectorNode(null)}
+                  aria-label="Закрыть"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="slide-over-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', borderBottom: '1px solid var(--border-default)', paddingBottom: '10px' }}>
+                  {[
+                    { id: 'layers', label: 'Слои, ОС и роли' },
+                    { id: 'storage', label: `Диски и шары (${(inspectorNode.guest_snapshot?.filesystems || []).length})` },
+                    { id: 'network', label: `Сеть и порты (${(inspectorNode.guest_snapshot?.listening_ports || []).length})` },
+                    { id: 'services', label: `Службы и процессы (${(inspectorNode.guest_snapshot?.services || []).length})` },
+                    { id: 'schema', label: `Полная схема (${inspectorNode.issues_count || 0} ошибок)` },
+                  ].map((tb) => (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      className={inspectorTab === tb.id ? 'btn btn-primary' : 'btn btn-secondary'}
+                      style={{ padding: '6px 12px', fontSize: '0.78rem' }}
+                      onClick={() => setInspectorTab(tb.id)}
+                    >
+                      {tb.label}
+                    </button>
+                  ))}
+                </div>
+
+                {inspectorTab === 'schema' && <SingleNodeSchematicCard node={inspectorNode} expanded />}
+
+                {inspectorTab === 'layers' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    {(inspectorNode.architecture_layers || []).map((l, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: '10px 12px',
+                          background: 'var(--bg-surface-hover)',
+                          border: '1px solid var(--border-default)',
+                          borderLeft: '3px solid var(--accent-primary)',
+                          borderRadius: 'var(--radius-sm)',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: '0.82rem', color: 'var(--text-heading)' }}>{l.layer}</div>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '2px' }}>{l.summary}</div>
+                      </div>
+                    ))}
+                    {inspectorNode.guest_snapshot?.os_info && (
+                      <div
+                        style={{
+                          padding: '14px',
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-default)',
+                          borderRadius: 'var(--radius-sm)',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                          gap: '10px',
+                          fontSize: '0.8rem',
+                        }}
+                      >
+                        <div><span className="text-muted">ОС: </span><strong>{inspectorNode.guest_snapshot.os_info.os_name}</strong></div>
+                        <div><span className="text-muted">Процессор: </span><strong>{inspectorNode.guest_snapshot.os_info.cpu_model}</strong> ({inspectorNode.guest_snapshot.os_info.cpu_logical} потоков)</div>
+                        <div><span className="text-muted">Память: </span><strong>{inspectorNode.guest_snapshot.os_info.ram_used_mb} / {inspectorNode.guest_snapshot.os_info.ram_total_mb} МБ ({inspectorNode.guest_snapshot.os_info.ram_usage_pct}%)</strong></div>
+                        <div><span className="text-muted">Домен / Роль: </span><strong>{inspectorNode.guest_snapshot.os_info.domain_role || '—'} ({inspectorNode.guest_snapshot.os_info.domain || 'WORKGROUP'})</strong></div>
+                        <div><span className="text-muted">Загрузчик: </span><strong>{inspectorNode.guest_snapshot.os_info.boot_mode || '—'}</strong></div>
+                        <div><span className="text-muted">Ядро / Build: </span><code>{inspectorNode.guest_snapshot.os_info.kernel}</code></div>
+                      </div>
+                    )}
+                    {(inspectorNode.guest_snapshot?.roles || []).length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {inspectorNode.guest_snapshot.roles.map((r, ri) => (
+                          <span key={ri} className="badge" style={{ padding: '4px 9px', fontSize: '0.76rem' }}>
+                            {r.display_name || r.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === 'storage' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.8rem' }}>
+                    {(inspectorNode.guest_snapshot?.block_devices || []).map((bd, bi) => (
+                      <div key={bi} style={{ padding: '9px 12px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)' }}>
+                        <strong>💽 {bd.name}</strong> · {bd.model} · {bd.size_gb} ГБ · {bd.bus} · <strong>{bd.health}</strong>
+                      </div>
+                    ))}
+                    {(inspectorNode.guest_snapshot?.filesystems || []).map((fs, fi) => (
+                      <div key={fi} style={{ padding: '10px 12px', background: 'var(--bg-surface)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                          <strong>{fs.mount || fs.device} ({fs.fstype}{fs.label ? ` · ${fs.label}` : ''})</strong>
+                          <span>{fs.used_gb} / {fs.total_gb} ГБ ({fs.used_pct}%)</span>
+                        </div>
+                        <div className="progress-track" style={{ height: '5px' }}>
+                          <div className="progress-fill primary" style={{ width: `${Math.min(100, Math.max(2, fs.used_pct || 0))}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                    {(inspectorNode.guest_snapshot?.smb_shares || []).length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
+                        {inspectorNode.guest_snapshot.smb_shares.map((sh, si) => (
+                          <span key={si} style={{ padding: '4px 8px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
+                            📂 \\{inspectorNode.name}\{sh.name} → {sh.path}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === 'network' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontFamily: 'var(--font-mono)', fontSize: '0.77rem' }}>
+                    {(inspectorNode.guest_snapshot?.guest_interfaces || []).map((ifc, ii) => (
+                      <div key={ii} style={{ padding: '9px 12px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                        <strong>🔌 {ifc.name}</strong>
+                        <span className="text-muted">({ifc.description})</span>
+                        {(ifc.ips || []).map((ip, ipi) => <strong key={ipi} style={{ color: 'var(--accent-primary)' }}>{ip}</strong>)}
+                        {(ifc.gateways || []).length > 0 && <span>GW: {ifc.gateways.join(', ')}</span>}
+                        {(ifc.dns_servers || []).length > 0 && <span>DNS: {ifc.dns_servers.join(', ')}</span>}
+                        {ifc.mac && <span style={{ marginLeft: 'auto', color: 'var(--text-muted)' }}>{ifc.mac}</span>}
+                      </div>
+                    ))}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '6px' }}>
+                      {(inspectorNode.guest_snapshot?.listening_ports || []).map((p, pi) => (
+                        <div key={pi} style={{ padding: '6px 10px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', display: 'flex', justifyContent: 'space-between' }}>
+                          <span>{String(p.proto || 'tcp').toUpperCase()} {p.address}:<strong>{p.port}</strong></span>
+                          <span style={{ color: 'var(--accent-primary)' }}>{p.process}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {inspectorTab === 'services' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '6px', fontSize: '0.76rem' }}>
+                      {(inspectorNode.guest_snapshot?.services || []).map((sv, si) => (
+                        <div key={si} style={{ padding: '7px 10px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}>
+                          <div style={{ fontWeight: 700, fontFamily: 'var(--font-mono)' }}>{sv.name}</div>
+                          <div className="text-muted" style={{ fontSize: '0.72rem' }}>{sv.display_name || sv.description}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
+                      {(inspectorNode.guest_snapshot?.processes || []).map((pr, pri) => (
+                        <div key={pri} style={{ padding: '6px 10px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', display: 'flex', justifyContent: 'space-between' }}>
+                          <span>[{pr.pid}] <strong>{pr.name || pr.command}</strong></span>
+                          <span>{pr.mem_mb != null ? `${pr.mem_mb} МБ` : `${pr.mem_pct}% RAM`}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </Portal>
       )}
     </div>
   );
