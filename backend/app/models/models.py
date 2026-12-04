@@ -432,10 +432,41 @@ class NodeArchitectureSnapshot(Base):
     (ОС, роли, Hyper-V и вложенные ВМ, Docker/K8s/Proxmox, диски, сеть, службы)."""
     __tablename__ = "node_architecture_snapshots"
 
-    node_key = Column(String, primary_key=True)                         # "vm:<name>" или "ext:<id>"
+    node_key = Column(String, primary_key=True)                         # "vm:<name>", "ext:<id>" или "agent:<machine_id>"
     os_family = Column(String, nullable=True)                           # windows | debian | rhel | alpine | proxmox | truenas ...
-    collector_method = Column(String, nullable=True)                    # ssh-linux | ssh-windows | winrm-windows | qemu-ga | kubevirt-spec
+    collector_method = Column(String, nullable=True)                    # ssh-linux | ssh-windows | winrm-ntlm | push-agent | kubevirt-spec
     status = Column(String, nullable=False, default="ok")               # ok | partial | offline | error
     error = Column(Text, nullable=True)
     data = Column(Text, nullable=False, default="{}")                   # сериализованный JSON глубокого слепка
     collected_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
+class ExternalAgentToken(Base):
+    """Токен приёма телеметрии и диагностики от внешних компьютеров/серверов (push-скрипт .ps1 / .sh)."""
+    __tablename__ = "external_agent_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token = Column(String, unique=True, index=True, nullable=False)
+    label = Column(String, nullable=False, default="Основной ключ агента")
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+
+
+class ExternalAgentNode(Base):
+    """Внешний компьютер или сервер, приславший свою архитектуру и ошибки через агент-скрипт."""
+    __tablename__ = "external_agent_nodes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    machine_id = Column(String, unique=True, index=True, nullable=False)
+    hostname = Column(String, nullable=False)
+    display_name = Column(String, nullable=True)
+    ip_address = Column(String, nullable=True)
+    os_family = Column(String, nullable=False, default="linux")
+    os_name = Column(String, nullable=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    issues_count = Column(Integer, nullable=False, default=0)
+    status = Column(String, nullable=False, default="Online")
+    last_seen_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+

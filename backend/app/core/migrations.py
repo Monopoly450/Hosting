@@ -108,6 +108,28 @@ MIGRATION_STATEMENTS = [
         data TEXT NOT NULL DEFAULT '{}',
         collected_at TIMESTAMP DEFAULT NOW()
     );""",
+    """CREATE TABLE IF NOT EXISTS external_agent_tokens (
+        id SERIAL PRIMARY KEY,
+        token VARCHAR UNIQUE NOT NULL,
+        label VARCHAR NOT NULL DEFAULT 'Основной ключ агента',
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TIMESTAMP DEFAULT NOW(),
+        last_used_at TIMESTAMP
+    );""",
+    """CREATE TABLE IF NOT EXISTS external_agent_nodes (
+        id SERIAL PRIMARY KEY,
+        machine_id VARCHAR UNIQUE NOT NULL,
+        hostname VARCHAR NOT NULL,
+        display_name VARCHAR,
+        ip_address VARCHAR,
+        os_family VARCHAR NOT NULL DEFAULT 'linux',
+        os_name VARCHAR,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        issues_count INTEGER NOT NULL DEFAULT 0,
+        status VARCHAR NOT NULL DEFAULT 'Online',
+        last_seen_at TIMESTAMP DEFAULT NOW(),
+        created_at TIMESTAMP DEFAULT NOW()
+    );""",
 ]
 
 

@@ -31,6 +31,7 @@ import {
 import Portal from './Portal';
 import CustomSelect from './CustomSelect';
 import OperationProgressBar from './OperationProgressBar';
+import ArchitectureSchemaDiagram, { SingleNodeSchematicCard } from './ArchitectureSchemaDiagram';
 
 const OS_BADGE_META = {
   windows: { label: 'Windows / Hyper-V', color: '#0284c7', bg: 'rgba(2, 132, 199, 0.12)' },
@@ -47,8 +48,10 @@ const OS_BADGE_META = {
 
 const COLLECTOR_LABELS = {
   'ssh-windows': 'SSH · PowerShell (глубокий слепок)',
+  'winrm-ntlm': 'WinRM · NTLMv2 шифрование (глубокий слепок)',
   'winrm-windows': 'WinRM · SOAP PowerShell (глубокий слепок)',
   'ssh-linux': 'SSH · POSIX агент (глубокий слепок)',
+  'push-agent': 'Агент-скрипт ПК / Сервера (живой отчёт)',
   'kubevirt-spec': 'Спецификация KubeVirt / QEMU',
   unprobed: 'Ожидает опроса',
   error: 'Ошибка опроса',
@@ -471,22 +474,23 @@ function HyperVArchitectureSection({ hyperv, compact = false }) {
   );
 }
 
-const DataExplorerPanel = ({ onOpenVMDetail }) => {
+const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [collecting, setCollecting] = useState(false);
   const [collectingNodeKey, setCollectingNodeKey] = useState(null);
   const [error, setError] = useState('');
 
-  const [viewMode, setViewMode] = useState('topology'); // 'topology' | 'clusters' | 'nodes'
+  const [viewMode, setViewMode] = useState('schema'); // 'schema' | 'topology' | 'clusters' | 'nodes'
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showHostContainers, setShowHostContainers] = useState(false);
 
   // Slide-over детального инспектора узла
   const [selectedNodeKey, setSelectedNodeKey] = useState(null);
-  const [inspectorTab, setInspectorTab] = useState('layers'); // 'layers' | 'virtualization' | 'storage' | 'network' | 'services' | 'agent'
+  const [inspectorTab, setInspectorTab] = useState('schema'); // 'schema' | 'layers' | 'virtualization' | 'storage' | 'network' | 'services' | 'agent'
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [copiedVmPushCmd, setCopiedVmPushCmd] = useState(false);
 
   // Форма настройки учётных данных агента для узла (Windows / Proxmox / кастомный SSH/WinRM)
   const [credProtocol, setCredProtocol] = useState('auto');
@@ -569,7 +573,7 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
     return (data.nodes || []).find((n) => n.node_key === selectedNodeKey) || null;
   }, [data, selectedNodeKey]);
 
-  const openInspector = (node, initialTab = 'layers') => {
+  const openInspector = (node, initialTab = 'schema') => {
     setSelectedNodeKey(node.node_key);
     setInspectorTab(initialTab);
     setCredMessage(null);
@@ -684,7 +688,7 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
       if (categoryFilter === 'rhel' && fam !== 'rhel') return false;
       if (categoryFilter === 'other_os' && !['alpine', 'arch', 'suse', 'truenas'].includes(fam) && !['alpine', 'arch', 'opensuse', 'truenas'].includes(osType)) return false;
       if (categoryFilter === 'hypervisors' && !hvEnabled && !pveEnabled && !(node.guest_snapshot?.kvm_domains?.length > 0)) return false;
-      if (categoryFilter === 'external' && node.source !== 'external') return false;
+      if (categoryFilter === 'external' && node.source !== 'external' && node.source !== 'agent') return false;
 
       if (!q) return true;
       const snap = node.guest_snapshot || {};
@@ -1305,7 +1309,7 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
             )}
           </div>
           <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-            Открытых портов внутри ОС: <strong>{summary.total_listening_ports ?? 0}</strong>
+            Открытых портов: <strong>{summary.total_listening_ports ?? 0}</strong> · Ошибок: <strong style={{ color: (summary.total_issues ?? 0) > 0 ? 'var(--status-danger)' : 'var(--status-success)' }}>{summary.total_issues ?? 0}</strong>
           </div>
         </div>
       </div>
@@ -1323,9 +1327,10 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
             {[
-              { id: 'topology', label: 'Карта структуры' },
+              { id: 'schema', label: 'Схема архитектуры' },
+              { id: 'topology', label: 'Карточки структуры' },
               { id: 'clusters', label: `Кластеры L2 (${summary.total_clusters ?? 0})` },
-              { id: 'nodes', label: `Реестр узлов и ВМ (${summary.total_nodes ?? 0})` },
+              { id: 'nodes', label: `Таблица узлов (${summary.total_nodes ?? 0})` },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -1337,6 +1342,16 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
                 {tab.label}
               </button>
             ))}
+            {onOpenExternalAgents && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: '7px 14px', fontSize: '0.82rem', borderColor: 'var(--accent-primary)', color: 'var(--accent-primary)' }}
+                onClick={onOpenExternalAgents}
+              >
+                <Terminal size={14} /> Подключить внешний ПК скриптом
+              </button>
+            )}
           </div>
 
           <div style={{ position: 'relative', minWidth: '260px', flex: '1 1 280px', maxWidth: '420px' }}>
@@ -1396,6 +1411,18 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
           })}
         </div>
       </div>
+
+      {/* ==================== РЕЖИМ 0: ИНТЕРАКТИВНАЯ ВИЗУАЛЬНАЯ СХЕМА ==================== */}
+      {viewMode === 'schema' && (
+        <ArchitectureSchemaDiagram
+          host={host}
+          clusters={filteredClusters}
+          nodes={filteredNodes}
+          onSelectNode={(n) => openInspector(n, 'schema')}
+          onProbeNode={(nk) => runLiveCollect(nk, false)}
+          collectingNodeKey={collectingNodeKey}
+        />
+      )}
 
       {/* ==================== РЕЖИМ 1: КАРТА СТРУКТУРЫ ==================== */}
       {viewMode === 'topology' && (
@@ -1953,6 +1980,7 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
                 {/* Навигация по вкладкам инспектора */}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', borderBottom: '1px solid var(--border-default)', paddingBottom: '10px' }}>
                   {[
+                    { id: 'schema', label: `Схема и ошибки${(selectedNode.issues_count || 0) > 0 ? ` (${selectedNode.issues_count})` : ''}` },
                     { id: 'layers', label: 'Слои и ОС' },
                     { id: 'virtualization', label: 'Hyper-V и виртуализация' },
                     { id: 'storage', label: 'Диски и ФС' },
@@ -1971,6 +1999,16 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
                     </button>
                   ))}
                 </div>
+
+                {/* 0. ВКЛАДКА: НАГЛЯДНАЯ СХЕМА УЗЛА И ДИАГНОСТИКА ОШИБОК */}
+                {inspectorTab === 'schema' && (
+                  <SingleNodeSchematicCard
+                    node={selectedNode}
+                    onProbeNode={selectedNode.source !== 'agent' ? (nk) => runLiveCollect(nk, false) : null}
+                    probing={collectingNodeKey === selectedNode.node_key}
+                    expanded
+                  />
+                )}
 
                 {/* 1. ВКЛАДКА: СЛОИ АРХИТЕКТУРЫ И ОС */}
                 {inspectorTab === 'layers' && (
@@ -2440,7 +2478,7 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '0.78rem', fontFamily: 'var(--font-mono)' }}>
                           {(selectedNode.port_forwards || []).map((pf, pfi) => (
                             <span key={pfi} style={{ padding: '4px 9px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
-                              {(pf.proto || 'tcp').toUpperCase()} Хост :{pf.external} → ВМ :{pf.internal}
+                              {(pf.proto || 'tcp').toUpperCase()} Хост :{pf.ext_port ?? pf.external} → ВМ :{pf.int_port ?? pf.internal}
                             </span>
                           ))}
                           {(selectedNode.bound_domains || []).map((dm, dmi) => (
@@ -2658,13 +2696,13 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
                         </div>
 
                         <div className="input-group" style={{ marginBottom: 0 }}>
-                          <label className="input-label">Порт (необязательно)</label>
+                          <label className="input-label">Порт WinRM/SSH (оставьте пустым для авто)</label>
                           <input
                             type="number"
                             className="form-control"
                             value={credPort}
                             onChange={(e) => setCredPort(e.target.value)}
-                            placeholder={credProtocol === 'winrm' ? '5985' : '22'}
+                            placeholder="Авто: WinRM 5985 / SSH 22 (НЕ порт RDP 33000+)"
                           />
                         </div>
                       </div>
@@ -2696,6 +2734,59 @@ const DataExplorerPanel = ({ onOpenVMDetail }) => {
                         )}
                       </div>
                     </form>
+
+                    {/* Запасной безотказный способ: 1 команда внутри самой ВМ для прямой отправки схемы и ошибок */}
+                    {data?.agent_token && selectedNode.source === 'kubevirt' && (() => {
+                      const base = (window.location.origin || data.panel_url || '').replace(/\/+$/, '');
+                      const isWinNode = (selectedNode.os_family || selectedNode.os_type) === 'windows';
+                      const vmPushCmd = isWinNode
+                        ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; irm "${base}/api/data-explorer/agent/install.ps1?token=${encodeURIComponent(data.agent_token)}&vm_name=${encodeURIComponent(selectedNode.name)}" | iex`
+                        : `curl -fsSLk "${base}/api/data-explorer/agent/install.sh?token=${encodeURIComponent(data.agent_token)}&vm_name=${encodeURIComponent(selectedNode.name)}" | sh`;
+                      return (
+                        <div
+                          style={{
+                            padding: '12px 14px',
+                            background: 'var(--terminal-bg)',
+                            color: 'var(--terminal-fg)',
+                            border: '1px solid rgba(255, 92, 0, 0.45)',
+                            borderRadius: 'var(--radius-sm)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#fb923c' }}>
+                              Мгновенный сбор изнутри ВМ «{selectedNode.name}» (если закрыты порты или используется локальный аккаунт)
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ padding: '3px 10px', fontSize: '0.72rem' }}
+                              onClick={() => {
+                                navigator.clipboard?.writeText(vmPushCmd);
+                                setCopiedVmPushCmd(true);
+                                setTimeout(() => setCopiedVmPushCmd(false), 2200);
+                              }}
+                            >
+                              {copiedVmPushCmd ? <><Check size={12} /> Скопировано</> : <><Copy size={12} /> Скопировать команду</>}
+                            </button>
+                          </div>
+                          <pre
+                            style={{
+                              margin: 0,
+                              fontSize: '0.74rem',
+                              fontFamily: 'var(--font-mono)',
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-all',
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            {vmPushCmd}
+                          </pre>
+                        </div>
+                      );
+                    })()}
 
                     {/* Быстрая команда включения OpenSSH в Windows Server / Hyper-V */}
                     {data?.windows_openssh_snippet && (

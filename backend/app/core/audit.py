@@ -105,6 +105,9 @@ _RULES = [
     ("POST",   r"^/api/data-explorer/collect$",       "Глубокий сбор данных и архитектуры ВМ"),
     ("POST",   r"^/api/data-explorer/credentials$",   "Настройка доступа агента сбора данных"),
     ("DELETE", r"^/api/data-explorer/credentials/",   "Удаление реквизитов агента сбора данных"),
+    ("POST",   r"^/api/data-explorer/agent/report",   "Приём телеметрии от внешнего агента"),
+    ("POST",   r"^/api/data-explorer/agent/token/rotate$", "Перевыпуск ключа агента внешних серверов"),
+    ("DELETE", r"^/api/data-explorer/agent/nodes/",   "Удаление внешнего сервера агента"),
 ]
 
 

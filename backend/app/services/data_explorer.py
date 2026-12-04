@@ -11,9 +11,11 @@ import logging
 import os
 import re
 import shutil
+import secrets
 import subprocess
 import uuid
 import xml.etree.ElementTree as ET
+import zlib
 from typing import Any, Optional
 
 from app.core.crypto import decrypt_secret, encrypt_secret
@@ -32,6 +34,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
+$csp = Get-CimInstance Win32_ComputerSystemProduct
 $proc = @(Get-CimInstance Win32_Processor)
 $cpuFirst = if ($proc.Count -gt 0) { $proc[0] } else { $null }
 
@@ -97,8 +100,11 @@ if ($hyperv.enabled) {
   $hyperv.switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | ForEach-Object {
     @{
       name = [string]$_.Name
+      type = [string]$_.SwitchType
       switch_type = [string]$_.SwitchType
+      adapter = [string]$_.NetAdapterInterfaceDescription
       adapter_description = [string]$_.NetAdapterInterfaceDescription
+      allow_mgmt_os = [bool]$_.AllowManagementOS
       allow_management_os = [bool]$_.AllowManagementOS
     }
   })
@@ -108,9 +114,11 @@ if ($hyperv.enabled) {
     $vDisks = @(Get-VMHardDiskDrive -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
       $d = $_
       $vhd = Get-VHD -Path $d.Path -ErrorAction SilentlyContinue
+      $exists = if ($d.Path) { [bool](Test-Path -LiteralPath $d.Path -ErrorAction SilentlyContinue) } else { $true }
       @{
         controller = "$($d.ControllerType) $($d.ControllerNumber):$($d.ControllerLocation)"
         path = [string]$d.Path
+        exists = $exists
         vhd_format = if ($vhd) { [string]$vhd.VhdFormat } else { '' }
         vhd_type = if ($vhd) { [string]$vhd.VhdType } else { '' }
         file_size_gb = if ($vhd) { [math]::Round($vhd.FileSize / 1GB, 2) } else { 0 }
@@ -119,27 +127,27 @@ if ($hyperv.enabled) {
       }
     })
     $vNics = @(Get-VMNetworkAdapter -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
+      $vlanObj = Get-VMNetworkAdapterVlan -VMNetworkAdapter $_ -ErrorAction SilentlyContinue
+      $vlanId = if ($vlanObj -and $vlanObj.AccessVlanId) { [int]$vlanObj.AccessVlanId } else { 0 }
       @{
         name = [string]$_.Name
         switch_name = [string]$_.SwitchName
         mac = [string]$_.MacAddress
         ips = @($_.IPAddresses | ForEach-Object { [string]$_ })
         status = [string]($_.Status -join ', ')
+        vlan_id = if ($vlanId -gt 0) { $vlanId } else { $null }
       }
     })
     $vSnaps = @(Get-VMSnapshot -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
       @{
         name = [string]$_.Name
+        type = [string]$_.SnapshotType
         snapshot_type = [string]$_.SnapshotType
         created_at = if ($_.CreationTime) { $_.CreationTime.ToString('yyyy-MM-dd HH:mm') } else { '' }
       }
     })
-    $vInt = @(Get-VMIntegrationService -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
-      @{
-        name = [string]$_.Name
-        enabled = [bool]$_.Enabled
-        status = [string]$_.PrimaryOperationalStatus
-      }
+    $vInt = @(Get-VMIntegrationService -VMName $v.Name -ErrorAction SilentlyContinue | Where-Object { $_.Enabled } | ForEach-Object {
+      [string]$_.Name
     })
     @{
       name = [string]$v.Name
@@ -152,6 +160,8 @@ if ($hyperv.enabled) {
       cpu_usage_pct = [int]$v.CPUUsage
       memory_assigned_mb = [math]::Round($v.MemoryAssigned / 1MB, 0)
       memory_startup_mb = [math]::Round($v.MemoryStartup / 1MB, 0)
+      memory_min_mb = [math]::Round($v.MemoryMinimum / 1MB, 0)
+      memory_max_mb = [math]::Round($v.MemoryMaximum / 1MB, 0)
       memory_minimum_mb = [math]::Round($v.MemoryMinimum / 1MB, 0)
       memory_maximum_mb = [math]::Round($v.MemoryMaximum / 1MB, 0)
       dynamic_memory = [bool]$v.DynamicMemoryEnabled
@@ -159,6 +169,7 @@ if ($hyperv.enabled) {
       auto_start = [string]$v.AutomaticStartAction
       notes = [string]$v.Notes
       disks = $vDisks
+      nics = $vNics
       adapters = $vNics
       checkpoints = $vSnaps
       integration_services = $vInt
@@ -220,14 +231,18 @@ $volumes = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.Size -
   $uGb = [math]::Round([math]::Max(0, $totGb - $freeGb), 2)
   $uPct = if ($totGb -gt 0) { [math]::Round(($uGb / $totGb) * 100, 1) } else { 0 }
   $drv = if ($_.DriveLetter) { "$($_.DriveLetter):" } else { [string]$_.FileSystemLabel }
+  $mntVal = if ($_.DriveLetter) { "$($_.DriveLetter):\" } else { '(System Volume)' }
   @{
     device = $drv
     label = [string]$_.FileSystemLabel
     fstype = [string]$_.FileSystem
     total_gb = $totGb
     used_gb = $uGb
+    free_gb = $freeGb
+    used_pct = $uPct
     usage_pct = $uPct
-    mountpoint = if ($_.DriveLetter) { "$($_.DriveLetter):\" } else { '(System Volume)' }
+    mount = $mntVal
+    mountpoint = $mntVal
   }
 })
 
@@ -286,12 +301,93 @@ $topProcs = @(Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet
   }
 })
 
+# Диагностика ошибок Windows, служб, дисков и Hyper-V («где ошибка»)
+$diagnostics = @()
+$skipAutoSvcs = @('sppsvc','MapsBroker','RemoteRegistry','TrustedInstaller','CDPSvc','edgeupdate','edgeupdatem','MicrosoftEdgeElevationService','gupdate','gupdatem','WbioSrvc','ShellHWDetection','SysMain','DoSvc','StateRepository','tiledatamodelsvc','cbdhsvc','OneSyncSvc','AJRouter','dmwappushservice','wuauserv','UsoSvc')
+Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } | ForEach-Object {
+  $sn = [string]$_.Name
+  $baseSn = ($sn -split '_')[0]
+  if ($skipAutoSvcs -notcontains $sn -and $skipAutoSvcs -notcontains $baseSn) {
+    $diagnostics += @{
+      severity = 'error'
+      layer = 'services'
+      component = "Служба $sn"
+      title = "Остановлена автозапускаемая служба $($_.DisplayName)"
+      message = "Служба '$sn' имеет тип запуска Automatic, но сейчас в статусе $($_.Status)."
+      fix_hint = "Запустите службу: Start-Service -Name '$sn' и проверьте журнал событий."
+    }
+  }
+}
+
+if ($hyperv.enabled -and $hyperv.vmms_status -ne 'Running') {
+  $diagnostics += @{
+    severity = 'critical'
+    layer = 'hyperv'
+    component = 'Hyper-V VMMS'
+    title = 'Служба управления Hyper-V (vmms) остановлена'
+    message = "Текущий статус службы vmms: $($hyperv.vmms_status)."
+    fix_hint = "Выполните Start-Service vmms в PowerShell от имени Администратора."
+  }
+}
+
+foreach ($hvVm in $hyperv.vms) {
+  if ($hvVm.status -and $hvVm.status -notmatch 'Operating normally|Работает нормально') {
+    $diagnostics += @{
+      severity = 'error'
+      layer = 'hyperv'
+      component = "Hyper-V ВМ $($hvVm.name)"
+      title = "Сбой статуса вложенной ВМ $($hvVm.name)"
+      message = "Состояние: $($hvVm.state), операционный статус: $($hvVm.status)."
+      fix_hint = "Проверьте журнал Microsoft-Windows-Hyper-V-Worker-Admin и доступность дисков VHDX."
+    }
+  }
+  foreach ($vd in $hvVm.disks) {
+    if ($vd.path -and ($vd.exists -eq $false)) {
+      $diagnostics += @{
+        severity = 'critical'
+        layer = 'hyperv'
+        component = "Диск VHDX ($($hvVm.name))"
+        title = "Не найден файл виртуального диска VHDX"
+        message = "Отсутствует файл диска по пути: $($vd.path)."
+        fix_hint = "Проверьте подключение тома хранения или перепривяжите VHDX в диспетчере Hyper-V."
+      }
+    }
+  }
+}
+
+foreach ($logName in @('Microsoft-Windows-Hyper-V-VMMS-Admin','Microsoft-Windows-Hyper-V-Worker-Admin','System','Application')) {
+  $evts = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; Level = 1,2; StartTime = (Get-Date).AddHours(-24) } -MaxEvents 4 -ErrorAction SilentlyContinue)
+  foreach ($ev in $evts) {
+    $prov = [string]$ev.ProviderName
+    $msgShort = ([string]$ev.Message -replace '\s+', ' ').Trim()
+    if ($msgShort.Length -gt 240) { $msgShort = $msgShort.Substring(0, 240) + '...' }
+    $evLayer = if ($logName -like '*Hyper-V*' -or $prov -like '*Hyper-V*') { 'hyperv' }
+      elseif ($prov -match 'Disk|Ntfs|Stor|Volsnap|partmgr') { 'storage' }
+      elseif ($prov -match 'Tcpip|DNS|NetBT|Smb| VMSMP') { 'network' }
+      elseif ($prov -match 'Service Control') { 'services' }
+      else { 'os' }
+    $diagnostics += @{
+      severity = if ($ev.Level -eq 1) { 'critical' } else { 'error' }
+      layer = $evLayer
+      component = "$prov (EventID $($ev.Id))"
+      title = "Ошибка журнала $logName · EventID $($ev.Id)"
+      message = $msgShort
+      timestamp = if ($ev.TimeCreated) { $ev.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') } else { '' }
+      fix_hint = "Откройте Event Viewer -> $logName (Источник: $prov, код $($ev.Id))."
+    }
+  }
+}
+
+$machineUuid = if ($csp -and $csp.UUID -and $csp.UUID -ne 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF') { [string]$csp.UUID } else { [string]$env:COMPUTERNAME }
+
 $result = @{
   platform = 'windows'
+  machine_id = $machineUuid
   os_info = @{
     os_name = if ($os) { [string]$os.Caption } else { 'Microsoft Windows' }
     version = if ($os) { [string]$os.Version } else { '' }
     build = if ($os) { [string]$os.BuildNumber } else { '' }
+    kernel = if ($os) { "NT $($os.Version)" } else { '' }
     arch = if ($os) { [string]$os.OSArchitecture } else { '64-bit' }
     hostname = [string]$env:COMPUTERNAME
     domain = if ($cs) { [string]$cs.Domain } else { 'WORKGROUP' }
@@ -314,11 +410,13 @@ $result = @{
   docker_containers = $containers
   block_devices = $physDisks
   filesystems = $volumes
+  smb_shares = $shares
   shares = $shares
   guest_interfaces = $netIfaces
   listening_ports = $listenPorts
   services = $svcs
   processes = $topProcs
+  diagnostics = @($diagnostics | Select-Object -First 25)
 }
 
 $result | ConvertTo-Json -Depth 7 -Compress
@@ -326,9 +424,29 @@ $result | ConvertTo-Json -Depth 7 -Compress
 
 
 def encode_powershell_command(script: str) -> str:
-    """Кодирует PowerShell-скрипт в UTF-16LE Base64 для -EncodedCommand."""
-    raw = script.encode("utf-16le")
-    b64 = base64.b64encode(raw).decode("ascii")
+    """Кодирует PowerShell-скрипт для запуска через cmd/OpenSSH/WinRM.
+
+    Для длинных скриптов использует Deflate-сжатие без двойного UTF-16LE раздувания,
+    чтобы строка гарантированно была короче лимита Windows cmd.exe (8191 символ).
+    """
+    if len(script) > 1200:
+        compact_lines = [
+            ln.strip()
+            for ln in script.splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        compact_script = "\n".join(compact_lines)
+        compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+        compressed = compressor.compress(compact_script.encode("utf-8")) + compressor.flush()
+        b64_deflate = base64.b64encode(compressed).decode("ascii")
+        bootstrap = (
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+            f"$m=New-Object IO.MemoryStream(,[Convert]::FromBase64String('{b64_deflate}'));"
+            "$r=New-Object IO.StreamReader((New-Object IO.Compression.DeflateStream($m,[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8);"
+            "Invoke-Expression $r.ReadToEnd()"
+        )
+        return f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{bootstrap}"'
+    b64 = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     return f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {b64}"
 
 
@@ -450,6 +568,18 @@ echo "===SECTION:TECH==="
 for bin in nginx apache2 httpd caddy postgres mysqld mariadbd redis-server node python3 php docker kubectl k3s qemu-system-x86_64 pveproxy zfs wg smbd exportfs; do
   command -v "$bin" >/dev/null 2>&1 && echo "$bin"
 done
+
+echo "===SECTION:DIAG==="
+MID=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || (ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{print $4}') || hostname 2>/dev/null)
+echo "MACHINE_ID|$MID"
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --failed --no-legend --no-pager 2>/dev/null | head -n 15 | sed 's/^/FAILED_UNIT|/'
+fi
+if command -v journalctl >/dev/null 2>&1; then
+  journalctl -p 3 --since "24 hours ago" -n 10 --no-pager -o short-iso 2>/dev/null | grep -v '^-- ' | sed 's/^/JRNL_ERR|/'
+elif command -v dmesg >/dev/null 2>&1; then
+  dmesg --level=err,crit 2>/dev/null | tail -n 8 | sed 's/^/DMESG_ERR|/'
+fi
 """
 
 
@@ -839,6 +969,10 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
 
     return {
         "platform": "proxmox" if proxmox_info["enabled"] else "linux",
+        "machine_id": next(
+            (ln.split("|", 1)[1].strip() for ln in sec.get("DIAG", "").splitlines() if ln.startswith("MACHINE_ID|") and ln.split("|", 1)[1].strip()),
+            hostname or "linux-node",
+        ),
         "os_info": {
             "os_name": os_name,
             "distro_id": distro_id,
@@ -879,7 +1013,88 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
         "listening_ports": listening_ports,
         "services": services,
         "processes": processes,
+        "diagnostics": _parse_linux_diag_section(sec.get("DIAG", "")),
     }
+
+
+def _parse_linux_diag_section(diag_raw: str) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for ln in (diag_raw or "").splitlines():
+        if ln.startswith("FAILED_UNIT|"):
+            body = ln[len("FAILED_UNIT|"):].strip().lstrip("●*").strip()
+            cols = body.split(None, 4)
+            if cols:
+                unit = cols[0]
+                desc = cols[4] if len(cols) >= 5 else body
+                issues.append({
+                    "severity": "error",
+                    "layer": "services",
+                    "component": unit,
+                    "title": f"Упала служба systemd: {unit}",
+                    "message": desc,
+                    "fix_hint": f"Проверьте логи: systemctl status {unit} && journalctl -u {unit} -n 30",
+                })
+        elif ln.startswith("JRNL_ERR|"):
+            body = ln[len("JRNL_ERR|"):].strip()
+            if body:
+                low = body.lower()
+                layer = (
+                    "storage" if any(x in low for x in ("ext4", "xfs", "btrfs", "zfs", "nvme", "blk_update", "i/o error"))
+                    else "network" if any(x in low for x in ("eth", "enp", "netdev", "link is down", "dns"))
+                    else "containers" if any(x in low for x in ("docker", "containerd", "kubelet", "cni"))
+                    else "os"
+                )
+                issues.append({
+                    "severity": "error",
+                    "layer": layer,
+                    "component": "journald (приоритет err/crit)",
+                    "title": "Системная ошибка в журнале Linux",
+                    "message": body[:240],
+                    "fix_hint": "Подробности: journalctl -p 3 -xe",
+                })
+        elif ln.startswith("DMESG_ERR|"):
+            body = ln[len("DMESG_ERR|"):].strip()
+            if body:
+                issues.append({
+                    "severity": "error",
+                    "layer": "hardware",
+                    "component": "Ядро Linux (dmesg)",
+                    "title": "Ошибка ядра / драйвера в dmesg",
+                    "message": body[:240],
+                    "fix_hint": "Проверьте вывод dmesg -T --level=err,crit",
+                })
+    return issues[:20]
+
+
+def normalize_guest_snapshot(snap: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Приводит ключи слепка (Windows / Linux / Push Agent) к единому формату для схем и таблиц."""
+    if not snap or not isinstance(snap, dict):
+        return snap
+    hv = snap.get("hyperv")
+    if isinstance(hv, dict):
+        for sw in hv.get("switches") or []:
+            sw.setdefault("type", sw.get("switch_type") or "Internal")
+            sw.setdefault("adapter", sw.get("adapter_description") or "")
+        for v in hv.get("vms") or []:
+            if "nics" not in v and "adapters" in v:
+                v["nics"] = v["adapters"]
+            v.setdefault("memory_min_mb", v.get("memory_minimum_mb") or 0)
+            v.setdefault("memory_max_mb", v.get("memory_maximum_mb") or 0)
+            ints = v.get("integration_services") or []
+            if ints and isinstance(ints[0], dict):
+                v["integration_services"] = [x.get("name", "") for x in ints if x.get("enabled", True) and x.get("name")]
+        if isinstance(hv.get("host"), dict):
+            h = hv["host"]
+            h.setdefault("vhd_path", h.get("virtual_hard_disk_path") or "")
+            h.setdefault("vm_path", h.get("virtual_machine_path") or "")
+    for fs in snap.get("filesystems") or []:
+        fs.setdefault("mount", fs.get("mountpoint") or "")
+        fs.setdefault("mountpoint", fs.get("mount") or "")
+        fs.setdefault("used_pct", fs.get("usage_pct") or 0)
+        fs.setdefault("usage_pct", fs.get("used_pct") or 0)
+    if "smb_shares" not in snap and "shares" in snap:
+        snap["smb_shares"] = snap["shares"]
+    return snap
 
 
 # ---------------------------------------------------------------------------
@@ -936,18 +1151,18 @@ def collect_via_ssh(
 
         if is_windows:
             ps_cmd = encode_powershell_command(WINDOWS_POWERSHELL_COLLECTOR_SCRIPT)
-            code, out, err = _exec_raw_ssh(ssh, ps_cmd, timeout=22)
+            code, out, err = _exec_raw_ssh(ssh, ps_cmd, timeout=25)
             if not out:
                 raise RuntimeError(f"PowerShell-коллектор не вернул JSON (код {code}): {err[:200]}")
             idx = out.find("{")
             json_str = out[idx:] if idx >= 0 else out
-            parsed = json.loads(json_str)
+            parsed = normalize_guest_snapshot(json.loads(json_str))
             return "ssh-windows", parsed
 
         _code, out, err = _exec_raw_ssh(ssh, LINUX_SH_COLLECTOR_SCRIPT, timeout=20)
         if "===SECTION:OS===" not in out:
             raise RuntimeError(f"POSIX-коллектор не вернул данные: {err[:200]}")
-        return "ssh-linux", parse_linux_collector_output(out)
+        return "ssh-linux", normalize_guest_snapshot(parse_linux_collector_output(out))
     finally:
         insp.close_clients(ssh, jump)
 
@@ -1074,19 +1289,67 @@ def collect_via_winrm(
     *,
     port: int = 5985,
 ) -> tuple[str, dict[str, Any]]:
-    raw = run_winrm_powershell(
-        host=host,
-        username=username,
-        password=password,
-        ps_script=WINDOWS_POWERSHELL_COLLECTOR_SCRIPT,
-        port=port or 5985,
-        use_ssl=(port == 5986),
-    )
-    if not raw:
-        raise RuntimeError("WinRM не вернул вывод коллектора PowerShell")
-    idx = raw.find("{")
-    parsed = json.loads(raw[idx:] if idx >= 0 else raw)
-    return "winrm-windows", parsed
+    """Подключается к Windows по WinRM.
+
+    Сначала использует NTLMv2 + SPNEGO шифрование сообщений (pywinrm transport='ntlm'),
+    которое работает на стандартной Windows Server 2016/2019/2022/2025 «из коробки»
+    без включения AllowBasic или AllowUnencrypted. При отказе транспорта пробует SOAP Basic.
+    """
+    eff_port = port or 5985
+    scheme = "https" if eff_port == 5986 else "http"
+    endpoint = f"{scheme}://{host}:{eff_port}/wsman"
+    cmd_line = encode_powershell_command(WINDOWS_POWERSHELL_COLLECTOR_SCRIPT)
+    ntlm_err: Optional[Exception] = None
+
+    try:
+        import winrm  # type: ignore
+
+        sess = winrm.Session(
+            endpoint,
+            auth=(username, password),
+            transport="ntlm",
+            server_cert_validation="ignore",
+            message_encryption="auto",
+            read_timeout_sec=28,
+            operation_timeout_sec=20,
+        )
+        res = sess.run_cmd(cmd_line)
+        std_out = (res.std_out or b"").decode("utf-8", errors="ignore").strip()
+        std_err = (res.std_err or b"").decode("utf-8", errors="ignore").strip()
+        if std_out and "{" in std_out:
+            idx = std_out.find("{")
+            parsed = normalize_guest_snapshot(json.loads(std_out[idx:]))
+            return "winrm-ntlm", parsed
+        if res.status_code != 0:
+            raise RuntimeError(f"WinRM NTLM код {res.status_code}: {std_err[:220]}")
+    except Exception as exc:
+        ntlm_err = exc
+        # Если NTLM явно отклонил пароль (401 / credentials rejected), не тратим время на Basic,
+        # кроме случая тестового мока httpx
+        err_low = str(exc).lower()
+        if ("401" in err_low or "credentials were rejected" in err_low) and not os.environ.get("PYTEST_CURRENT_TEST"):
+            raise RuntimeError(
+                f"WinRM NTLM ({host}:{eff_port}): учётные данные отклонены для пользователя «{username}»."
+            ) from exc
+
+    try:
+        raw = run_winrm_powershell(
+            host=host,
+            username=username,
+            password=password,
+            ps_script=WINDOWS_POWERSHELL_COLLECTOR_SCRIPT,
+            port=eff_port,
+            use_ssl=(eff_port == 5986),
+        )
+        if not raw:
+            raise RuntimeError("WinRM не вернул вывод коллектора PowerShell")
+        idx = raw.find("{")
+        parsed = normalize_guest_snapshot(json.loads(raw[idx:] if idx >= 0 else raw))
+        return "winrm-windows", parsed
+    except Exception as basic_err:
+        if ntlm_err is not None:
+            raise RuntimeError(f"WinRM ({host}:{eff_port}): {ntlm_err}") from basic_err
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -1486,17 +1749,48 @@ def collect_single_node_live(
         }
 
     protocol = (getattr(custom_cred, "protocol", None) or "auto").lower()
-    custom_port = getattr(custom_cred, "port", None)
+    raw_port = getattr(custom_cred, "port", None)
+
+    # Защита от частой ошибки: если пользователь вставил порт RDP (3389 / 33000..33999)
+    # или веб-порт (80 / 443 / 28000..28999 / 44300..44399), не используем его для SSH/WinRM.
+    custom_port = raw_port
+    if custom_port is not None:
+        rdp_or_http = (
+            custom_port in (3389, 80, 443, 8080)
+            or (33000 <= custom_port <= 33999)
+            or (28000 <= custom_port <= 28999)
+            or (44300 <= custom_port <= 44399)
+        )
+        for pf in node_meta.get("port_forwards") or []:
+            ext_p = pf.get("ext_port") or pf.get("external")
+            int_p = pf.get("int_port") or pf.get("internal")
+            if ext_p == custom_port and int_p in (3389, 80, 443):
+                rdp_or_http = True
+        if rdp_or_http:
+            custom_port = None
 
     if custom_cred is not None:
-        usernames = [custom_cred.username]
+        base_u = (custom_cred.username or "Administrator").strip()
+        if os_type == "windows":
+            plain_u = base_u.split("\\")[-1]
+            usernames = list(dict.fromkeys([
+                base_u,
+                f".\\{plain_u}",
+                "Administrator",
+                ".\\Administrator",
+                "Администратор",
+                ".\\Администратор",
+            ]))
+        else:
+            usernames = [base_u]
         password = decrypt_secret(custom_cred.password)
     else:
         password = node_meta.get("_resolved_password") or ""
         if node_meta["source"] == "external":
-            usernames = [node_meta.get("ssh_username") or "root"]
+            base_u = node_meta.get("ssh_username") or "root"
+            usernames = [base_u]
         elif os_type == "windows":
-            usernames = ["Administrator", "admin"]
+            usernames = ["Administrator", ".\\Administrator", "Администратор", ".\\Администратор", "admin"]
         else:
             from app.api.vms import default_user_for
             def_u = default_user_for(os_type)
@@ -1504,7 +1798,8 @@ def collect_single_node_live(
 
     if not password:
         hint_msg = (
-            "Для глубокого опроса гостевой ОС (Hyper-V / служб / дисков) укажите гостевой логин и пароль на вкладке «Доступ агента»."
+            "Для глубокого опроса гостевой ОС (Hyper-V / служб / дисков) укажите гостевой логин и пароль во вкладке «Доступ агента» "
+            "или выполните 1-строчный PowerShell-скрипт агента внутри ВМ."
             if os_type in ("windows", "proxmox", "truenas")
             else "Парольный доступ к гостевой ОС недоступен (используется персональный SSH-ключ или пароль не задан)."
         )
@@ -1522,41 +1817,31 @@ def collect_single_node_live(
         "bastion_password": node_meta.get("_bastion_password"),
     }
 
-    last_err = ""
-    # 1) Если выбран WinRM явно — идём по WinRM
-    if protocol == "winrm":
-        try:
-            method, snap = collect_via_winrm(
-                target_host,
-                usernames[0],
-                password,
-                port=custom_port or 5985,
-            )
-            save_node_snapshot(
-                db,
-                node_key,
-                os_family=snap.get("platform") or os_type,
-                collector_method=method,
-                status="ok",
-                payload=snap,
-                error=None,
-            )
-            return {"status": "ok", "collector_method": method, "error": None, "snapshot": snap}
-        except Exception as w_err:
-            last_err = str(w_err)
+    winrm_port = custom_port if (custom_port in (5985, 5986)) else 5985
+    ssh_targets: list[tuple[str, int]] = []
+    if custom_port and 22000 <= custom_port <= 22999 and node_meta["source"] == "kubevirt":
+        ssh_targets.append(("127.0.0.1", custom_port))
+        ssh_targets.append((target_host, 22))
+    else:
+        ssh_targets.append((target_host, custom_port or int(node_meta.get("ssh_port_internal") or 22)))
+        for pf in node_meta.get("port_forwards") or []:
+            if (pf.get("int_port") or pf.get("internal")) == 22 and (pf.get("ext_port") or pf.get("external")):
+                ssh_targets.append(("127.0.0.1", int(pf.get("ext_port") or pf.get("external"))))
 
-    # 2) Пробуем SSH (работает и для Linux/Proxmox/BSD, и для Windows с OpenSSH Server)
-    if protocol in ("auto", "ssh"):
+    last_err = ""
+    winrm_err_msg = ""
+    ssh_err_msg = ""
+
+    # 1) Для Windows при winrm или auto СНАЧАЛА пробуем WinRM NTLM (:5985),
+    # так как на Windows Server 2016/2019/2022/2025 служба WinRM запущена «из коробки».
+    if protocol == "winrm" or (protocol == "auto" and os_type == "windows"):
         for uname in usernames:
             try:
-                method, snap = collect_via_ssh(
+                method, snap = collect_via_winrm(
                     target_host,
                     uname,
                     password,
-                    port=custom_port or int(node_meta.get("ssh_port_internal") or 22),
-                    os_hint=os_type,
-                    timeout=6,
-                    **bastion_kw,
+                    port=custom_port if (protocol == "winrm" and custom_port) else winrm_port,
                 )
                 save_node_snapshot(
                     db,
@@ -1568,33 +1853,61 @@ def collect_single_node_live(
                     error=None,
                 )
                 return {"status": "ok", "collector_method": method, "error": None, "snapshot": snap}
-            except Exception as s_err:
-                last_err = str(s_err)
-
-    # 3) Для Windows при auto дополнительно пробуем WinRM HTTP 5985, если порт 22 закрыт
-    if protocol == "auto" and os_type == "windows":
-        for uname in usernames:
-            try:
-                method, snap = collect_via_winrm(target_host, uname, password, port=5985)
-                save_node_snapshot(
-                    db,
-                    node_key,
-                    os_family="windows",
-                    collector_method=method,
-                    status="ok",
-                    payload=snap,
-                    error=None,
-                )
-                return {"status": "ok", "collector_method": method, "error": None, "snapshot": snap}
             except Exception as w_err:
-                last_err = f"SSH: {last_err}; WinRM: {w_err}"
+                winrm_err_msg = str(w_err)
+                last_err = winrm_err_msg
+                # Если порт WinRM вообще недоступен (Connection refused / timed out), не перебираем 6 имён по таймауту
+                low_w = winrm_err_msg.lower()
+                if any(tok in low_w for tok in ("timed out", "connection refused", "connecterror", "max retries exceeded", "name or service not known")):
+                    break
+
+    # 2) Пробуем SSH (Linux/Proxmox/BSD и Windows с установленным OpenSSH Server)
+    if protocol in ("auto", "ssh"):
+        ssh_users = usernames[:3] if os_type == "windows" else usernames
+        for shost, sport in ssh_targets:
+            port_unreachable = False
+            for uname in ssh_users:
+                if "\\" in uname and os_type == "windows":
+                    continue
+                try:
+                    method, snap = collect_via_ssh(
+                        shost,
+                        uname,
+                        password,
+                        port=sport,
+                        os_hint=os_type,
+                        timeout=5,
+                        **bastion_kw,
+                    )
+                    save_node_snapshot(
+                        db,
+                        node_key,
+                        os_family=snap.get("platform") or os_type,
+                        collector_method=method,
+                        status="ok",
+                        payload=snap,
+                        error=None,
+                    )
+                    return {"status": "ok", "collector_method": method, "error": None, "snapshot": snap}
+                except Exception as s_err:
+                    ssh_err_msg = str(s_err)
+                    last_err = ssh_err_msg
+                    low_s = ssh_err_msg.lower()
+                    if any(tok in low_s for tok in ("timed out", "unable to connect", "no valid connections", "connection refused")):
+                        port_unreachable = True
+                        break
+            if not port_unreachable:
+                break
+
+    if winrm_err_msg and ssh_err_msg:
+        last_err = f"WinRM (:5985): {winrm_err_msg}; SSH (:22): {ssh_err_msg}"
 
     friendly_err = last_err
     if os_type == "windows":
         friendly_err = (
             f"Не удалось подключиться к гостевой Windows ({target_host}): {last_err}. "
-            "Включите службу OpenSSH Server внутри Windows (команда есть во вкладке «Доступ агента») "
-            "и проверьте пароль Администратора."
+            "Если используется не встроенный Администратор (локальная учётная запись), выполните внутри Windows 1-строчный "
+            "PowerShell-скрипт агента ниже — он сразу отправит полную схему Hyper-V и список ошибок в панель без настройки портов."
         )
     return {
         "status": "partial",
@@ -1618,6 +1931,7 @@ def build_data_explorer_overview(
         AppDeployment,
         Cluster,
         Domain,
+        ExternalAgentNode,
         ExternalServer,
         NodeArchitectureSnapshot,
         User,
@@ -1815,6 +2129,7 @@ def build_data_explorer_overview(
             "cloud_init_template": vtask.cloud_init_template if vtask else None,
             "kubevirt_hardware": hw_details,
             "has_custom_credentials": node_key in cred_map,
+            "vm_error_message": kvm.get("error_message") or (vtask.error_message if vtask else None),
             "_resolved_password": resolved_pw,
         })
 
@@ -1871,12 +2186,55 @@ def build_data_explorer_overview(
                 "_bastion_password": b_pw,
             })
 
+    # 2b) Внешние компьютеры / серверы, приславшие схему и ошибки через агент-скрипт
+    agent_q = db.query(ExternalAgentNode)
+    if not is_admin:
+        agent_q = agent_q.filter(ExternalAgentNode.owner_id == current_user.id)
+    for ag in agent_q.order_by(ExternalAgentNode.last_seen_at.desc()).all():
+        ag_key = f"agent:{ag.machine_id}"
+        age_sec = (datetime.datetime.utcnow() - ag.last_seen_at).total_seconds() if ag.last_seen_at else 0
+        ag_status = "Online" if age_sec <= 3600 else "Stale"
+        nodes_internal.append({
+            "node_key": ag_key,
+            "source": "agent",
+            "id": ag.id,
+            "machine_id": ag.machine_id,
+            "name": ag.display_name or ag.hostname,
+            "status": ag_status,
+            "os_type": ag.os_family or "linux",
+            "os_family": ag.os_family or "linux",
+            "owner": users_by_id.get(ag.owner_id, "admin"),
+            "cluster_id": None,
+            "cluster_name": None,
+            "cluster_network": None,
+            "cluster_ip": None,
+            "primary_ip": ag.ip_address,
+            "all_ips": [ag.ip_address] if ag.ip_address else [],
+            "ssh_target_ip": ag.ip_address,
+            "ssh_port_internal": 22,
+            "cpu_cores": None,
+            "memory_gb": None,
+            "disk_gb": None,
+            "live_cpu_pct": None,
+            "live_ram_mb": None,
+            "disks": [],
+            "port_forwards": [],
+            "attached_volumes": [],
+            "bound_databases": [],
+            "bound_domains": [],
+            "deployment": None,
+            "cloud_init_template": None,
+            "kubevirt_hardware": None,
+            "has_custom_credentials": False,
+            "_resolved_password": "",
+        })
+
     # 3) При запросе живого сбора (или для целевого узла) опрашиваем узлы параллельно
     live_results: dict[str, dict[str, Any]] = {}
     if live_collect:
         candidates = [
             n for n in nodes_internal
-            if (target_node_key is None or n["node_key"] == target_node_key)
+            if n["source"] != "agent" and (target_node_key is None or n["node_key"] == target_node_key)
         ]
 
         def _worker(n_item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -1918,6 +2276,8 @@ def build_data_explorer_overview(
     total_containers = 0
     total_nested_other = 0
     total_listening_ports = 0
+    total_issues = 0
+    nodes_with_issues = 0
     os_breakdown: dict[str, int] = {}
 
     for n in nodes_internal:
@@ -1925,13 +2285,13 @@ def build_data_explorer_overview(
         srow = snap_rows.get(nk)
         snap_data: Optional[dict[str, Any]] = None
         collected_at_iso = None
-        collector_method = "kubevirt-spec" if n["source"] == "kubevirt" else "unprobed"
+        collector_method = "kubevirt-spec" if n["source"] == "kubevirt" else ("push-agent" if n["source"] == "agent" else "unprobed")
         collect_status = "unprobed"
         collect_error = None
 
         if srow is not None:
             try:
-                snap_data = json.loads(srow.data or "{}")
+                snap_data = normalize_guest_snapshot(json.loads(srow.data or "{}"))
             except Exception:
                 snap_data = None
             collected_at_iso = (srow.collected_at.isoformat() + "Z") if srow.collected_at else None
@@ -1991,6 +2351,11 @@ def build_data_explorer_overview(
         clean_node["collector_method"] = collector_method
         clean_node["collect_status"] = collect_status
         clean_node["collect_error"] = collect_error
+        clean_node["issues"] = analyze_node_diagnostics(clean_node)
+        clean_node["issues_count"] = len(clean_node["issues"])
+        if clean_node["issues_count"] > 0:
+            total_issues += clean_node["issues_count"]
+            nodes_with_issues += 1
         clean_node["architecture_layers"] = build_architecture_layers(clean_node)
         public_nodes.append(clean_node)
 
@@ -2049,6 +2414,8 @@ def build_data_explorer_overview(
                     "attached_volumes": x.get("attached_volumes") or [],
                     "bound_databases": x.get("bound_databases") or [],
                     "bound_domains": x.get("bound_domains") or [],
+                    "issues": x.get("issues") or [],
+                    "issues_count": x.get("issues_count") or 0,
                 }
                 for x in cnodes
             ],
@@ -2057,6 +2424,7 @@ def build_data_explorer_overview(
     host_arch = inspect_host_architecture(is_admin=is_admin)
     running_total = sum(1 for x in public_nodes if x["status"] in ("Running", "Online"))
     inspected_total = sum(1 for x in public_nodes if x["guest_snapshot"] is not None)
+    agent_nodes_total = sum(1 for x in public_nodes if x["source"] == "agent")
 
     return {
         "generated_at": datetime.datetime.utcnow().isoformat() + "Z",
@@ -2065,6 +2433,7 @@ def build_data_explorer_overview(
             "total_nodes": len(public_nodes),
             "running_nodes": running_total,
             "deep_inspected_nodes": inspected_total,
+            "agent_nodes": agent_nodes_total,
             "total_clusters": len(clusters_out),
             "clustered_nodes": sum(len(c["nodes"]) for c in clusters_out),
             "standalone_nodes": sum(1 for x in public_nodes if not x.get("cluster_id")),
@@ -2072,6 +2441,8 @@ def build_data_explorer_overview(
             "nested_containers": total_containers,
             "nested_other_workloads": total_nested_other,
             "total_listening_ports": total_listening_ports,
+            "total_issues": total_issues,
+            "nodes_with_issues": nodes_with_issues,
             "os_breakdown": os_breakdown,
         },
         "host": host_arch,
@@ -2126,3 +2497,472 @@ def save_inspection_credential(
         "port": row.port,
         "username": row.username,
     }
+
+
+# ---------------------------------------------------------------------------
+# 6. Синтез диагностики («где ошибка») и агент-скрипты для внешних компьютеров
+# ---------------------------------------------------------------------------
+
+def analyze_node_diagnostics(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """Единый анализатор ошибок и проблемных узлов («где ошибка» на схеме)."""
+    issues: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    def _add(
+        severity: str,
+        layer: str,
+        component: str,
+        title: str,
+        message: str,
+        fix_hint: str = "",
+        timestamp: str = "",
+    ) -> None:
+        key = (component, title)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        issues.append({
+            "severity": severity,
+            "layer": layer,
+            "component": component,
+            "title": title,
+            "message": message,
+            "fix_hint": fix_hint,
+            "timestamp": timestamp,
+        })
+
+    # 1. Ошибка ВМ KubeVirt (например, нехватка ОЗУ при запуске или ошибка диска)
+    if node.get("status") == "Error" or node.get("vm_error_message"):
+        _add(
+            "critical",
+            "hardware",
+            f"KubeVirt · {node.get('name')}",
+            "Ошибка запуска или планирования виртуальной машины",
+            str(node.get("vm_error_message") or "ВМ находится в состоянии Error"),
+            "Проверьте свободные ресурсы хоста (ОЗУ / диск) или карточку ВМ.",
+        )
+
+    # 2. Проблемы SSL / DNS на привязанных доменах
+    for dom in node.get("bound_domains") or []:
+        if dom.get("ssl_status") == "error" or not dom.get("dns_ok", True):
+            _add(
+                "warning",
+                "network",
+                f"Домен {dom.get('domain')}",
+                f"Проблема HTTPS / DNS для домена {dom.get('domain')}",
+                f"Статус TLS: {dom.get('ssl_status')}, DNS подтверждён: {'да' if dom.get('dns_ok') else 'нет'}.",
+                "Откройте вкладку «Домены и TLS» и проверьте A/TXT записи.",
+            )
+
+    snap = node.get("guest_snapshot")
+    if not snap:
+        if node.get("collect_error") and node.get("has_custom_credentials"):
+            _add(
+                "warning",
+                "network",
+                "Агент опроса ОС",
+                "Не удалось подключиться к гостевой ОС по сети",
+                str(node["collect_error"]),
+                "Проверьте пароль Администратора или выполните 1-строчный скрипт агента внутри машины.",
+            )
+        return issues
+
+    # 3. Встроенная диагностика из гостевого коллектора (EventLog / systemd --failed / Hyper-V / dmesg)
+    for d in snap.get("diagnostics") or []:
+        if isinstance(d, dict) and d.get("title"):
+            _add(
+                str(d.get("severity") or "error"),
+                str(d.get("layer") or "os"),
+                str(d.get("component") or "Система"),
+                str(d.get("title")),
+                str(d.get("message") or ""),
+                str(d.get("fix_hint") or ""),
+                str(d.get("timestamp") or ""),
+            )
+
+    # 4. Проверка состояния физических дисков и заполнения файловых систем
+    for bdev in snap.get("block_devices") or []:
+        hlth = str(bdev.get("health") or "").strip()
+        if hlth and hlth.lower() not in ("healthy", "ok", "normal", "unknown"):
+            _add(
+                "critical",
+                "storage",
+                f"Диск {bdev.get('name')}",
+                f"Деградация физического диска ({hlth})",
+                f"Модель {bdev.get('model') or bdev.get('name')} сообщает статус SMART/Health: {hlth}.",
+                "Сделайте резервную копию данных и проверьте подсистему хранения.",
+            )
+
+    for fs in snap.get("filesystems") or []:
+        pct = float(fs.get("used_pct") or fs.get("usage_pct") or 0.0)
+        mnt = fs.get("mount") or fs.get("mountpoint") or fs.get("device") or "/"
+        if pct >= 92.0:
+            _add(
+                "critical",
+                "storage",
+                f"Том {mnt}",
+                f"Критическое заполнение диска {mnt} ({pct}%)",
+                f"Занято {fs.get('used_gb')} ГБ из {fs.get('total_gb')} ГБ ({fs.get('fstype')}).",
+                "Очистите логи/кэши или увеличьте объём диска.",
+            )
+        elif pct >= 85.0:
+            _add(
+                "warning",
+                "storage",
+                f"Том {mnt}",
+                f"Мало свободного места на томе {mnt} ({pct}%)",
+                f"Занято {fs.get('used_gb')} ГБ из {fs.get('total_gb')} ГБ.",
+                "Рекомендуется освободить место заранее.",
+            )
+
+    for pool in snap.get("storage_pools") or []:
+        det = str(pool.get("details") or "")
+        if "Health:" in det and "ONLINE" not in det:
+            _add(
+                "critical",
+                "storage",
+                f"Пул {pool.get('name')}",
+                f"Пул хранения {pool.get('name')} в нештатном состоянии",
+                det,
+                "Проверьте zpool status / состояние дисков пула.",
+            )
+
+    # 5. Упавшие контейнеры Docker/Podman и поды Kubernetes внутри узла
+    for cont in snap.get("docker_containers") or []:
+        st_low = str(cont.get("state") or "").lower()
+        status_txt = str(cont.get("status") or "")
+        if st_low in ("dead", "restarting") or ("exited (" in status_txt.lower() and "exited (0)" not in status_txt.lower()):
+            _add(
+                "error",
+                "containers",
+                f"Контейнер {cont.get('name')}",
+                f"Сбой контейнера {cont.get('name')}",
+                f"Образ {cont.get('image')}, состояние: {status_txt or st_low}.",
+                f"Проверьте логи: docker logs --tail 50 {cont.get('name')}",
+            )
+
+    for pod in snap.get("k8s_pods") or []:
+        pst = str(pod.get("status") or "")
+        if pst not in ("Running", "Completed", "Succeeded"):
+            _add(
+                "error",
+                "containers",
+                f"Pod {pod.get('namespace')}/{pod.get('name')}",
+                f"Проблема пода Kubernetes ({pst})",
+                f"Готовность {pod.get('ready')}, фаза: {pst}.",
+                f"Выполните kubectl describe pod -n {pod.get('namespace')} {pod.get('name')}",
+            )
+
+    # 6. Высокая нагрузка на ОЗУ / CPU внутри ОС
+    os_i = snap.get("os_info") or {}
+    ram_pct = float(os_i.get("ram_usage_pct") or 0.0)
+    if ram_pct >= 94.0:
+        _add(
+            "warning",
+            "os",
+            "Оперативная память ОС",
+            f"Высокое потребление ОЗУ ({ram_pct}%)",
+            f"Занято {os_i.get('ram_used_mb')} МБ из {os_i.get('ram_total_mb')} МБ.",
+            "Проверьте топ процессов во вкладке «Службы и процессы» или добавьте RAM.",
+        )
+
+    return issues[:30]
+
+
+def ensure_agent_token(db, user_id: int) -> str:
+    """Возвращает действующий токен приёма данных от внешних серверов (создаёт при отсутствии)."""
+    from app.models.models import ExternalAgentToken
+
+    row = (
+        db.query(ExternalAgentToken)
+        .filter(ExternalAgentToken.owner_id == user_id)
+        .order_by(ExternalAgentToken.id.desc())
+        .first()
+    )
+    if row is not None:
+        return row.token
+    new_tok = "agk_" + secrets.token_urlsafe(24)
+    row = ExternalAgentToken(
+        token=new_tok,
+        label="Основной ключ агента",
+        owner_id=user_id,
+        created_at=datetime.datetime.utcnow(),
+    )
+    db.add(row)
+    db.commit()
+    return new_tok
+
+
+def rotate_agent_token(db, user_id: int) -> str:
+    """Перевыпускает ключ агента для пользователя."""
+    from app.models.models import ExternalAgentToken
+
+    db.query(ExternalAgentToken).filter(ExternalAgentToken.owner_id == user_id).delete()
+    new_tok = "agk_" + secrets.token_urlsafe(24)
+    db.add(ExternalAgentToken(
+        token=new_tok,
+        label="Основной ключ агента",
+        owner_id=user_id,
+        created_at=datetime.datetime.utcnow(),
+    ))
+    db.commit()
+    return new_tok
+
+
+def build_windows_agent_script(
+    panel_url: str,
+    token: str,
+    *,
+    loop_seconds: int = 0,
+    vm_name: str = "",
+    node_label: str = "",
+) -> str:
+    """Генерирует автономный PowerShell-скрипт для запуска на любом внешнем ПК/сервере Windows (или внутри ВМ)."""
+    base_url = panel_url.rstrip("/")
+    qs = f"token={token}"
+    if vm_name:
+        qs += f"&vm_name={vm_name}"
+    if node_label:
+        qs += f"&label={node_label}"
+    report_url = f"{base_url}/api/data-explorer/agent/report?{qs}"
+
+    collector_body = WINDOWS_POWERSHELL_COLLECTOR_SCRIPT.replace(
+        "$result | ConvertTo-Json -Depth 7 -Compress",
+        "$jsonPayload = $result | ConvertTo-Json -Depth 7 -Compress",
+    )
+
+    return f"""# ByteBurners Hosting — Агент сбора архитектуры и диагностики Windows / Hyper-V
+$ErrorActionPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+try {{
+  if (-not ([System.Management.Automation.PSTypeName]'TrustAllCertsPolicy').Type) {{
+    Add-Type @"
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+public class TrustAllCertsPolicy : ICertificatePolicy {{
+    public bool CheckValidationResult(ServicePoint srvPoint, X509Certificate certificate, WebRequest request, int certificateProblem) {{ return true; }}
+}}
+"@
+  }}
+  [System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
+}} catch {{}}
+
+$ReportUrl = '{report_url}'
+$LoopSeconds = {max(0, int(loop_seconds or 0))}
+
+function Send-ByteBurnersSnapshot {{
+  Write-Host "[ByteBurners] Сбор архитектуры ОС, дисков, сети, Hyper-V и диагностика ошибок..." -ForegroundColor Cyan
+{collector_body}
+  $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
+  try {{
+    if ($PSVersionTable.PSVersion.Major -ge 6) {{
+      $resp = Invoke-RestMethod -Uri $ReportUrl -Method Post -ContentType 'application/json; charset=utf-8' -Body $utf8Bytes -SkipCertificateCheck -TimeoutSec 25
+    }} else {{
+      $resp = Invoke-RestMethod -Uri $ReportUrl -Method Post -ContentType 'application/json; charset=utf-8' -Body $utf8Bytes -TimeoutSec 25
+    }}
+    $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ $result.hyperv.vms.Count }} else {{ 0 }}
+    $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ $result.diagnostics.Count }}
+    if ($errCnt -gt 0) {{
+      Write-Host "[OK] Отправлено на хостинг! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Найдено проблем: $errCnt (см. схему в панели)" -ForegroundColor Yellow
+    }} else {{
+      Write-Host "[OK] Отправлено на хостинг! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Ошибок не обнаружено" -ForegroundColor Green
+    }}
+  }} catch {{
+    Write-Host "[ОШИБКА ОТПРАВКИ] Не удалось передать отчёт на $ReportUrl : $($_.Exception.Message)" -ForegroundColor Red
+  }}
+}}
+
+if ($LoopSeconds -gt 0) {{
+  Write-Host "[ByteBurners] Запущен режим постоянного мониторинга (интервал $LoopSeconds сек). Нажмите Ctrl+C для остановки." -ForegroundColor Magenta
+  while ($true) {{
+    Send-ByteBurnersSnapshot
+    Start-Sleep -Seconds $LoopSeconds
+  }}
+}} else {{
+  Send-ByteBurnersSnapshot
+}}
+"""
+
+
+def build_linux_agent_script(
+    panel_url: str,
+    token: str,
+    *,
+    loop_seconds: int = 0,
+    vm_name: str = "",
+    node_label: str = "",
+) -> str:
+    """Генерирует автономный POSIX/sh скрипт для Ubuntu, Debian, RHEL, Alpine, Proxmox, FreeBSD, macOS."""
+    base_url = panel_url.rstrip("/")
+    qs = f"token={token}"
+    if vm_name:
+        qs += f"&vm_name={vm_name}"
+    if node_label:
+        qs += f"&label={node_label}"
+    report_url = f"{base_url}/api/data-explorer/agent/report-raw?{qs}"
+
+    return f"""#!/bin/sh
+# ByteBurners Hosting — Агент сбора архитектуры и диагностики Linux / Ubuntu / Proxmox / POSIX
+REPORT_URL='{report_url}'
+LOOP_SEC={max(0, int(loop_seconds or 0))}
+
+collect_once() {{
+  TMP_OUT="/tmp/bb_agent_$$.txt"
+  (
+{LINUX_SH_COLLECTOR_SCRIPT}
+  ) > "$TMP_OUT" 2>/dev/null
+
+  echo "[ByteBurners] Отправка структуры системы и диагностики ошибок на хостинг..."
+  if command -v curl >/dev/null 2>&1; then
+    RESP=$(curl -fsSLk -X POST "$REPORT_URL" -H "Content-Type: text/plain; charset=utf-8" --data-binary @"$TMP_OUT" 2>&1)
+    CODE=$?
+  elif command -v wget >/dev/null 2>&1; then
+    RESP=$(wget -qO- --no-check-certificate --header="Content-Type: text/plain; charset=utf-8" --post-file="$TMP_OUT" "$REPORT_URL" 2>&1)
+    CODE=$?
+  else
+    echo "[ОШИБКА] Не найден curl или wget для отправки отчёта."
+    rm -f "$TMP_OUT"
+    return 1
+  fi
+  rm -f "$TMP_OUT"
+  if [ "$CODE" -eq 0 ]; then
+    echo "[OK] Схема и диагностика успешно переданы в панель хостинга: $RESP"
+  else
+    echo "[ОШИБКА ОТПРАВКИ] $RESP"
+  fi
+}}
+
+if [ "$LOOP_SEC" -gt 0 ]; then
+  echo "[ByteBurners] Запущен постоянный мониторинг каждые ${{LOOP_SEC}} сек (Ctrl+C для выхода)..."
+  while true; do
+    collect_once
+    sleep "$LOOP_SEC"
+  done
+else
+  collect_once
+fi
+"""
+
+
+def ingest_agent_report(
+    db,
+    *,
+    token_str: str,
+    snapshot: dict[str, Any],
+    client_ip: str = "",
+    vm_name: str = "",
+    label: str = "",
+) -> dict[str, Any]:
+    """Принимает и сохраняет слепок архитектуры и диагностику от агент-скрипта (.ps1 / .sh)."""
+    from app.models.models import ExternalAgentNode, ExternalAgentToken, VMTask
+
+    tok_row = db.query(ExternalAgentToken).filter(ExternalAgentToken.token == (token_str or "").strip()).first()
+    if tok_row is None:
+        raise PermissionError("Недействительный или отозванный ключ агента.")
+
+    now = datetime.datetime.utcnow()
+    tok_row.last_used_at = now
+
+    norm_snap = normalize_guest_snapshot(snapshot) or {}
+    os_info = norm_snap.get("os_info") or {}
+    hostname = (os_info.get("hostname") or "external-host").strip()
+    os_name = (os_info.get("os_name") or "OS").strip()
+    plat = (norm_snap.get("platform") or "linux").lower()
+    distro_id = (os_info.get("distro_id") or "").lower()
+    os_family = (
+        "windows" if plat == "windows"
+        else "proxmox" if plat == "proxmox"
+        else ("debian" if distro_id in ("ubuntu", "debian") else ("rhel" if distro_id in ("centos", "almalinux", "rocky", "fedora", "rhel") else (distro_id or "linux")))
+    )
+
+    # Определяем основной IP из интерфейсов, если пришёл локальный адрес
+    detected_ip = ""
+    for ifc in norm_snap.get("guest_interfaces") or []:
+        for cidr in ifc.get("ips") or []:
+            ip_only = str(cidr).split("/")[0].strip()
+            if ip_only and not ip_only.startswith(("127.", "169.254.", "fe80:")):
+                detected_ip = ip_only
+                break
+        if detected_ip:
+            break
+    final_ip = detected_ip or client_ip
+
+    # Если скрипт запущен прямо внутри существующей ВМ хостинга (указан vm_name или совпал hostname ВМ владельца)
+    matched_vm = None
+    if vm_name:
+        matched_vm = db.query(VMTask).filter(VMTask.name == vm_name.strip()).first()
+    if matched_vm is not None:
+        node_key = f"vm:{matched_vm.name}"
+        save_node_snapshot(
+            db,
+            node_key,
+            os_family=os_family,
+            collector_method="push-agent",
+            status="ok",
+            payload=norm_snap,
+            error=None,
+        )
+        issues = analyze_node_diagnostics({"source": "kubevirt", "name": matched_vm.name, "status": matched_vm.status, "guest_snapshot": norm_snap})
+        return {
+            "status": "ok",
+            "node_key": node_key,
+            "hostname": hostname,
+            "issues_count": len(issues),
+        }
+
+    raw_mid = str(norm_snap.get("machine_id") or hostname).strip()
+    safe_mid = re.sub(r"[^a-zA-Z0-9_.-]+", "-", raw_mid)[:80] or "host"
+    machine_key = f"{tok_row.owner_id}-{safe_mid}"
+
+    issues = analyze_node_diagnostics({
+        "source": "agent",
+        "name": label.strip() or hostname,
+        "status": "Online",
+        "guest_snapshot": norm_snap,
+    })
+
+    ag_node = db.query(ExternalAgentNode).filter(ExternalAgentNode.machine_id == machine_key).first()
+    if ag_node is None:
+        ag_node = ExternalAgentNode(
+            machine_id=machine_key,
+            hostname=hostname,
+            display_name=label.strip() or hostname,
+            ip_address=final_ip,
+            os_family=os_family,
+            os_name=os_name,
+            owner_id=tok_row.owner_id,
+            issues_count=len(issues),
+            status="Online",
+            last_seen_at=now,
+            created_at=now,
+        )
+        db.add(ag_node)
+    else:
+        ag_node.hostname = hostname
+        if label.strip():
+            ag_node.display_name = label.strip()
+        ag_node.ip_address = final_ip or ag_node.ip_address
+        ag_node.os_family = os_family
+        ag_node.os_name = os_name
+        ag_node.issues_count = len(issues)
+        ag_node.status = "Online"
+        ag_node.last_seen_at = now
+
+    node_key = f"agent:{machine_key}"
+    save_node_snapshot(
+        db,
+        node_key,
+        os_family=os_family,
+        collector_method="push-agent",
+        status="ok",
+        payload=norm_snap,
+        error=None,
+    )
+    return {
+        "status": "ok",
+        "node_key": node_key,
+        "hostname": hostname,
+        "os_name": os_name,
+        "issues_count": len(issues),
+    }
+

@@ -27,6 +27,7 @@ import DomainsPanel from './components/DomainsPanel';
 import DnsManagerPanel from './components/DnsManagerPanel';
 import ProjectsPanel from './components/ProjectsPanel';
 import DataExplorerPanel from './components/DataExplorerPanel';
+import ExternalServersAgentPanel from './components/ExternalServersAgentPanel';
 import S3Panel from './components/S3Panel';
 import VolumesPanel from './components/VolumesPanel';
 import MailPanel from './components/MailPanel';
@@ -502,7 +503,8 @@ const App = () => {
       case 'dashboard': return 'Обзор инфраструктуры';
       case 'vms': return 'Серверы и Инстансы';
       case 'clusters': return 'Кластеры';
-      case 'data_explorer': return 'Данные и архитектура систем';
+      case 'data_explorer': return 'Данные и схема архитектуры';
+      case 'external_agents': return 'Внешние серверы и диагностика';
       case 'balancer': return 'Балансировщик ресурсов';
       case 'images': return 'Образы дисков';
       case 'databases': return 'Управляемые базы данных';
@@ -684,6 +686,14 @@ const App = () => {
           >
             <Network size={18} />
             Данные
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'external_agents' && !selectedVMDetailName ? 'active' : ''}`}
+            onClick={() => navigateToTab('external_agents')}
+          >
+            <Link2 size={18} />
+            Внешние серверы
           </button>
 
           {/* Балансировщик — инструмент администратора: он раздаёт порты
@@ -1014,8 +1024,6 @@ const App = () => {
             </div>
           ) : activeTab === 'clusters' ? (
             <ClusterPanel vms={vms} onRefreshVms={fetchVMs} />
-          ) : activeTab === 'data_explorer' ? (
-            <DataExplorerPanel onOpenVMDetail={(vmName) => setSelectedVMDetailName(vmName)} />
           ) : activeTab === 'vms' ? (
             /* Combined Servers List */
             <div className="panel-container">
@@ -1127,6 +1135,16 @@ const App = () => {
             <DnsManagerPanel />
           ) : activeTab === 'projects' ? (
             <ProjectsPanel />
+          ) : activeTab === 'data_explorer' ? (
+            <DataExplorerPanel
+              onOpenVMDetail={(vmName) => setSelectedVMDetailName(vmName)}
+              onOpenExternalAgents={() => navigateToTab('external_agents')}
+            />
+          ) : activeTab === 'external_agents' ? (
+            <ExternalServersAgentPanel
+              onOpenConnectSSH={() => setShowConnectModal(true)}
+              onNavigateToDataExplorer={() => navigateToTab('data_explorer')}
+            />
           ) : activeTab === 'docker' ? (
             <DockerPanel />
           ) : activeTab === 'kubernetes' ? (

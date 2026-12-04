@@ -26,6 +26,8 @@ from app.models.models import (
     AppDeployment,
     Cluster,
     Domain,
+    ExternalAgentNode,
+    ExternalAgentToken,
     ExternalServer,
     NodeArchitectureSnapshot,
     User,
@@ -328,6 +330,8 @@ def explorer_db():
             ExternalServer.__table__,
             VMInspectionCredential.__table__,
             NodeArchitectureSnapshot.__table__,
+            ExternalAgentToken.__table__,
+            ExternalAgentNode.__table__,
         ],
     )
     Session = sessionmaker(bind=eng)
@@ -418,7 +422,8 @@ def test_collect_via_ssh_windows_openssh_and_hyperv_nested_architecture(monkeypa
     method, parsed = collect_via_ssh("192.168.100.11", "Administrator", "WinPass!123")
     assert method == "ssh-windows"
     assert len(executed_cmds) == 1
-    assert "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " in executed_cmds[0]
+    assert "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass " in executed_cmds[0]
+    assert len(executed_cmds[0]) < 8191
 
     assert parsed["platform"] == "windows"
     assert parsed["hyperv"]["enabled"] is True
@@ -485,6 +490,9 @@ def test_run_winrm_powershell_soap_flow(monkeypatch):
                 '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>',
             )
 
+    # В тесте SOAP Basic заставляем pywinrm бросить транспортную ошибку, чтобы проверить SOAP fallback
+    import winrm
+    monkeypatch.setattr(winrm, "Session", lambda *a, **kw: (_ for _ in ()).throw(ConnectionError("no ntlm mock")))
     monkeypatch.setattr(httpx, "Client", FakeHttpxClient)
 
     method, snap = collect_via_winrm("10.10.0.50", "Administrator", "SecretPass", port=5985)
@@ -612,13 +620,14 @@ def test_data_explorer_api_overview_clusters_credentials_and_rbac(explorer_db, m
 
     monkeypatch.setattr("app.services.data_explorer.collect_via_ssh", fake_collect_ssh)
 
+    fake_req = Request({"type": "http", "method": "POST", "path": "/api/data-explorer/collect", "headers": [(b"host", b"unic.byteburners.ru")]})
+
     # 1. Проверяем изоляцию RBAC: студент видит только свой кластер и свою ВМ
-    student_overview = data_explorer_api.get_data_explorer_overview(live=False, current_user=student)
+    student_overview = data_explorer_api.get_data_explorer_overview(fake_req, live=False, current_user=student)
     assert [n["name"] for n in student_overview["nodes"]] == ["student-alpine"]
     assert [c["name"] for c in student_overview["clusters"]] == ["lab-cluster"]
 
     # Студенту запрещён доступ к чужой ВМ и к внешним серверам
-    fake_req = Request({"type": "http", "method": "POST", "path": "/api/data-explorer/collect", "headers": []})
     with pytest.raises(HTTPException) as exc_vm:
         data_explorer_api.trigger_data_collection(
             fake_req,
@@ -629,6 +638,7 @@ def test_data_explorer_api_overview_clusters_credentials_and_rbac(explorer_db, m
 
     with pytest.raises(HTTPException) as exc_ext:
         data_explorer_api.upsert_node_credentials(
+            fake_req,
             data_explorer_api.CredentialUpdateRequest(node_key=f"ext:{ext_srv.id}", username="root", password="x"),
             current_user=student,
         )
@@ -636,6 +646,7 @@ def test_data_explorer_api_overview_clusters_credentials_and_rbac(explorer_db, m
 
     # 2. Сохраняем гостевые учётные данные для Windows Hyper-V ВМ под админом (с шифрованием и живым опросом)
     cred_res = data_explorer_api.upsert_node_credentials(
+        fake_req,
         data_explorer_api.CredentialUpdateRequest(
             node_key="vm:win-hyperv-node",
             protocol="ssh",
@@ -682,3 +693,157 @@ def test_data_explorer_api_overview_clusters_credentials_and_rbac(explorer_db, m
     del_res = data_explorer_api.delete_node_credentials("vm:win-hyperv-node", current_user=admin)
     assert del_res["status"] == "deleted"
     assert explorer_db.query(VMInspectionCredential).filter_by(node_key="vm:win-hyperv-node").first() is None
+
+
+def test_windows_winrm_ntlm_russian_admin_and_rdp_port_guard(explorer_db, monkeypatch):
+    """Проверяет реальный кейс windows22: указан порт RDP 33002 + русская Windows Server с учёткой Администратор."""
+    import winrm
+
+    monkeypatch.setattr(explorer_db, "close", lambda: None)
+    monkeypatch.setattr(data_explorer_api, "SessionLocal", lambda: explorer_db)
+
+    admin = User(username="admin", password_hash="h", role="admin")
+    explorer_db.add(admin)
+    explorer_db.commit()
+
+    vm_win22 = VMTask(
+        name="windows22",
+        os_type="windows",
+        cpu_cores=4,
+        memory_gb=8,
+        disk_gb=60,
+        status="Running",
+        owner_id=admin.id,
+        static_ip="10.42.0.74",
+        ports_config=json.dumps([{"ext_port": 33002, "int_port": 3389, "name": "RDP"}]),
+    )
+    explorer_db.add(vm_win22)
+    explorer_db.commit()
+
+    attempted_endpoints: list[tuple[str, str]] = []
+
+    class FakeWinRMSession:
+        def __init__(self, endpoint, auth, **kwargs):
+            self.endpoint = endpoint
+            self.user, self.pw = auth
+            assert kwargs.get("transport") == "ntlm"
+
+        def run_cmd(self, cmd_line):
+            attempted_endpoints.append((self.endpoint, self.user))
+            assert len(cmd_line) < 8191
+            if "Администратор" not in self.user:
+                raise RuntimeError("401 Unauthorized: the specified credentials were rejected by the server")
+            return NS(
+                status_code=0,
+                std_out=json.dumps(SAMPLE_WINDOWS_HYPERV_JSON).encode("utf-8"),
+                std_err=b"",
+            )
+
+    monkeypatch.setattr(winrm, "Session", FakeWinRMSession)
+
+    fake_req = Request({"type": "http", "method": "POST", "path": "/api/data-explorer/credentials", "headers": [(b"host", b"unic.byteburners.ru")]})
+    res = data_explorer_api.upsert_node_credentials(
+        fake_req,
+        data_explorer_api.CredentialUpdateRequest(
+            node_key="vm:windows22",
+            protocol="auto",
+            username="Administrator",
+            password="ValidPassword123!",
+            port=33002,  # пользователь случайно указал внешний RDP-порт
+            host_override="10.42.0.74",
+            collect_now=True,
+        ),
+        current_user=admin,
+    )
+
+    assert res["node"]["collect_status"] == "ok"
+    assert res["node"]["collector_method"] == "winrm-ntlm"
+    # Убеждаемся, что порт RDP 33002 был отфильтрован и использован стандартный WinRM 5985
+    assert any(ep == "http://10.42.0.74:5985/wsman" and "Администратор" in usr for ep, usr in attempted_endpoints)
+
+
+def test_external_agent_scripts_push_report_and_error_diagnostics(explorer_db, monkeypatch):
+    """Проверяет генерацию скриптов .ps1 / .sh, приём отчёта с другого ПК и выявление ошибок («где ошибка»)."""
+    from app.services.data_explorer import ensure_agent_token, ingest_agent_report, parse_linux_collector_output
+
+    monkeypatch.setattr(explorer_db, "close", lambda: None)
+    monkeypatch.setattr(data_explorer_api, "SessionLocal", lambda: explorer_db)
+
+    admin = User(username="admin", password_hash="h", role="admin")
+    explorer_db.add(admin)
+    explorer_db.commit()
+
+    tok = ensure_agent_token(explorer_db, admin.id)
+    assert tok.startswith("agk_")
+
+    fake_req = Request({"type": "http", "method": "GET", "path": "/api/data-explorer/agent/install.ps1", "headers": [(b"host", b"unic.byteburners.ru")]})
+    ps1_resp = data_explorer_api.download_windows_agent_script(fake_req, token=tok, loop=0, vm_name="", label="Home-HyperV", base_url="")
+    assert tok in ps1_resp.body.decode("utf-8")
+    assert "Get-VMSwitch" in ps1_resp.body.decode("utf-8")
+
+    sh_resp = data_explorer_api.download_linux_agent_script(fake_req, token=tok, loop=30, vm_name="", label="Office-Ubuntu", base_url="")
+    assert tok in sh_resp.body.decode("utf-8")
+    assert "systemctl --failed" in sh_resp.body.decode("utf-8")
+
+    # Имитируем отправку отчёта с внешнего Windows Hyper-V ПК с реальными ошибками (диск заполнен + ошибка Hyper-V + упавшая служба)
+    broken_win_payload = json.loads(json.dumps(SAMPLE_WINDOWS_HYPERV_JSON))
+    broken_win_payload["machine_id"] = "UUID-HOME-HV-99"
+    broken_win_payload["filesystems"][0]["used_pct"] = 95.2
+    broken_win_payload["diagnostics"] = [
+        {
+            "severity": "critical",
+            "layer": "hyperv",
+            "component": "Диск VHDX (AD-Replica-VM01)",
+            "title": "Не найден файл виртуального диска VHDX",
+            "message": "Отсутствует C:\\Hyper-V\\VHDs\\missing.vhdx",
+            "fix_hint": "Проверьте хранилище Hyper-V",
+        },
+        {
+            "severity": "error",
+            "layer": "services",
+            "component": "Служба Spooler",
+            "title": "Остановлена автозапускаемая служба Print Spooler",
+            "message": "Статус Stopped",
+            "fix_hint": "Start-Service Spooler",
+        },
+    ]
+
+    ing = ingest_agent_report(
+        explorer_db,
+        token_str=tok,
+        snapshot=broken_win_payload,
+        client_ip="95.165.10.20",
+        label="Домашний Hyper-V Сервер",
+    )
+    assert ing["status"] == "ok"
+    assert ing["issues_count"] >= 3  # VHDX + Spooler + 95.2% заполнение диска C:\
+
+    # Имитируем Linux отчёт с упавшим systemd юнитом и аварийным Docker контейнером
+    broken_linux_raw = SAMPLE_UBUNTU_OUTPUT + "\n===SECTION:DIAG===\nMACHINE_ID|ubuntu-office-77\nFAILED_UNIT|nginx.service loaded failed failed A high performance web server\n"
+    linux_snap = parse_linux_collector_output(broken_linux_raw)
+    linux_snap["docker_containers"].append({
+        "engine": "docker",
+        "id": "dead11",
+        "name": "broken-worker",
+        "image": "app:latest",
+        "state": "exited",
+        "status": "Exited (137) 3 minutes ago",
+        "ports": "",
+    })
+    ing_lin = ingest_agent_report(
+        explorer_db,
+        token_str=tok,
+        snapshot=linux_snap,
+        client_ip="95.165.10.21",
+        label="Офисный Ubuntu Сервер",
+    )
+    assert ing_lin["issues_count"] >= 2
+
+    overview = data_explorer_api.get_data_explorer_overview(fake_req, live=False, current_user=admin)
+    assert overview["summary"]["agent_nodes"] == 2
+    assert overview["summary"]["total_issues"] >= 5
+    hv_ext = next(n for n in overview["nodes"] if n["name"] == "Домашний Hyper-V Сервер")
+    assert hv_ext["source"] == "agent"
+    assert any(i["layer"] == "hyperv" for i in hv_ext["issues"])
+    assert any(i["layer"] == "storage" for i in hv_ext["issues"])
+

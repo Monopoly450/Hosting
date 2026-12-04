@@ -1,13 +1,28 @@
+import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.core.auth import get_current_user
 from app.db import SessionLocal
-from app.models.models import ExternalServer, User, VMInspectionCredential, VMTask
+from app.models.models import (
+    ExternalAgentNode,
+    ExternalServer,
+    NodeArchitectureSnapshot,
+    User,
+    VMInspectionCredential,
+    VMTask,
+)
 from app.services.data_explorer import (
     build_data_explorer_overview,
+    build_linux_agent_script,
+    build_windows_agent_script,
+    ensure_agent_token,
+    ingest_agent_report,
+    parse_linux_collector_output,
+    rotate_agent_token,
     save_inspection_credential,
 )
 
@@ -42,6 +57,15 @@ def _verify_node_access(db, current_user: User, node_key: str) -> None:
             raise HTTPException(status_code=404, detail="Внешний сервер не найден.")
         return
 
+    if nk.startswith("agent:"):
+        mid = nk[6:].strip()
+        ag = db.query(ExternalAgentNode).filter(ExternalAgentNode.machine_id == mid).first()
+        if not ag:
+            raise HTTPException(status_code=404, detail="Внешний узел агента не найден.")
+        if current_user.role != "admin" and ag.owner_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Нет доступа к этому внешнему серверу.")
+        return
+
     if nk.startswith("vm:"):
         vm_name = nk[3:].strip()
         if not vm_name:
@@ -54,17 +78,30 @@ def _verify_node_access(db, current_user: User, node_key: str) -> None:
                 raise HTTPException(status_code=403, detail="Нет доступа к этой виртуальной машине.")
         return
 
-    raise HTTPException(status_code=400, detail="Некорректный формат node_key (ожидается vm:<name> или ext:<id>).")
+    raise HTTPException(status_code=400, detail="Некорректный формат node_key (ожидается vm:<name>, ext:<id> или agent:<id>).")
+
+
+def _resolve_public_panel_url(request: Request) -> str:
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    scheme = fwd_proto or request.url.scheme or "http"
+    host = fwd_host or request.url.netloc or "localhost:8000"
+    return f"{scheme}://{host}"
 
 
 @router.get("")
 def get_data_explorer_overview(
+    request: Request,
     live: bool = Query(False, description="Выполнить живой опрос гостевых ОС перед ответом"),
     current_user: User = Depends(get_current_user),
 ):
     db = SessionLocal()
     try:
-        return build_data_explorer_overview(db, current_user, live_collect=live)
+        tok = ensure_agent_token(db, current_user.id)
+        overview = build_data_explorer_overview(db, current_user, live_collect=live)
+        overview["agent_token"] = tok
+        overview["panel_url"] = _resolve_public_panel_url(request)
+        return overview
     finally:
         db.close()
 
@@ -82,18 +119,23 @@ def trigger_data_collection(
     try:
         if target_key:
             _verify_node_access(db, current_user, target_key)
-        return build_data_explorer_overview(
+        tok = ensure_agent_token(db, current_user.id)
+        overview = build_data_explorer_overview(
             db,
             current_user,
             live_collect=True,
             target_node_key=target_key,
         )
+        overview["agent_token"] = tok
+        overview["panel_url"] = _resolve_public_panel_url(request)
+        return overview
     finally:
         db.close()
 
 
 @router.post("/credentials")
 def upsert_node_credentials(
+    request: Request,
     req: CredentialUpdateRequest,
     current_user: User = Depends(get_current_user),
 ):
@@ -118,12 +160,15 @@ def upsert_node_credentials(
         except ValueError as ve:
             raise HTTPException(status_code=400, detail=str(ve))
 
+        tok = ensure_agent_token(db, current_user.id)
         overview = build_data_explorer_overview(
             db,
             current_user,
             live_collect=req.collect_now,
             target_node_key=req.node_key.strip() if req.collect_now else None,
         )
+        overview["agent_token"] = tok
+        overview["panel_url"] = _resolve_public_panel_url(request)
         matched_node = next((n for n in overview.get("nodes", []) if n["node_key"] == req.node_key.strip()), None)
         return {
             "credential": saved,
@@ -149,5 +194,180 @@ def delete_node_credentials(
             db.delete(row)
             db.commit()
         return {"status": "deleted", "node_key": node_key.strip()}
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# Агент внешних серверов: генерация скриптов (.ps1 / .sh) и приём отчётов
+# ---------------------------------------------------------------------------
+
+@router.get("/agent/config")
+def get_agent_config(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    db = SessionLocal()
+    try:
+        tok = ensure_agent_token(db, current_user.id)
+        panel_url = _resolve_public_panel_url(request)
+        return {
+            "token": tok,
+            "panel_url": panel_url,
+            "windows_ps1_url": f"{panel_url}/api/data-explorer/agent/install.ps1?token={tok}",
+            "linux_sh_url": f"{panel_url}/api/data-explorer/agent/install.sh?token={tok}",
+        }
+    finally:
+        db.close()
+
+
+@router.post("/agent/token/rotate")
+def rotate_user_agent_token(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    db = SessionLocal()
+    try:
+        tok = rotate_agent_token(db, current_user.id)
+        panel_url = _resolve_public_panel_url(request)
+        return {
+            "token": tok,
+            "panel_url": panel_url,
+        }
+    finally:
+        db.close()
+
+
+@router.get("/agent/install.ps1", response_class=PlainTextResponse)
+def download_windows_agent_script(
+    request: Request,
+    token: str = Query(..., description="Ключ агента agk_..."),
+    loop: int = Query(0, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
+    vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
+    label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
+    base_url: str = Query("", description="Переопределённый базовый URL панели"),
+):
+    panel_url = (base_url or "").strip() or _resolve_public_panel_url(request)
+    script = build_windows_agent_script(
+        panel_url=panel_url,
+        token=token,
+        loop_seconds=loop,
+        vm_name=vm_name,
+        node_label=label,
+    )
+    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8")
+
+
+@router.get("/agent/install.sh", response_class=PlainTextResponse)
+def download_linux_agent_script(
+    request: Request,
+    token: str = Query(..., description="Ключ агента agk_..."),
+    loop: int = Query(0, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
+    vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
+    label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
+    base_url: str = Query("", description="Переопределённый базовый URL панели"),
+):
+    panel_url = (base_url or "").strip() or _resolve_public_panel_url(request)
+    script = build_linux_agent_script(
+        panel_url=panel_url,
+        token=token,
+        loop_seconds=loop,
+        vm_name=vm_name,
+        node_label=label,
+    )
+    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8")
+
+
+@router.post("/agent/report")
+async def receive_agent_json_report(
+    request: Request,
+    token: str = Query("", description="Ключ агента agk_..."),
+    vm_name: str = Query("", description="Имя ВМ хостинга (опционально)"),
+    label: str = Query("", description="Подпись узла (опционально)"),
+):
+    request.state.skip_auto_notification = True
+    eff_token = (token or request.headers.get("x-agent-token") or "").strip()
+    if not eff_token:
+        raise HTTPException(status_code=401, detail="Не передан ключ агента (token).")
+    raw_bytes = await request.body()
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8-sig", errors="replace"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Некорректный JSON отчёта агента: {exc}")
+
+    client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+        request.client.host if request.client else ""
+    )
+    db = SessionLocal()
+    try:
+        return ingest_agent_report(
+            db,
+            token_str=eff_token,
+            snapshot=payload,
+            client_ip=client_ip,
+            vm_name=vm_name,
+            label=label,
+        )
+    except PermissionError as pe:
+        raise HTTPException(status_code=401, detail=str(pe))
+    finally:
+        db.close()
+
+
+@router.post("/agent/report-raw")
+async def receive_agent_raw_posix_report(
+    request: Request,
+    token: str = Query("", description="Ключ агента agk_..."),
+    vm_name: str = Query("", description="Имя ВМ хостинга (опционально)"),
+    label: str = Query("", description="Подпись узла (опционально)"),
+):
+    request.state.skip_auto_notification = True
+    eff_token = (token or request.headers.get("x-agent-token") or "").strip()
+    if not eff_token:
+        raise HTTPException(status_code=401, detail="Не передан ключ агента (token).")
+    raw_txt = (await request.body()).decode("utf-8", errors="ignore")
+    if "===SECTION:OS===" not in raw_txt:
+        raise HTTPException(status_code=400, detail="Отчёт POSIX-агента не содержит секцию OS.")
+
+    parsed = parse_linux_collector_output(raw_txt)
+    client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+        request.client.host if request.client else ""
+    )
+    db = SessionLocal()
+    try:
+        return ingest_agent_report(
+            db,
+            token_str=eff_token,
+            snapshot=parsed,
+            client_ip=client_ip,
+            vm_name=vm_name,
+            label=label,
+        )
+    except PermissionError as pe:
+        raise HTTPException(status_code=401, detail=str(pe))
+    finally:
+        db.close()
+
+
+@router.delete("/agent/nodes/{node_key:path}")
+def delete_external_agent_node(
+    node_key: str,
+    current_user: User = Depends(get_current_user),
+):
+    nk = (node_key or "").strip()
+    if not nk.startswith("agent:"):
+        nk = f"agent:{nk}"
+    db = SessionLocal()
+    try:
+        _verify_node_access(db, current_user, nk)
+        mid = nk[6:]
+        ag = db.query(ExternalAgentNode).filter(ExternalAgentNode.machine_id == mid).first()
+        if ag:
+            db.delete(ag)
+        snap = db.query(NodeArchitectureSnapshot).filter(NodeArchitectureSnapshot.node_key == nk).first()
+        if snap:
+            db.delete(snap)
+        db.commit()
+        return {"status": "deleted", "node_key": nk}
     finally:
         db.close()
