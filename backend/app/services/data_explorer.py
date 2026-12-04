@@ -13,6 +13,7 @@ import re
 import shutil
 import secrets
 import subprocess
+from urllib.parse import quote as url_quote
 import uuid
 import xml.etree.ElementTree as ET
 import zlib
@@ -2717,13 +2718,18 @@ def build_windows_agent_script(
     vm_name: str = "",
     node_label: str = "",
 ) -> str:
-    """Генерирует автономный PowerShell-скрипт для запуска на любом внешнем ПК/сервере Windows (или внутри ВМ)."""
+    """Генерирует автономный 100% ASCII-безопасный PowerShell-скрипт (.ps1).
+
+    В Windows PowerShell 5.1 файлы .ps1 без BOM читаются в системной ANSI-кодировке
+    (Windows-1251), из-за чего сырая кириллица в UTF-8 превращается в кавычки и ломает парсер.
+    Поэтому весь UTF-8 код упаковывается в ASCII Base64 и декодируется в памяти через UTF8.GetString().
+    """
     base_url = panel_url.rstrip("/")
-    qs = f"token={token}"
+    qs = f"token={url_quote(token, safe='')}"
     if vm_name:
-        qs += f"&vm_name={vm_name}"
+        qs += f"&vm_name={url_quote(vm_name, safe='')}"
     if node_label:
-        qs += f"&label={node_label}"
+        qs += f"&label={url_quote(node_label, safe='')}"
     report_url = f"{base_url}/api/data-explorer/agent/report?{qs}"
 
     collector_body = WINDOWS_POWERSHELL_COLLECTOR_SCRIPT.replace(
@@ -2731,20 +2737,11 @@ def build_windows_agent_script(
         "$jsonPayload = $result | ConvertTo-Json -Depth 7 -Compress",
     )
 
-    return f"""# ByteBurners Hosting — Агент сбора архитектуры и диагностики Windows / Hyper-V
-$ErrorActionPreference = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    inner_utf8_script = f"""$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {{
-  if (-not ([System.Management.Automation.PSTypeName]'TrustAllCertsPolicy').Type) {{
-    Add-Type @"
-using System.Net;
-using System.Security.Cryptography.X509Certificates;
-public class TrustAllCertsPolicy : ICertificatePolicy {{
-    public bool CheckValidationResult(ServicePoint srvPoint, X509Certificate certificate, WebRequest request, int certificateProblem) {{ return true; }}
-}}
-"@
-  }}
-  [System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
+  [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {{ $true }}
 }} catch {{}}
 
 $ReportUrl = '{report_url}'
@@ -2755,11 +2752,17 @@ function Send-ByteBurnersSnapshot {{
 {collector_body}
   $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
   try {{
-    if ($PSVersionTable.PSVersion.Major -ge 6) {{
-      $resp = Invoke-RestMethod -Uri $ReportUrl -Method Post -ContentType 'application/json; charset=utf-8' -Body $utf8Bytes -SkipCertificateCheck -TimeoutSec 25
-    }} else {{
-      $resp = Invoke-RestMethod -Uri $ReportUrl -Method Post -ContentType 'application/json; charset=utf-8' -Body $utf8Bytes -TimeoutSec 25
+    $irArgs = @{{
+      Uri = $ReportUrl
+      Method = 'Post'
+      ContentType = 'application/json; charset=utf-8'
+      Body = $utf8Bytes
+      TimeoutSec = 25
     }}
+    if ($PSVersionTable.PSVersion.Major -ge 6) {{
+      $irArgs['SkipCertificateCheck'] = $true
+    }}
+    $resp = Invoke-RestMethod @irArgs
     $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ $result.hyperv.vms.Count }} else {{ 0 }}
     $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ $result.diagnostics.Count }}
     if ($errCnt -gt 0) {{
@@ -2782,6 +2785,18 @@ if ($LoopSeconds -gt 0) {{
   Send-ByteBurnersSnapshot
 }}
 """
+    b64_utf8 = base64.b64encode(inner_utf8_script.encode("utf-8")).decode("ascii")
+    # Разбиваем длинную Base64-строку по 100 символов для удобного чтения и нулевых проблем с парсером
+    wrapped_lines = "\r\n".join(f"  '{b64_utf8[i:i+100]}'" for i in range(0, len(b64_utf8), 100))
+    return (
+        "# ByteBurners Hosting - Windows & Hyper-V Architecture & Diagnostics Agent\r\n"
+        "# Safe pure-ASCII launcher compatible with Windows PowerShell 5.1 and PowerShell 7+\r\n"
+        "$bbChunks = @(\r\n"
+        f"{wrapped_lines}\r\n"
+        ")\r\n"
+        "$bbCode = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($bbChunks -join '')))\r\n"
+        "Invoke-Expression $bbCode\r\n"
+    )
 
 
 def build_linux_agent_script(
@@ -2794,11 +2809,11 @@ def build_linux_agent_script(
 ) -> str:
     """Генерирует автономный POSIX/sh скрипт для Ubuntu, Debian, RHEL, Alpine, Proxmox, FreeBSD, macOS."""
     base_url = panel_url.rstrip("/")
-    qs = f"token={token}"
+    qs = f"token={url_quote(token, safe='')}"
     if vm_name:
-        qs += f"&vm_name={vm_name}"
+        qs += f"&vm_name={url_quote(vm_name, safe='')}"
     if node_label:
-        qs += f"&label={node_label}"
+        qs += f"&label={url_quote(node_label, safe='')}"
     report_url = f"{base_url}/api/data-explorer/agent/report-raw?{qs}"
 
     return f"""#!/bin/sh

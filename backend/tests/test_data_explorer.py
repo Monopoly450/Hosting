@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import sys
 from types import SimpleNamespace as NS
 
@@ -777,11 +778,23 @@ def test_external_agent_scripts_push_report_and_error_diagnostics(explorer_db, m
     assert tok.startswith("agk_")
 
     fake_req = Request({"type": "http", "method": "GET", "path": "/api/data-explorer/agent/install.ps1", "headers": [(b"host", b"unic.byteburners.ru")]})
-    ps1_resp = data_explorer_api.download_windows_agent_script(fake_req, token=tok, loop=0, vm_name="", label="Home-HyperV", base_url="")
-    assert tok in ps1_resp.body.decode("utf-8")
-    assert "Get-VMSwitch" in ps1_resp.body.decode("utf-8")
+    ps1_resp = data_explorer_api.download_windows_agent_script(
+        fake_req, token=tok, loop=0, vm_name="", label="Домашний Hyper-V", base_url="", download=1
+    )
+    ps1_text = ps1_resp.body.decode("utf-8")
+    # Критично для Windows PowerShell 5.1: файл .ps1 обязан быть строго 7-bit ASCII,
+    # чтобы отсутствие BOM в Windows-1251 никогда не ломало парсер кавычек!
+    assert all(ord(ch) < 128 for ch in ps1_text)
+    assert ps1_resp.headers.get("content-disposition") == 'attachment; filename="install.ps1"'
+    # Проверяем, что внутри Base64 лежит полный UTF-8 коллектор с токеном и Get-VMSwitch
+    b64_joined = "".join(re.findall(r"'([A-Za-z0-9+/=]+)'", ps1_text))
+    decoded_inner = base64.b64decode(b64_joined).decode("utf-8")
+    assert tok in decoded_inner
+    assert "Get-VMSwitch" in decoded_inner
 
-    sh_resp = data_explorer_api.download_linux_agent_script(fake_req, token=tok, loop=30, vm_name="", label="Office-Ubuntu", base_url="")
+    sh_resp = data_explorer_api.download_linux_agent_script(
+        fake_req, token=tok, loop=30, vm_name="", label="Офисный Ubuntu", base_url="", download=1
+    )
     assert tok in sh_resp.body.decode("utf-8")
     assert "systemctl --failed" in sh_resp.body.decode("utf-8")
 

@@ -246,6 +246,7 @@ def download_windows_agent_script(
     vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
     label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
     base_url: str = Query("", description="Переопределённый базовый URL панели"),
+    download: int = Query(0, description="1 — отдать заголовки скачивания файла install.ps1"),
 ):
     panel_url = (base_url or "").strip() or _resolve_public_panel_url(request)
     script = build_windows_agent_script(
@@ -255,7 +256,8 @@ def download_windows_agent_script(
         vm_name=vm_name,
         node_label=label,
     )
-    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8")
+    headers = {"Content-Disposition": 'attachment; filename="install.ps1"'} if download else {}
+    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
 
 
 @router.get("/agent/install.sh", response_class=PlainTextResponse)
@@ -266,6 +268,7 @@ def download_linux_agent_script(
     vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
     label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
     base_url: str = Query("", description="Переопределённый базовый URL панели"),
+    download: int = Query(0, description="1 — отдать заголовки скачивания файла install.sh"),
 ):
     panel_url = (base_url or "").strip() or _resolve_public_panel_url(request)
     script = build_linux_agent_script(
@@ -275,7 +278,8 @@ def download_linux_agent_script(
         vm_name=vm_name,
         node_label=label,
     )
-    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8")
+    headers = {"Content-Disposition": 'attachment; filename="install.sh"'} if download else {}
+    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
 
 
 @router.post("/agent/report")

@@ -102,7 +102,7 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
 
   const handleDownloadScript = () => {
     if (!scriptUrl) return;
-    window.open(scriptUrl, '_blank', 'noopener,noreferrer');
+    window.open(`${scriptUrl}&download=1`, '_blank', 'noopener,noreferrer');
   };
 
   const handleRotateToken = async () => {
