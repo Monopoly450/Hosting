@@ -410,3 +410,32 @@ class SystemNotification(Base):
     details = Column(Text, nullable=True)                      # как происходила ошибка / стектрейс
     dedup_key = Column(String, nullable=True, index=True)
     is_read = Column(Boolean, default=False, index=True)
+
+
+class VMInspectionCredential(Base):
+    """Опциональные учётные данные гостевой ОС (Windows OpenSSH/WinRM, Proxmox, TrueNAS, Linux)
+    для глубокого сбора внутренней архитектуры во вкладке «Данные»."""
+    __tablename__ = "vm_inspection_credentials"
+
+    id = Column(Integer, primary_key=True, index=True)
+    node_key = Column(String, unique=True, index=True, nullable=False)  # "vm:<name>" или "ext:<id>"
+    protocol = Column(String, nullable=False, default="auto")           # auto | ssh | winrm
+    host_override = Column(String, nullable=True)                       # опциональный IP/хост
+    port = Column(Integer, nullable=True)                               # 22 | 5985 | 5986 | кастомный порт
+    username = Column(String, nullable=False, default="Administrator")
+    password = Column(Text, nullable=False)                             # зашифровано app.core.crypto
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class NodeArchitectureSnapshot(Base):
+    """Последний собранный слепок внутреннего устройства ВМ или внешнего сервера
+    (ОС, роли, Hyper-V и вложенные ВМ, Docker/K8s/Proxmox, диски, сеть, службы)."""
+    __tablename__ = "node_architecture_snapshots"
+
+    node_key = Column(String, primary_key=True)                         # "vm:<name>" или "ext:<id>"
+    os_family = Column(String, nullable=True)                           # windows | debian | rhel | alpine | proxmox | truenas ...
+    collector_method = Column(String, nullable=True)                    # ssh-linux | ssh-windows | winrm-windows | qemu-ga | kubevirt-spec
+    status = Column(String, nullable=False, default="ok")               # ok | partial | offline | error
+    error = Column(Text, nullable=True)
+    data = Column(Text, nullable=False, default="{}")                   # сериализованный JSON глубокого слепка
+    collected_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)

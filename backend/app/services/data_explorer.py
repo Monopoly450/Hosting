@@ -1,0 +1,2128 @@
+"""Глубокий сбор данных, внутренней архитектуры ОС (Windows + Hyper-V, Ubuntu/Linux,
+Proxmox VE, TrueNAS, Docker, K8s) и топологии кластеров для вкладки «Данные».
+"""
+from __future__ import annotations
+
+import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import datetime
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import uuid
+import xml.etree.ElementTree as ET
+from typing import Any, Optional
+
+from app.core.crypto import decrypt_secret, encrypt_secret
+from app.services.ssh_inspector import SSHInspector
+
+logger = logging.getLogger("app.services.data_explorer")
+
+
+# ---------------------------------------------------------------------------
+# 1. PowerShell-коллектор внутренней архитектуры Windows и Hyper-V
+# ---------------------------------------------------------------------------
+
+WINDOWS_POWERSHELL_COLLECTOR_SCRIPT = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+$os = Get-CimInstance Win32_OperatingSystem
+$cs = Get-CimInstance Win32_ComputerSystem
+$proc = @(Get-CimInstance Win32_Processor)
+$cpuFirst = if ($proc.Count -gt 0) { $proc[0] } else { $null }
+
+$uptimeSec = 0
+if ($os -and $os.LastBootUpTime) {
+  $uptimeSec = [int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+}
+
+$totalMb = if ($os) { [math]::Round($os.TotalVisibleMemorySize / 1024, 0) } else { 0 }
+$freeMb = if ($os) { [math]::Round($os.FreePhysicalMemory / 1024, 0) } else { 0 }
+$usedMb = [math]::Max(0, $totalMb - $freeMb)
+$ramPct = if ($totalMb -gt 0) { [math]::Round(($usedMb / $totalMb) * 100, 1) } else { 0 }
+$cpuPct = 0
+if ($proc.Count -gt 0) {
+  $avgLoad = ($proc | Measure-Object -Property LoadPercentage -Average).Average
+  if ($null -ne $avgLoad) { $cpuPct = [math]::Round($avgLoad, 1) }
+}
+
+$bootMode = 'BIOS'
+try {
+  if (Confirm-SecureBootUEFI -ErrorAction Stop) { $bootMode = 'UEFI (SecureBoot)' }
+  else { $bootMode = 'UEFI' }
+} catch {
+  if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State') { $bootMode = 'UEFI' }
+}
+
+# Роли и компоненты Windows Server / Windows Client
+$roles = @()
+if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+  $roles = @(Get-WindowsFeature | Where-Object { $_.Installed } | Select-Object -First 40 | ForEach-Object {
+    @{ name = [string]$_.Name; display_name = [string]$_.DisplayName }
+  })
+} elseif (Get-Command Get-WindowsOptionalFeature -ErrorAction SilentlyContinue) {
+  $roles = @(Get-WindowsOptionalFeature -Online | Where-Object { $_.State -eq 'Enabled' } | Select-Object -First 35 | ForEach-Object {
+    @{ name = [string]$_.FeatureName; display_name = [string]$_.FeatureName }
+  })
+}
+
+# Глубокая инспекция Hyper-V (хост, виртуальные коммутаторы, вложенные ВМ, VHDX, чекпоинты)
+$vmmsSvc = Get-Service -Name 'vmms' -ErrorAction SilentlyContinue
+$hasHyperVCmd = [bool](Get-Command 'Hyper-V\Get-VM' -ErrorAction SilentlyContinue) -or [bool](Get-Command 'Get-VM' -ErrorAction SilentlyContinue)
+$hyperv = @{
+  enabled = [bool]($vmmsSvc -or $hasHyperVCmd)
+  vmms_status = if ($vmmsSvc) { [string]$vmmsSvc.Status } else { 'NotInstalled' }
+  host = $null
+  switches = @()
+  vms = @()
+}
+
+if ($hyperv.enabled) {
+  $hvHost = Get-VMHost -ErrorAction SilentlyContinue
+  if ($hvHost) {
+    $hyperv.host = @{
+      virtual_machine_path = [string]$hvHost.VirtualMachinePath
+      virtual_hard_disk_path = [string]$hvHost.VirtualHardDiskPath
+      logical_processors = [int]$hvHost.LogicalProcessorCount
+      memory_capacity_mb = [math]::Round($hvHost.MemoryCapacity / 1MB, 0)
+      enhanced_session_mode = [bool]$hvHost.EnableEnhancedSessionMode
+      numa_spanning = [bool]$hvHost.NumaSpanningEnabled
+    }
+  }
+
+  $hyperv.switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | ForEach-Object {
+    @{
+      name = [string]$_.Name
+      switch_type = [string]$_.SwitchType
+      adapter_description = [string]$_.NetAdapterInterfaceDescription
+      allow_management_os = [bool]$_.AllowManagementOS
+    }
+  })
+
+  $hyperv.vms = @(Get-VM -ErrorAction SilentlyContinue | ForEach-Object {
+    $v = $_
+    $vDisks = @(Get-VMHardDiskDrive -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
+      $d = $_
+      $vhd = Get-VHD -Path $d.Path -ErrorAction SilentlyContinue
+      @{
+        controller = "$($d.ControllerType) $($d.ControllerNumber):$($d.ControllerLocation)"
+        path = [string]$d.Path
+        vhd_format = if ($vhd) { [string]$vhd.VhdFormat } else { '' }
+        vhd_type = if ($vhd) { [string]$vhd.VhdType } else { '' }
+        file_size_gb = if ($vhd) { [math]::Round($vhd.FileSize / 1GB, 2) } else { 0 }
+        max_size_gb = if ($vhd) { [math]::Round($vhd.Size / 1GB, 2) } else { 0 }
+        parent_path = if ($vhd -and $vhd.ParentPath) { [string]$vhd.ParentPath } else { '' }
+      }
+    })
+    $vNics = @(Get-VMNetworkAdapter -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
+      @{
+        name = [string]$_.Name
+        switch_name = [string]$_.SwitchName
+        mac = [string]$_.MacAddress
+        ips = @($_.IPAddresses | ForEach-Object { [string]$_ })
+        status = [string]($_.Status -join ', ')
+      }
+    })
+    $vSnaps = @(Get-VMSnapshot -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
+      @{
+        name = [string]$_.Name
+        snapshot_type = [string]$_.SnapshotType
+        created_at = if ($_.CreationTime) { $_.CreationTime.ToString('yyyy-MM-dd HH:mm') } else { '' }
+      }
+    })
+    $vInt = @(Get-VMIntegrationService -VMName $v.Name -ErrorAction SilentlyContinue | ForEach-Object {
+      @{
+        name = [string]$_.Name
+        enabled = [bool]$_.Enabled
+        status = [string]$_.PrimaryOperationalStatus
+      }
+    })
+    @{
+      name = [string]$v.Name
+      id = [string]$v.Id
+      state = [string]$v.State
+      status = [string]$v.Status
+      generation = [int]$v.Generation
+      version = [string]$v.Version
+      cpu_count = [int]$v.ProcessorCount
+      cpu_usage_pct = [int]$v.CPUUsage
+      memory_assigned_mb = [math]::Round($v.MemoryAssigned / 1MB, 0)
+      memory_startup_mb = [math]::Round($v.MemoryStartup / 1MB, 0)
+      memory_minimum_mb = [math]::Round($v.MemoryMinimum / 1MB, 0)
+      memory_maximum_mb = [math]::Round($v.MemoryMaximum / 1MB, 0)
+      dynamic_memory = [bool]$v.DynamicMemoryEnabled
+      uptime_sec = if ($v.Uptime) { [int]$v.Uptime.TotalSeconds } else { 0 }
+      auto_start = [string]$v.AutomaticStartAction
+      notes = [string]$v.Notes
+      disks = $vDisks
+      adapters = $vNics
+      checkpoints = $vSnaps
+      integration_services = $vInt
+    }
+  })
+}
+
+# WSL2 дистрибутивы (из реестра профилей без блокирующего запуска wsl.exe)
+$wslList = @()
+Get-ChildItem 'Registry::HKEY_USERS\*\Software\Microsoft\Windows\CurrentVersion\Lxss\*' -ErrorAction SilentlyContinue | ForEach-Object {
+  $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+  if ($p -and $p.DistributionName) {
+    $wslList += @{
+      name = [string]$p.DistributionName
+      version = if ($p.Version) { "WSL$($p.Version)" } else { 'WSL' }
+      base_path = [string]$p.BasePath
+    }
+  }
+}
+
+# Контейнеры Docker (если установлены в Windows)
+$containers = @()
+if (Get-Command docker -ErrorAction SilentlyContinue) {
+  $dOut = @(docker ps -a --format "{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}" 2>$null)
+  foreach ($line in $dOut) {
+    $parts = $line -split '\|', 6
+    if ($parts.Count -ge 5) {
+      $containers += @{
+        id = $parts[0]
+        name = $parts[1]
+        image = $parts[2]
+        state = $parts[3]
+        status = $parts[4]
+        ports = if ($parts.Count -ge 6) { $parts[5] } else { '' }
+      }
+    }
+  }
+}
+
+# Физические диски и логические тома Windows
+$physDisks = @()
+if (Get-Command Get-PhysicalDisk -ErrorAction SilentlyContinue) {
+  $physDisks = @(Get-PhysicalDisk | ForEach-Object {
+    @{
+      name = "Disk $($_.DeviceId)"
+      model = [string]$_.FriendlyName
+      type = [string]$_.MediaType
+      bus = [string]$_.BusType
+      size_gb = [math]::Round($_.Size / 1GB, 1)
+      health = [string]$_.HealthStatus
+      children = @()
+    }
+  })
+}
+
+$volumes = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.Size -gt 0 } | ForEach-Object {
+  $totGb = [math]::Round($_.Size / 1GB, 2)
+  $freeGb = [math]::Round($_.SizeRemaining / 1GB, 2)
+  $uGb = [math]::Round([math]::Max(0, $totGb - $freeGb), 2)
+  $uPct = if ($totGb -gt 0) { [math]::Round(($uGb / $totGb) * 100, 1) } else { 0 }
+  $drv = if ($_.DriveLetter) { "$($_.DriveLetter):" } else { [string]$_.FileSystemLabel }
+  @{
+    device = $drv
+    label = [string]$_.FileSystemLabel
+    fstype = [string]$_.FileSystem
+    total_gb = $totGb
+    used_gb = $uGb
+    usage_pct = $uPct
+    mountpoint = if ($_.DriveLetter) { "$($_.DriveLetter):\" } else { '(System Volume)' }
+  }
+})
+
+$shares = @()
+if (Get-Command Get-SmbShare -ErrorAction SilentlyContinue) {
+  $shares = @(Get-SmbShare | Where-Object { -not $_.Special } | Select-Object -First 20 | ForEach-Object {
+    @{ name = [string]$_.Name; path = [string]$_.Path; description = [string]$_.Description }
+  })
+}
+
+# Сетевые адаптеры и прослушиваемые порты
+$netIfaces = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
+  $na = $_
+  $ips = @(Get-NetIPAddress -InterfaceIndex $na.ifIndex -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike 'fe80*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+  @{
+    name = [string]$na.Name
+    description = [string]$na.InterfaceDescription
+    state = [string]$na.Status
+    mac = [string]$na.MacAddress
+    speed = [string]$na.LinkSpeed
+    ips = $ips
+  }
+})
+
+$procMap = @{}
+Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[[int]$_.Id] = [string]$_.ProcessName }
+
+$listenPorts = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -First 45 | ForEach-Object {
+  $pidVal = [int]$_.OwningProcess
+  @{
+    proto = 'tcp'
+    address = [string]$_.LocalAddress
+    port = [int]$_.LocalPort
+    pid = $pidVal
+    process = if ($procMap.ContainsKey($pidVal)) { $procMap[$pidVal] } else { "PID $pidVal" }
+  }
+})
+
+# Службы и топ процессов
+$svcs = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 35 | ForEach-Object {
+  @{
+    name = [string]$_.Name
+    description = [string]$_.DisplayName
+    status = 'running'
+    start_type = [string]$_.StartType
+  }
+})
+
+$topProcs = @(Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 | ForEach-Object {
+  @{
+    pid = [string]$_.Id
+    user = ''
+    cpu = if ($null -ne $_.CPU) { [string][math]::Round($_.CPU, 1) } else { '0' }
+    mem_mb = [math]::Round($_.WorkingSet64 / 1MB, 1)
+    command = [string]$_.ProcessName
+  }
+})
+
+$result = @{
+  platform = 'windows'
+  os_info = @{
+    os_name = if ($os) { [string]$os.Caption } else { 'Microsoft Windows' }
+    version = if ($os) { [string]$os.Version } else { '' }
+    build = if ($os) { [string]$os.BuildNumber } else { '' }
+    arch = if ($os) { [string]$os.OSArchitecture } else { '64-bit' }
+    hostname = [string]$env:COMPUTERNAME
+    domain = if ($cs) { [string]$cs.Domain } else { 'WORKGROUP' }
+    boot_mode = $bootMode
+    uptime_sec = $uptimeSec
+    init_system = 'Windows SCM'
+    virt_env = if ($cs -and $cs.HypervisorPresent) { "Hypervisor / $($cs.Model)" } else { 'Bare Metal' }
+    nested_virt_supported = [bool]($hyperv.enabled -or ($cpuFirst -and $cpuFirst.VirtualizationFirmwareEnabled))
+    cpu_model = if ($cpuFirst) { [string]$cpuFirst.Name.Trim() } else { 'x86_64 Processor' }
+    cpu_cores = if ($cpuFirst) { [int]$cpuFirst.NumberOfCores } else { 1 }
+    cpu_logical = if ($cs) { [int]$cs.NumberOfLogicalProcessors } else { 1 }
+    cpu_usage_pct = $cpuPct
+    ram_total_mb = $totalMb
+    ram_used_mb = $usedMb
+    ram_usage_pct = $ramPct
+  }
+  roles = $roles
+  hyperv = $hyperv
+  wsl_distros = $wslList
+  docker_containers = $containers
+  block_devices = $physDisks
+  filesystems = $volumes
+  shares = $shares
+  guest_interfaces = $netIfaces
+  listening_ports = $listenPorts
+  services = $svcs
+  processes = $topProcs
+}
+
+$result | ConvertTo-Json -Depth 7 -Compress
+"""
+
+
+def encode_powershell_command(script: str) -> str:
+    """Кодирует PowerShell-скрипт в UTF-16LE Base64 для -EncodedCommand."""
+    raw = script.encode("utf-16le")
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {b64}"
+
+
+# ---------------------------------------------------------------------------
+# 2. POSIX-коллектор для всех семейств Linux (Ubuntu/Debian/RHEL/Alpine/Arch),
+#    Proxmox VE и TrueNAS
+# ---------------------------------------------------------------------------
+
+LINUX_SH_COLLECTOR_SCRIPT = r"""
+export LC_ALL=C PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+echo "===SECTION:OS==="
+if [ -f /etc/os-release ]; then cat /etc/os-release; fi
+echo "---UNAME---"
+uname -srmo 2>/dev/null || uname -a 2>/dev/null
+echo "---HOST---"
+hostname 2>/dev/null || cat /etc/hostname 2>/dev/null
+echo "---UPTIME---"
+cat /proc/uptime 2>/dev/null || uptime 2>/dev/null
+echo "---LOAD---"
+cat /proc/loadavg 2>/dev/null
+echo "---VIRT---"
+systemd-detect-virt 2>/dev/null || (grep -qi hypervisor /proc/cpuinfo 2>/dev/null && echo "vm" || echo "none")
+echo "---NESTED---"
+grep -E -o '(vmx|svm)' /proc/cpuinfo 2>/dev/null | head -n 1
+echo "---INIT---"
+if [ -d /run/systemd/system ]; then echo "systemd"
+elif command -v rc-status >/dev/null 2>&1; then echo "openrc"
+elif [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then echo "freebsd-rc"
+else ps -p 1 -o comm= 2>/dev/null || echo "init"; fi
+echo "---PKGS---"
+if command -v dpkg-query >/dev/null 2>&1; then echo "deb:$(dpkg-query -f '.\n' -W 2>/dev/null | wc -l | tr -d ' ')"
+elif command -v rpm >/dev/null 2>&1; then echo "rpm:$(rpm -qa 2>/dev/null | wc -l | tr -d ' ')"
+elif command -v apk >/dev/null 2>&1; then echo "apk:$(apk info 2>/dev/null | wc -l | tr -d ' ')"
+elif command -v pacman >/dev/null 2>&1; then echo "pacman:$(pacman -Qq 2>/dev/null | wc -l | tr -d ' ')"
+elif command -v pkg >/dev/null 2>&1; then echo "pkg:$(pkg info 2>/dev/null | wc -l | tr -d ' ')"
+fi
+
+echo "===SECTION:CPU_MEM==="
+grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2-
+echo "---CORES---"
+nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1
+echo "---FREE---"
+free -m 2>/dev/null
+echo "---VMSTAT---"
+vmstat 1 2 2>/dev/null | tail -n 1
+
+echo "===SECTION:LSBLK==="
+lsblk -P -b -o NAME,KNAME,PKNAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null
+
+echo "===SECTION:DF==="
+df -PTm 2>/dev/null | tail -n +2
+
+echo "===SECTION:STORAGE_POOLS==="
+if command -v vgs >/dev/null 2>&1; then
+  vgs --noheadings --units g --nosuffix -o vg_name,vg_size,vg_free,lv_count 2>/dev/null | sed 's/^/LVM|/'
+fi
+if command -v zpool >/dev/null 2>&1; then
+  zpool list -H -o name,size,alloc,free,health 2>/dev/null | sed 's/^/ZFS|/'
+fi
+
+echo "===SECTION:NET==="
+if command -v ip >/dev/null 2>&1; then
+  ip -o addr show 2>/dev/null
+else
+  ifconfig 2>/dev/null
+fi
+echo "---MACS---"
+for d in /sys/class/net/*; do
+  [ -e "$d/address" ] && echo "$(basename "$d")|$(cat "$d/operstate" 2>/dev/null)|$(cat "$d/address" 2>/dev/null)"
+done
+
+echo "===SECTION:PORTS==="
+if command -v ss >/dev/null 2>&1; then
+  ss -tulnpH 2>/dev/null | head -n 50
+elif command -v netstat >/dev/null 2>&1; then
+  netstat -tulnp 2>/dev/null | head -n 50
+fi
+
+echo "===SECTION:SERVICES==="
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | head -n 40
+elif command -v rc-status >/dev/null 2>&1; then
+  rc-status -a 2>/dev/null | grep started | head -n 40
+fi
+
+echo "===SECTION:CONTAINERS==="
+if command -v docker >/dev/null 2>&1; then
+  docker ps -a --format "docker|{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}" 2>/dev/null | head -n 40
+elif command -v podman >/dev/null 2>&1; then
+  podman ps -a --format "podman|{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}" 2>/dev/null | head -n 40
+fi
+
+echo "===SECTION:PROXMOX_KVM==="
+if command -v pveversion >/dev/null 2>&1; then
+  echo "PVE_VER|$(pveversion 2>/dev/null)"
+  qm list 2>/dev/null | tail -n +2 | sed 's/^/QM|/'
+  pct list 2>/dev/null | tail -n +2 | sed 's/^/PCT|/'
+  pvesm status 2>/dev/null | tail -n +2 | sed 's/^/PVESM|/'
+fi
+if command -v virsh >/dev/null 2>&1; then
+  virsh list --all 2>/dev/null | tail -n +3 | sed 's/^/VIRSH|/'
+fi
+if command -v lxc-ls >/dev/null 2>&1; then
+  lxc-ls -f 2>/dev/null | tail -n +2 | sed 's/^/LXC|/'
+fi
+
+echo "===SECTION:K8S==="
+if command -v kubectl >/dev/null 2>&1; then
+  kubectl get pods -A --no-headers 2>/dev/null | head -n 35
+elif command -v k3s >/dev/null 2>&1; then
+  k3s kubectl get pods -A --no-headers 2>/dev/null | head -n 35
+fi
+
+echo "===SECTION:PROCS==="
+ps aux --sort=-%mem 2>/dev/null | head -n 16 || ps aux 2>/dev/null | head -n 16
+
+echo "===SECTION:TECH==="
+for bin in nginx apache2 httpd caddy postgres mysqld mariadbd redis-server node python3 php docker kubectl k3s qemu-system-x86_64 pveproxy zfs wg smbd exportfs; do
+  command -v "$bin" >/dev/null 2>&1 && echo "$bin"
+done
+"""
+
+
+def _split_sections(raw: str) -> dict[str, str]:
+    sections: dict[str, list[str]] = {}
+    current = ""
+    for line in (raw or "").splitlines():
+        if line.startswith("===SECTION:") and line.endswith("==="):
+            current = line[len("===SECTION:") : -3]
+            sections.setdefault(current, [])
+        elif current:
+            sections[current].append(line)
+    return {k: "\n".join(v).strip() for k, v in sections.items()}
+
+
+def _parse_kv_pairs(line: str) -> dict[str, str]:
+    return {m.group(1): m.group(2) for m in re.finditer(r'([A-Z0-9_]+)="([^"]*)"', line)}
+
+
+def parse_linux_collector_output(raw: str) -> dict[str, Any]:
+    """Разбирает секционный вывод LINUX_SH_COLLECTOR_SCRIPT в структурированный слепок."""
+    sec = _split_sections(raw)
+
+    # 1. OS & Kernel
+    os_raw = sec.get("OS", "")
+    os_parts = re.split(r"^---([A-Z]+)---$", os_raw, flags=re.M)
+    os_release_txt = os_parts[0] if os_parts else ""
+    sub_map: dict[str, str] = {}
+    for idx in range(1, len(os_parts) - 1, 2):
+        sub_map[os_parts[idx].strip()] = os_parts[idx + 1].strip()
+
+    os_kv: dict[str, str] = {}
+    for ln in os_release_txt.splitlines():
+        if "=" in ln:
+            k, v = ln.split("=", 1)
+            os_kv[k.strip()] = v.strip().strip('"').strip("'")
+
+    os_name = os_kv.get("PRETTY_NAME") or os_kv.get("NAME") or (sub_map.get("UNAME", "").split(" ")[0] or "Linux")
+    distro_id = os_kv.get("ID", "linux").lower()
+    version_id = os_kv.get("VERSION_ID", "")
+    uname_str = sub_map.get("UNAME", "")
+    uname_tokens = uname_str.split()
+    kernel = uname_tokens[1] if len(uname_tokens) >= 2 else uname_str
+    arch = uname_tokens[2] if len(uname_tokens) >= 3 else "x86_64"
+    hostname = (sub_map.get("HOST") or "").splitlines()[0] if sub_map.get("HOST") else ""
+
+    uptime_sec = 0
+    up_txt = sub_map.get("UPTIME", "")
+    if up_txt:
+        first_tok = up_txt.split()[0]
+        try:
+            uptime_sec = int(float(first_tok))
+        except ValueError:
+            uptime_sec = 0
+
+    load_avg = ""
+    if sub_map.get("LOAD"):
+        lt = sub_map["LOAD"].split()
+        if len(lt) >= 3:
+            load_avg = f"{lt[0]} / {lt[1]} / {lt[2]}"
+
+    virt_env = (sub_map.get("VIRT") or "none").splitlines()[0].strip()
+    nested_flag = (sub_map.get("NESTED") or "").strip()
+    init_system = (sub_map.get("INIT") or "systemd").splitlines()[0].strip()
+
+    pkg_manager = ""
+    pkg_count = 0
+    pkg_txt = (sub_map.get("PKGS") or "").strip()
+    if ":" in pkg_txt:
+        pm, cnt = pkg_txt.split(":", 1)
+        pkg_manager = pm
+        pkg_count = int(cnt) if cnt.strip().isdigit() else 0
+
+    # 2. CPU & Memory
+    cm_raw = sec.get("CPU_MEM", "")
+    cm_parts = re.split(r"^---([A-Z]+)---$", cm_raw, flags=re.M)
+    cpu_model = (cm_parts[0].strip() if cm_parts else "") or "Virtual CPU"
+    cm_map: dict[str, str] = {}
+    for idx in range(1, len(cm_parts) - 1, 2):
+        cm_map[cm_parts[idx].strip()] = cm_parts[idx + 1].strip()
+
+    cores_txt = (cm_map.get("CORES") or "1").splitlines()[0].strip()
+    cpu_cores = int(cores_txt) if cores_txt.isdigit() else 1
+
+    cpu_usage_pct = 0.0
+    vmstat_ln = (cm_map.get("VMSTAT") or "").strip()
+    if vmstat_ln:
+        vcols = vmstat_ln.split()
+        if len(vcols) >= 15:
+            try:
+                cpu_usage_pct = round(max(0.0, 100.0 - float(vcols[14])), 1)
+            except ValueError:
+                pass
+
+    ram_total_mb = 0
+    ram_used_mb = 0
+    swap_total_mb = 0
+    swap_used_mb = 0
+    for ln in (cm_map.get("FREE") or "").splitlines():
+        if ln.startswith("Mem:"):
+            fcols = ln.split()
+            if len(fcols) >= 3 and fcols[1].isdigit() and fcols[2].isdigit():
+                ram_total_mb = int(fcols[1])
+                ram_used_mb = int(fcols[2])
+        elif ln.startswith("Swap:"):
+            fcols = ln.split()
+            if len(fcols) >= 3 and fcols[1].isdigit() and fcols[2].isdigit():
+                swap_total_mb = int(fcols[1])
+                swap_used_mb = int(fcols[2])
+    ram_usage_pct = round((ram_used_mb / ram_total_mb) * 100.0, 1) if ram_total_mb > 0 else 0.0
+
+    # 3. Block Devices Hierarchy (lsblk -P -b)
+    blk_by_kname: dict[str, dict[str, Any]] = {}
+    roots: list[dict[str, Any]] = []
+    for ln in sec.get("LSBLK", "").splitlines():
+        kv = _parse_kv_pairs(ln)
+        if not kv.get("NAME"):
+            continue
+        btype = kv.get("TYPE", "disk")
+        if btype == "loop" and not kv.get("MOUNTPOINT") and not kv.get("FSTYPE"):
+            continue
+        size_b = int(kv["SIZE"]) if (kv.get("SIZE") or "").isdigit() else 0
+        node = {
+            "name": kv["NAME"],
+            "kname": kv.get("KNAME") or kv["NAME"],
+            "pkname": kv.get("PKNAME") or "",
+            "type": btype,
+            "size_gb": round(size_b / (1024 ** 3), 2) if size_b else 0.0,
+            "fstype": kv.get("FSTYPE") or "",
+            "mountpoint": kv.get("MOUNTPOINT") or "",
+            "model": (kv.get("MODEL") or "").strip(),
+            "children": [],
+        }
+        blk_by_kname[node["kname"]] = node
+
+    for node in blk_by_kname.values():
+        pk = node["pkname"]
+        if pk and pk in blk_by_kname and pk != node["kname"]:
+            blk_by_kname[pk]["children"].append(node)
+        else:
+            roots.append(node)
+
+    # 4. Filesystems (df -PTm)
+    filesystems = []
+    skip_fs = {"tmpfs", "devtmpfs", "squashfs", "overlay", "proc", "sysfs", "cgroup2", "nsfs", "shm"}
+    for ln in sec.get("DF", "").splitlines():
+        cols = ln.split(None, 6)
+        if len(cols) < 7:
+            continue
+        dev, fstype, tot_s, used_s, _avail_s, pct_s, mnt = cols
+        if fstype in skip_fs:
+            continue
+        try:
+            tot_gb = round(int(tot_s) / 1024.0, 2)
+            used_gb = round(int(used_s) / 1024.0, 2)
+            pct = float(pct_s.rstrip("%"))
+        except ValueError:
+            continue
+        filesystems.append({
+            "device": dev,
+            "fstype": fstype,
+            "total_gb": tot_gb,
+            "used_gb": used_gb,
+            "used_pct": pct,
+            "usage_pct": pct,
+            "mount": mnt,
+            "mountpoint": mnt,
+        })
+
+    # 5. LVM / ZFS Pools
+    storage_pools = []
+    for ln in sec.get("STORAGE_POOLS", "").splitlines():
+        if ln.startswith("LVM|"):
+            parts = ln[4:].split()
+            if len(parts) >= 3:
+                storage_pools.append({
+                    "kind": "LVM VG",
+                    "name": parts[0],
+                    "size": f"{parts[1]} GB",
+                    "free": f"{parts[2]} GB",
+                    "details": f"LV: {parts[3]}" if len(parts) >= 4 else "",
+                })
+        elif ln.startswith("ZFS|"):
+            parts = ln[4:].split()
+            if len(parts) >= 5:
+                storage_pools.append({
+                    "kind": "ZFS Pool",
+                    "name": parts[0],
+                    "size": parts[1],
+                    "free": parts[3],
+                    "details": f"Used: {parts[2]} · Health: {parts[4]}",
+                })
+
+    # 6. Network Interfaces
+    net_raw = sec.get("NET", "")
+    addr_part, _, mac_part = net_raw.partition("---MACS---")
+    ifaces_map: dict[str, dict[str, Any]] = {}
+    for ln in mac_part.splitlines():
+        mp = ln.split("|")
+        if len(mp) >= 3 and mp[0] != "lo":
+            ifaces_map[mp[0]] = {
+                "name": mp[0],
+                "state": mp[1] or "unknown",
+                "mac": mp[2] if mp[2] != "00:00:00:00:00:00" else "",
+                "ips": [],
+            }
+    for ln in addr_part.splitlines():
+        # Формат `ip -o addr`: "2: eth0    inet 172.20.0.14/16 brd ... scope global eth0\..."
+        m = re.match(r"^\d+:\s+([^\s:@]+)(?:@\S+)?\s+(inet6?)\s+([^\s]+)", ln)
+        if not m:
+            continue
+        ifname, fam, cidr = m.group(1), m.group(2), m.group(3)
+        if ifname == "lo" or cidr.startswith("fe80:"):
+            continue
+        ent = ifaces_map.setdefault(ifname, {"name": ifname, "state": "up", "mac": "", "ips": []})
+        if cidr not in ent["ips"]:
+            ent["ips"].append(cidr)
+
+    # 7. Listening Ports (ss -tulnpH)
+    listening_ports = []
+    seen_ports = set()
+    for ln in sec.get("PORTS", "").splitlines():
+        cols = ln.split()
+        if len(cols) < 5:
+            continue
+        proto = cols[0].lower()
+        if not proto.startswith(("tcp", "udp")):
+            continue
+        local = cols[4] if cols[1] in ("LISTEN", "UNCONN", "ESTAB") else cols[3]
+        if ":" not in local:
+            continue
+        addr, port_str = local.rsplit(":", 1)
+        if not port_str.isdigit():
+            continue
+        port_num = int(port_str)
+        proc_match = re.search(r'users:\(\("([^"]+)",pid=(\d+)', ln)
+        proc_name = proc_match.group(1) if proc_match else ""
+        pid_val = int(proc_match.group(2)) if proc_match else 0
+        dedup = (proto[:3], addr, port_num)
+        if dedup in seen_ports:
+            continue
+        seen_ports.add(dedup)
+        listening_ports.append({
+            "proto": proto[:3],
+            "address": addr.strip("[]"),
+            "port": port_num,
+            "pid": pid_val,
+            "process": proc_name,
+        })
+
+    # 8. Services
+    services = []
+    for ln in sec.get("SERVICES", "").splitlines():
+        ln_s = ln.strip()
+        if not ln_s:
+            continue
+        if "[ started ]" in ln_s:
+            sname = ln_s.split("[")[0].strip()
+            services.append({"name": sname, "status": "running", "description": "OpenRC service"})
+        else:
+            scols = ln_s.split(None, 4)
+            if len(scols) >= 4:
+                services.append({
+                    "name": scols[0].replace(".service", ""),
+                    "status": scols[3],
+                    "description": scols[4] if len(scols) >= 5 else "",
+                })
+
+    # 9. Docker / Podman Containers
+    docker_containers = []
+    for ln in sec.get("CONTAINERS", "").splitlines():
+        parts = ln.split("|", 6)
+        if len(parts) >= 6:
+            docker_containers.append({
+                "engine": parts[0],
+                "id": parts[1],
+                "name": parts[2],
+                "image": parts[3],
+                "state": parts[4],
+                "status": parts[5],
+                "ports": parts[6] if len(parts) >= 7 else "",
+            })
+
+    # 10. Nested Proxmox VE / KVM / LXC
+    proxmox_info: dict[str, Any] = {"enabled": False, "version": "", "vms": [], "lxc": [], "storages": []}
+    kvm_domains = []
+    lxc_containers = []
+    for ln in sec.get("PROXMOX_KVM", "").splitlines():
+        if ln.startswith("PVE_VER|"):
+            proxmox_info["enabled"] = True
+            proxmox_info["version"] = ln[8:].strip()
+        elif ln.startswith("QM|"):
+            qcols = ln[3:].split()
+            if len(qcols) >= 3:
+                proxmox_info["vms"].append({
+                    "vmid": qcols[0],
+                    "name": qcols[1],
+                    "status": qcols[2],
+                    "memory_mb": qcols[3] if len(qcols) >= 4 else "",
+                    "bootdisk_gb": qcols[4] if len(qcols) >= 5 else "",
+                })
+        elif ln.startswith("PCT|"):
+            pcols = ln[4:].split()
+            if len(pcols) >= 2:
+                proxmox_info["lxc"].append({
+                    "vmid": pcols[0],
+                    "status": pcols[1],
+                    "name": pcols[-1] if len(pcols) >= 3 else pcols[0],
+                })
+        elif ln.startswith("PVESM|"):
+            scols = ln[6:].split()
+            if len(scols) >= 3:
+                proxmox_info["storages"].append({
+                    "name": scols[0],
+                    "type": scols[1],
+                    "status": scols[2],
+                })
+        elif ln.startswith("VIRSH|"):
+            vln = ln[6:].strip()
+            if vln:
+                vcols = vln.split(None, 2)
+                if len(vcols) >= 3:
+                    kvm_domains.append({"id": vcols[0], "name": vcols[1], "state": vcols[2]})
+        elif ln.startswith("LXC|"):
+            lln = ln[4:].strip()
+            if lln:
+                lcols = lln.split()
+                if len(lcols) >= 2:
+                    lxc_containers.append({"name": lcols[0], "state": lcols[1]})
+
+    # 11. Kubernetes Pods inside guest
+    k8s_pods = []
+    for ln in sec.get("K8S", "").splitlines():
+        kcols = ln.split()
+        if len(kcols) >= 4:
+            k8s_pods.append({
+                "namespace": kcols[0],
+                "name": kcols[1],
+                "ready": kcols[2],
+                "status": kcols[3],
+            })
+
+    # 12. Top Processes
+    processes = []
+    proc_lines = sec.get("PROCS", "").splitlines()
+    for ln in proc_lines[1:16]:
+        pcols = ln.split(None, 10)
+        if len(pcols) >= 11:
+            processes.append({
+                "user": pcols[0],
+                "pid": pcols[1],
+                "cpu": pcols[2],
+                "mem_pct": pcols[3],
+                "command": pcols[10][:120],
+            })
+
+    # 13. Detected Tech Stack Roles
+    tech_bins = {ln.strip() for ln in sec.get("TECH", "").splitlines() if ln.strip()}
+    tech_labels = {
+        "docker": "Docker Engine",
+        "kubectl": "Kubernetes CLI",
+        "k3s": "K3s Cluster",
+        "pveproxy": "Proxmox VE Hypervisor",
+        "qemu-system-x86_64": "QEMU / KVM",
+        "nginx": "Nginx Web/Proxy",
+        "apache2": "Apache HTTP",
+        "httpd": "Apache HTTP",
+        "caddy": "Caddy TLS Proxy",
+        "postgres": "PostgreSQL",
+        "mysqld": "MySQL Server",
+        "mariadbd": "MariaDB Server",
+        "redis-server": "Redis",
+        "node": "Node.js",
+        "python3": "Python 3",
+        "php": "PHP Runtime",
+        "zfs": "OpenZFS",
+        "wg": "WireGuard VPN",
+        "smbd": "Samba SMB",
+        "exportfs": "NFS Server",
+    }
+    roles = []
+    seen_role_names = set()
+    for b, label in tech_labels.items():
+        if b in tech_bins and label not in seen_role_names:
+            seen_role_names.add(label)
+            roles.append({"name": b, "display_name": label})
+
+    return {
+        "platform": "proxmox" if proxmox_info["enabled"] else "linux",
+        "os_info": {
+            "os_name": os_name,
+            "distro_id": distro_id,
+            "version": version_id,
+            "kernel": kernel,
+            "arch": arch,
+            "hostname": hostname,
+            "init_system": init_system,
+            "virt_env": virt_env,
+            "nested_virt_supported": bool(nested_flag),
+            "nested_virt_flag": nested_flag,
+            "uptime_sec": uptime_sec,
+            "load_avg": load_avg,
+            "package_manager": pkg_manager,
+            "packages_count": pkg_count,
+            "cpu_model": cpu_model,
+            "cpu_cores": cpu_cores,
+            "cpu_logical": cpu_cores,
+            "cpu_usage_pct": cpu_usage_pct,
+            "ram_total_mb": ram_total_mb,
+            "ram_used_mb": ram_used_mb,
+            "ram_usage_pct": ram_usage_pct,
+            "swap_total_mb": swap_total_mb,
+            "swap_used_mb": swap_used_mb,
+        },
+        "roles": roles,
+        "hyperv": {"enabled": False, "vmms_status": "NotApplicable", "host": None, "switches": [], "vms": []},
+        "proxmox": proxmox_info,
+        "kvm_domains": kvm_domains,
+        "lxc_containers": lxc_containers,
+        "k8s_pods": k8s_pods,
+        "wsl_distros": [],
+        "docker_containers": docker_containers,
+        "block_devices": roots,
+        "filesystems": filesystems,
+        "storage_pools": storage_pools,
+        "guest_interfaces": list(ifaces_map.values()),
+        "listening_ports": listening_ports,
+        "services": services,
+        "processes": processes,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Выполнение сбора по SSH (автоопределение Linux vs Windows) и WinRM SOAP
+# ---------------------------------------------------------------------------
+
+def _exec_raw_ssh(client, command: str, timeout: int = 18) -> tuple[int, str, str]:
+    stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+    out = stdout.read().decode("utf-8", errors="ignore").strip()
+    err = stderr.read().decode("utf-8", errors="ignore").strip()
+    code = stdout.channel.recv_exit_status()
+    return code, out, err
+
+
+def collect_via_ssh(
+    host: str,
+    username: str,
+    password: str,
+    *,
+    port: int = 22,
+    os_hint: str = "",
+    bastion_host: Optional[str] = None,
+    bastion_port: int = 22,
+    bastion_username: Optional[str] = None,
+    bastion_password: Optional[str] = None,
+    timeout: int = 8,
+) -> tuple[str, dict[str, Any]]:
+    """Подключается по SSH, автоматически распознаёт Windows (OpenSSH) или Linux/Proxmox/BSD
+    и возвращает (collector_method, parsed_snapshot)."""
+    insp = SSHInspector(
+        host=host,
+        port=port or 22,
+        username=username,
+        password=password,
+        bastion_host=bastion_host,
+        bastion_port=bastion_port or 22,
+        bastion_username=bastion_username,
+        bastion_password=bastion_password,
+    )
+    ssh, jump = insp.open(timeout=timeout)
+    try:
+        remote_version = ""
+        try:
+            tr = ssh.get_transport()
+            remote_version = (getattr(tr, "remote_version", "") or "").lower()
+        except Exception:
+            remote_version = ""
+
+        is_windows = "windows" in remote_version or (os_hint or "").lower() == "windows"
+        if not is_windows:
+            code, probe_out, _ = _exec_raw_ssh(ssh, "uname -s", timeout=5)
+            if code != 0 or not probe_out or "windows" in probe_out.lower():
+                is_windows = True
+
+        if is_windows:
+            ps_cmd = encode_powershell_command(WINDOWS_POWERSHELL_COLLECTOR_SCRIPT)
+            code, out, err = _exec_raw_ssh(ssh, ps_cmd, timeout=22)
+            if not out:
+                raise RuntimeError(f"PowerShell-коллектор не вернул JSON (код {code}): {err[:200]}")
+            idx = out.find("{")
+            json_str = out[idx:] if idx >= 0 else out
+            parsed = json.loads(json_str)
+            return "ssh-windows", parsed
+
+        _code, out, err = _exec_raw_ssh(ssh, LINUX_SH_COLLECTOR_SCRIPT, timeout=20)
+        if "===SECTION:OS===" not in out:
+            raise RuntimeError(f"POSIX-коллектор не вернул данные: {err[:200]}")
+        return "ssh-linux", parse_linux_collector_output(out)
+    finally:
+        insp.close_clients(ssh, jump)
+
+
+def run_winrm_powershell(
+    host: str,
+    username: str,
+    password: str,
+    ps_script: str,
+    *,
+    port: int = 5985,
+    use_ssl: bool = False,
+    timeout: float = 15.0,
+) -> str:
+    """Лёгкий клиент WS-Management (WinRM HTTP/HTTPS Basic) поверх httpx без лишних зависимостей."""
+    import httpx
+
+    scheme = "https" if (use_ssl or port == 5986) else "http"
+    url = f"{scheme}://{host}:{port}/wsman"
+    headers = {"Content-Type": "application/soap+xml;charset=UTF-8"}
+
+    ns = {
+        "s": "http://www.w3.org/2003/05/soap-envelope",
+        "wsa": "http://schemas.xmlsoap.org/ws/2004/08/addressing",
+        "wsman": "http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd",
+        "rsp": "http://schemas.microsoft.com/wbem/wsman/1/windows/shell",
+    }
+
+    def _soap_post(client: httpx.Client, body_xml: str) -> ET.Element:
+        resp = client.post(url, content=body_xml.encode("utf-8"), headers=headers)
+        if resp.status_code == 401:
+            raise RuntimeError("WinRM вернул 401 Unauthorized (проверьте логин/пароль или включите Basic auth)")
+        if resp.status_code >= 400:
+            raise RuntimeError(f"WinRM HTTP {resp.status_code}: {resp.text[:220]}")
+        return ET.fromstring(resp.text)
+
+    create_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="{ns['s']}" xmlns:wsa="{ns['wsa']}" xmlns:wsman="{ns['wsman']}" xmlns:rsp="{ns['rsp']}">
+  <s:Header>
+    <wsa:To>{url}</wsa:To>
+    <wsman:ResourceURI s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd</wsman:ResourceURI>
+    <wsa:ReplyTo><wsa:Address s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</wsa:Address></wsa:ReplyTo>
+    <wsa:Action s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/09/transfer/Create</wsa:Action>
+    <wsa:MessageID>uuid:{uuid.uuid4()}</wsa:MessageID>
+    <wsman:OptionSet><wsman:Option Name="WINRS_NOPROFILE">TRUE</wsman:Option><wsman:Option Name="WINRS_CODEPAGE">65001</wsman:Option></wsman:OptionSet>
+  </s:Header>
+  <s:Body><rsp:Shell><rsp:InputStreams>stdin</rsp:InputStreams><rsp:OutputStreams>stdout stderr</rsp:OutputStreams></rsp:Shell></s:Body>
+</s:Envelope>"""
+
+    cmd_line = encode_powershell_command(ps_script)
+    with httpx.Client(auth=(username, password), verify=False, timeout=timeout) as client:
+        root_create = _soap_post(client, create_xml)
+        shell_el = root_create.find(".//rsp:ShellId", ns)
+        if shell_el is None:
+            shell_el = root_create.find(".//wsman:Selector[@Name='ShellId']", ns)
+        if shell_el is None or not shell_el.text:
+            raise RuntimeError("WinRM не вернул ShellId")
+        shell_id = shell_el.text.strip()
+
+        try:
+            exec_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="{ns['s']}" xmlns:wsa="{ns['wsa']}" xmlns:wsman="{ns['wsman']}" xmlns:rsp="{ns['rsp']}">
+  <s:Header>
+    <wsa:To>{url}</wsa:To>
+    <wsman:ResourceURI s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd</wsman:ResourceURI>
+    <wsa:ReplyTo><wsa:Address s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</wsa:Address></wsa:ReplyTo>
+    <wsa:Action s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command</wsa:Action>
+    <wsa:MessageID>uuid:{uuid.uuid4()}</wsa:MessageID>
+    <wsman:SelectorSet><wsman:Selector Name="ShellId">{shell_id}</wsman:Selector></wsman:SelectorSet>
+  </s:Header>
+  <s:Body><rsp:CommandLine><rsp:Command>{cmd_line}</rsp:Command></rsp:CommandLine></s:Body>
+</s:Envelope>"""
+            root_cmd = _soap_post(client, exec_xml)
+            cmd_el = root_cmd.find(".//rsp:CommandId", ns)
+            if cmd_el is None or not cmd_el.text:
+                raise RuntimeError("WinRM не вернул CommandId")
+            command_id = cmd_el.text.strip()
+
+            stdout_chunks: list[bytes] = []
+            for _ in range(12):
+                recv_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="{ns['s']}" xmlns:wsa="{ns['wsa']}" xmlns:wsman="{ns['wsman']}" xmlns:rsp="{ns['rsp']}">
+  <s:Header>
+    <wsa:To>{url}</wsa:To>
+    <wsman:ResourceURI s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd</wsman:ResourceURI>
+    <wsa:ReplyTo><wsa:Address s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</wsa:Address></wsa:ReplyTo>
+    <wsa:Action s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive</wsa:Action>
+    <wsa:MessageID>uuid:{uuid.uuid4()}</wsa:MessageID>
+    <wsman:SelectorSet><wsman:Selector Name="ShellId">{shell_id}</wsman:Selector></wsman:SelectorSet>
+  </s:Header>
+  <s:Body><rsp:Receive><rsp:DesiredStream CommandId="{command_id}">stdout stderr</rsp:DesiredStream></rsp:Receive></s:Body>
+</s:Envelope>"""
+                root_recv = _soap_post(client, recv_xml)
+                for st_el in root_recv.findall(".//rsp:Stream[@Name='stdout']", ns):
+                    if st_el.text and st_el.attrib.get("End") != "true":
+                        stdout_chunks.append(base64.b64decode(st_el.text))
+                state_el = root_recv.find(".//rsp:CommandState", ns)
+                if state_el is not None and state_el.attrib.get("State", "").endswith("/Done"):
+                    break
+            return b"".join(stdout_chunks).decode("utf-8", errors="ignore").strip()
+        finally:
+            del_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="{ns['s']}" xmlns:wsa="{ns['wsa']}" xmlns:wsman="{ns['wsman']}">
+  <s:Header>
+    <wsa:To>{url}</wsa:To>
+    <wsman:ResourceURI s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd</wsman:ResourceURI>
+    <wsa:ReplyTo><wsa:Address s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</wsa:Address></wsa:ReplyTo>
+    <wsa:Action s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete</wsa:Action>
+    <wsa:MessageID>uuid:{uuid.uuid4()}</wsa:MessageID>
+    <wsman:SelectorSet><wsman:Selector Name="ShellId">{shell_id}</wsman:Selector></wsman:SelectorSet>
+  </s:Header>
+  <s:Body/>
+</s:Envelope>"""
+            try:
+                _soap_post(client, del_xml)
+            except Exception:
+                pass
+
+
+def collect_via_winrm(
+    host: str,
+    username: str,
+    password: str,
+    *,
+    port: int = 5985,
+) -> tuple[str, dict[str, Any]]:
+    raw = run_winrm_powershell(
+        host=host,
+        username=username,
+        password=password,
+        ps_script=WINDOWS_POWERSHELL_COLLECTOR_SCRIPT,
+        port=port or 5985,
+        use_ssl=(port == 5986),
+    )
+    if not raw:
+        raise RuntimeError("WinRM не вернул вывод коллектора PowerShell")
+    idx = raw.find("{")
+    parsed = json.loads(raw[idx:] if idx >= 0 else raw)
+    return "winrm-windows", parsed
+
+
+# ---------------------------------------------------------------------------
+# 4. Чтение архитектуры KubeVirt / QEMU Guest Agent и самого хоста
+# ---------------------------------------------------------------------------
+
+def extract_kubevirt_hardware_details(raw_vm: Optional[dict], raw_vmi: Optional[dict]) -> dict[str, Any]:
+    """Извлекает аппаратную архитектуру ВМ из манифеста KubeVirt VM и статуса VMI."""
+    vm_spec = ((raw_vm or {}).get("spec") or {}).get("template", {}).get("spec", {})
+    dom = vm_spec.get("domain") or {}
+    cpu_obj = dom.get("cpu") or {}
+    features = dom.get("features") or {}
+    devices = dom.get("devices") or {}
+    vmi_status = (raw_vmi or {}).get("status") or {}
+
+    hyperv_feats = list((features.get("hyperv") or {}).keys())
+    bootloader = (dom.get("firmware") or {}).get("bootloader") or {}
+    firmware = "UEFI (OVMF)" if "efi" in bootloader else "SeaBIOS"
+    machine_type = (dom.get("machine") or {}).get("type") or "q35"
+
+    vol_by_name = {v.get("name"): v for v in (vm_spec.get("volumes") or []) if v.get("name")}
+    hw_disks = []
+    for d in devices.get("disks") or []:
+        dname = d.get("name", "disk")
+        vol = vol_by_name.get(dname) or {}
+        kind = "disk" if "disk" in d else ("cdrom" if "cdrom" in d else "lun")
+        bus = (d.get("disk") or d.get("cdrom") or {}).get("bus", "virtio")
+        pvc = (
+            (vol.get("dataVolume") or {}).get("name")
+            or (vol.get("persistentVolumeClaim") or {}).get("claimName")
+            or ("cloudInitNoCloud" if "cloudInitNoCloud" in vol else "containerDisk")
+        )
+        hw_disks.append({
+            "name": dname,
+            "kind": kind,
+            "bus": bus,
+            "claim": pvc,
+            "boot_order": d.get("bootOrder"),
+            "hotplug": bool((vol.get("persistentVolumeClaim") or {}).get("hotpluggable") or (vol.get("dataVolume") or {}).get("hotpluggable")),
+        })
+
+    # Hotplug volumeStatus из живого VMI
+    for vs in vmi_status.get("volumeStatus") or []:
+        if "hotplugVolume" in vs and vs.get("hotplugVolume") is not None and not any(x["name"] == vs.get("name") for x in hw_disks):
+            hw_disks.append({
+                "name": vs.get("name"),
+                "kind": "hotplug-disk",
+                "bus": "scsi",
+                "claim": vs.get("persistentVolumeClaimInfo", {}).get("claimName") or vs.get("name"),
+                "target": vs.get("target") or "",
+                "hotplug": True,
+            })
+
+    net_by_name = {n.get("name"): n for n in (vm_spec.get("networks") or []) if n.get("name")}
+    vmi_ifaces = {i.get("name"): i for i in (vmi_status.get("interfaces") or []) if i.get("name")}
+    hw_nics = []
+    for nic in devices.get("interfaces") or []:
+        nname = nic.get("name", "default")
+        net_def = net_by_name.get(nname) or {}
+        live_if = vmi_ifaces.get(nname) or {}
+        binding = "masquerade" if "masquerade" in nic else ("bridge" if "bridge" in nic else "sriov")
+        network_source = "pod-network"
+        if "multus" in net_def:
+            network_source = f"multus:{net_def['multus'].get('networkName', '')}"
+        hw_nics.append({
+            "name": nname,
+            "binding": binding,
+            "network": network_source,
+            "mac": live_if.get("mac") or nic.get("macAddress") or "",
+            "ip": live_if.get("ipAddress") or "",
+            "ips": live_if.get("ipAddresses") or ([live_if["ipAddress"]] if live_if.get("ipAddress") else []),
+            "interface_name": live_if.get("interfaceName") or "",
+            "info_source": live_if.get("infoSource") or "",
+        })
+
+    guest_os_info = vmi_status.get("guestOSInfo") or {}
+    return {
+        "machine_type": machine_type,
+        "firmware": firmware,
+        "cpu_model": cpu_obj.get("model") or "host-model",
+        "cpu_cores": cpu_obj.get("cores") or 1,
+        "hyperv_enlightenments": hyperv_feats,
+        "disks": hw_disks,
+        "nics": hw_nics,
+        "node_name": vmi_status.get("nodeName") or "",
+        "phase": vmi_status.get("phase") or "",
+        "guest_agent": {
+            "connected": bool(guest_os_info.get("name") or guest_os_info.get("kernelRelease")),
+            "os_name": guest_os_info.get("prettyName") or guest_os_info.get("name") or "",
+            "kernel": guest_os_info.get("kernelRelease") or "",
+            "version": guest_os_info.get("version") or "",
+            "arch": guest_os_info.get("machine") or "",
+            "hostname": guest_os_info.get("id") or "",
+        },
+    }
+
+
+def inspect_host_architecture(is_admin: bool = True) -> dict[str, Any]:
+    """Собирает устройство самого хост-сервера (включая внешний гипервизор, если хост
+    сам запущен внутри Hyper-V / KVM / VMware, пулы хранения и управляющие сервисы)."""
+    dmi_vendor = ""
+    dmi_product = ""
+    for p, attr in (("/sys/class/dmi/id/sys_vendor", "vendor"), ("/sys/class/dmi/id/product_name", "prod")):
+        if os.path.isfile(p):
+            try:
+                val = open(p, encoding="utf-8", errors="ignore").read().strip()
+                if attr == "vendor":
+                    dmi_vendor = val
+                else:
+                    dmi_product = val
+            except Exception:
+                pass
+
+    outer_platform = "Bare Metal Server"
+    combined_dmi = f"{dmi_vendor} {dmi_product}".lower()
+    if "microsoft" in combined_dmi or "hyper-v" in combined_dmi:
+        outer_platform = f"Hyper-V Virtual Machine ({dmi_product or 'Microsoft Hyper-V'})"
+    elif "qemu" in combined_dmi or "kvm" in combined_dmi:
+        outer_platform = f"KVM / QEMU Guest ({dmi_product})"
+    elif "vmware" in combined_dmi:
+        outer_platform = f"VMware Guest ({dmi_product})"
+    elif dmi_product:
+        outer_platform = f"{dmi_vendor} {dmi_product}".strip()
+
+    cpu_model = "x86_64 Processor"
+    nested_virt = False
+    cpu_cores = os.cpu_count() or 1
+    if os.path.isfile("/proc/cpuinfo"):
+        try:
+            txt = open("/proc/cpuinfo", encoding="utf-8", errors="ignore").read()
+            m = re.search(r"model name\s*:\s*(.+)", txt)
+            if m:
+                cpu_model = m.group(1).strip()
+            nested_virt = bool(re.search(r"\b(vmx|svm)\b", txt))
+        except Exception:
+            pass
+
+    ram_total_gb = 0.0
+    ram_used_gb = 0.0
+    if os.path.isfile("/proc/meminfo"):
+        try:
+            mtxt = open("/proc/meminfo", encoding="utf-8", errors="ignore").read()
+            mt = re.search(r"MemTotal:\s+(\d+)", mtxt)
+            ma = re.search(r"MemAvailable:\s+(\d+)", mtxt)
+            if mt:
+                tot_kb = int(mt.group(1))
+                avail_kb = int(ma.group(1)) if ma else 0
+                ram_total_gb = round(tot_kb / (1024 * 1024), 2)
+                ram_used_gb = round(max(0, tot_kb - avail_kb) / (1024 * 1024), 2)
+        except Exception:
+            pass
+
+    disk_total_gb = 0.0
+    disk_used_gb = 0.0
+    try:
+        du = shutil.disk_usage("/")
+        disk_total_gb = round(du.total / (1024 ** 3), 1)
+        disk_used_gb = round(du.used / (1024 ** 3), 1)
+    except Exception:
+        pass
+
+    control_containers = []
+    if is_admin and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from app.core.docker_client import HostDockerClient
+            dcli = HostDockerClient()
+            if dcli.is_available():
+                for c in dcli.client.containers.list(all=True):
+                    control_containers.append({
+                        "name": c.name,
+                        "status": c.status,
+                        "image": (c.image.tags[0] if c.image and c.image.tags else c.attrs.get("Config", {}).get("Image", "")),
+                    })
+        except Exception:
+            pass
+
+    kernel_ver = ""
+    try:
+        kernel_ver = os.uname().release
+    except Exception:
+        pass
+
+    return {
+        "hostname": os.uname().nodename if hasattr(os, "uname") else "aegis-host",
+        "outer_platform": outer_platform,
+        "kernel": kernel_ver,
+        "cpu_model": cpu_model,
+        "cpu_cores": cpu_cores,
+        "nested_kvm_available": nested_virt,
+        "ram_total_gb": ram_total_gb,
+        "ram_used_gb": ram_used_gb,
+        "disk_total_gb": disk_total_gb,
+        "disk_used_gb": disk_used_gb,
+        "hypervisor_stack": "K3s + KubeVirt (QEMU/KVM) + Multus CNI + OpenEBS LVM",
+        "control_containers": control_containers,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Синтез слоёв архитектуры и сбор данных по узлу / всей инфраструктуре
+# ---------------------------------------------------------------------------
+
+WINDOWS_ENABLE_OPENSSH_SNIPPET = (
+    "# Выполните в PowerShell от имени Администратора внутри Windows ВМ:\n"
+    "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0\n"
+    "Start-Service sshd; Set-Service -Name sshd -StartupType 'Automatic'\n"
+    "New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' "
+    "-Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -ErrorAction SilentlyContinue"
+)
+
+
+def build_architecture_layers(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """Формирует наглядный стек уровней архитектуры узла (от железа/KubeVirt до вложенных ВМ и служб)."""
+    layers = []
+    hw = node.get("kubevirt_hardware") or {}
+    snap = node.get("guest_snapshot") or {}
+    os_info = snap.get("os_info") or {}
+
+    # Слой 1: Аппаратная платформа / внешний гипервизор
+    if node["source"] == "kubevirt":
+        hv_enl = hw.get("hyperv_enlightenments") or []
+        layers.append({
+            "layer": "Уровень 1 · Виртуальное железо KubeVirt / QEMU",
+            "kind": "hardware",
+            "summary": (
+                f"Чипсет {hw.get('machine_type', 'q35')} · {hw.get('firmware', 'BIOS')} · "
+                f"CPU {hw.get('cpu_model', 'host')} ({node.get('cpu_cores', 1)} vCPU) · "
+                f"{node.get('memory_gb', 1)} ГБ RAM"
+                + (f" · Hyper-V Enlightenments ({', '.join(hv_enl)})" if hv_enl else "")
+            ),
+        })
+    else:
+        layers.append({
+            "layer": "Уровень 1 · Внешний физический / VDS узел",
+            "kind": "hardware",
+            "summary": (
+                f"{os_info.get('virt_env') or 'Сервер'} · {os_info.get('cpu_model') or 'CPU'} "
+                f"({os_info.get('cpu_logical') or node.get('cpu_cores') or 1} потоков)"
+            ),
+        })
+
+    # Слой 2: Гостевая ОС и ядро
+    if os_info.get("os_name"):
+        layers.append({
+            "layer": "Уровень 2 · Операционная система и ядро",
+            "kind": "os",
+            "summary": (
+                f"{os_info['os_name']}"
+                + (f" (Build {os_info['build']})" if os_info.get("build") else "")
+                + (f" · Kernel {os_info['kernel']}" if os_info.get("kernel") else "")
+                + (f" · {os_info['init_system']}" if os_info.get("init_system") else "")
+            ),
+        })
+    elif (hw.get("guest_agent") or {}).get("os_name"):
+        ga = hw["guest_agent"]
+        layers.append({
+            "layer": "Уровень 2 · Гостевая ОС (QEMU Guest Agent)",
+            "kind": "os",
+            "summary": f"{ga['os_name']} · {ga.get('kernel', '')}",
+        })
+    else:
+        layers.append({
+            "layer": "Уровень 2 · Профиль ОС",
+            "kind": "os",
+            "summary": f"Образ: {node.get('os_type', 'unknown').upper()} (ожидание глубокого опроса гостевой ОС)",
+        })
+
+    # Слой 3: Вложенная виртуализация и контейнеризация (Hyper-V / Proxmox / Docker / K8s / WSL2)
+    nested_parts = []
+    hv = snap.get("hyperv") or {}
+    if hv.get("enabled"):
+        hv_vms = hv.get("vms") or []
+        hv_sw = hv.get("switches") or []
+        running_hv = sum(1 for x in hv_vms if str(x.get("state")).lower() == "running")
+        nested_parts.append(
+            f"Hyper-V ({hv.get('vmms_status', 'Active')}): {len(hv_vms)} вложенных ВМ ({running_hv} запущено), {len(hv_sw)} vSwitch"
+        )
+    pve = snap.get("proxmox") or {}
+    if pve.get("enabled"):
+        nested_parts.append(f"Proxmox VE: {len(pve.get('vms') or [])} QEMU ВМ, {len(pve.get('lxc') or [])} LXC")
+    if snap.get("kvm_domains"):
+        nested_parts.append(f"Libvirt/KVM: {len(snap['kvm_domains'])} доменов")
+    if snap.get("docker_containers"):
+        nested_parts.append(f"Контейнеры Docker/Podman: {len(snap['docker_containers'])}")
+    if snap.get("k8s_pods"):
+        nested_parts.append(f"Kubernetes Pods: {len(snap['k8s_pods'])}")
+    if snap.get("wsl_distros"):
+        nested_parts.append(f"WSL: {', '.join(w['name'] for w in snap['wsl_distros'])}")
+
+    if nested_parts:
+        layers.append({
+            "layer": "Уровень 3 · Вложенные гипервизоры и контейнеры",
+            "kind": "virtualization",
+            "summary": " · ".join(nested_parts),
+        })
+
+    # Слой 4: Хранилище и диски
+    fs_list = snap.get("filesystems") or []
+    att_vols = node.get("attached_volumes") or []
+    disk_summary_parts = [f"Дисков ВМ: {len(node.get('disks') or hw.get('disks') or [])}"]
+    if att_vols:
+        disk_summary_parts.append(f"Сетевых LVM-дисков: {len(att_vols)} ({', '.join(v['name'] for v in att_vols)})")
+    if fs_list:
+        disk_summary_parts.append(f"Томов ФС: {len(fs_list)}")
+    layers.append({
+        "layer": "Уровень 4 · Дисковая подсистема и тома",
+        "kind": "storage",
+        "summary": " · ".join(disk_summary_parts),
+    })
+
+    # Слой 5: Сеть, кластер, домены и порты
+    ports = snap.get("listening_ports") or []
+    doms = node.get("bound_domains") or []
+    net_parts = []
+    if node.get("cluster_name"):
+        net_parts.append(f"Кластер «{node['cluster_name']}» ({node.get('cluster_ip') or 'L2 Multus'})")
+    if node.get("primary_ip"):
+        net_parts.append(f"IP: {node['primary_ip']}")
+    if ports:
+        net_parts.append(f"Слушающих портов: {len(ports)}")
+    if doms:
+        net_parts.append(f"Домены: {', '.join(d['domain'] for d in doms)}")
+    layers.append({
+        "layer": "Уровень 5 · Сетевой стек и сервисы",
+        "kind": "network",
+        "summary": " · ".join(net_parts) if net_parts else "Сетевой интерфейс не активен",
+    })
+
+    return layers
+
+
+def save_node_snapshot(
+    db,
+    node_key: str,
+    *,
+    os_family: str,
+    collector_method: str,
+    status: str,
+    payload: dict[str, Any],
+    error: Optional[str] = None,
+) -> None:
+    from app.models.models import NodeArchitectureSnapshot
+
+    now = datetime.datetime.utcnow()
+    row = db.query(NodeArchitectureSnapshot).filter(NodeArchitectureSnapshot.node_key == node_key).first()
+    serialized = json.dumps(payload or {}, ensure_ascii=False)
+    if row is None:
+        row = NodeArchitectureSnapshot(
+            node_key=node_key,
+            os_family=os_family,
+            collector_method=collector_method,
+            status=status,
+            error=error,
+            data=serialized,
+            collected_at=now,
+        )
+        db.add(row)
+    else:
+        row.os_family = os_family
+        row.collector_method = collector_method
+        row.status = status
+        row.error = error
+        row.data = serialized
+        row.collected_at = now
+    db.commit()
+
+
+def collect_single_node_live(
+    db,
+    node_meta: dict[str, Any],
+    custom_cred: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Выполняет живой глубокий опрос одного узла (KubeVirt ВМ или внешнего сервера)
+    и сохраняет результат в NodeArchitectureSnapshot."""
+    node_key = node_meta["node_key"]
+    os_type = (node_meta.get("os_type") or "linux").lower()
+
+    if node_meta["source"] == "kubevirt" and node_meta.get("status") != "Running":
+        return {
+            "status": "offline",
+            "collector_method": "kubevirt-spec",
+            "error": f"ВМ сейчас не запущена (статус: {node_meta.get('status')}). Показана конфигурация KubeVirt и последний сохранённый слепок.",
+            "snapshot": None,
+        }
+
+    target_host = (
+        (getattr(custom_cred, "host_override", None) or "").strip()
+        or node_meta.get("ssh_target_ip")
+        or node_meta.get("primary_ip")
+    )
+    if not target_host:
+        return {
+            "status": "partial",
+            "collector_method": "kubevirt-spec",
+            "error": "У узла ещё не назначен IP-адрес для глубокого опроса гостевой ОС.",
+            "snapshot": None,
+        }
+
+    protocol = (getattr(custom_cred, "protocol", None) or "auto").lower()
+    custom_port = getattr(custom_cred, "port", None)
+
+    if custom_cred is not None:
+        usernames = [custom_cred.username]
+        password = decrypt_secret(custom_cred.password)
+    else:
+        password = node_meta.get("_resolved_password") or ""
+        if node_meta["source"] == "external":
+            usernames = [node_meta.get("ssh_username") or "root"]
+        elif os_type == "windows":
+            usernames = ["Administrator", "admin"]
+        else:
+            from app.api.vms import default_user_for
+            def_u = default_user_for(os_type)
+            usernames = list(dict.fromkeys([def_u, "root", "ubuntu"]))
+
+    if not password:
+        hint_msg = (
+            "Для глубокого опроса гостевой ОС (Hyper-V / служб / дисков) укажите гостевой логин и пароль на вкладке «Доступ агента»."
+            if os_type in ("windows", "proxmox", "truenas")
+            else "Парольный доступ к гостевой ОС недоступен (используется персональный SSH-ключ или пароль не задан)."
+        )
+        return {
+            "status": "partial",
+            "collector_method": "kubevirt-spec",
+            "error": hint_msg,
+            "snapshot": None,
+        }
+
+    bastion_kw = {
+        "bastion_host": node_meta.get("_bastion_host"),
+        "bastion_port": node_meta.get("_bastion_port") or 22,
+        "bastion_username": node_meta.get("_bastion_username"),
+        "bastion_password": node_meta.get("_bastion_password"),
+    }
+
+    last_err = ""
+    # 1) Если выбран WinRM явно — идём по WinRM
+    if protocol == "winrm":
+        try:
+            method, snap = collect_via_winrm(
+                target_host,
+                usernames[0],
+                password,
+                port=custom_port or 5985,
+            )
+            save_node_snapshot(
+                db,
+                node_key,
+                os_family=snap.get("platform") or os_type,
+                collector_method=method,
+                status="ok",
+                payload=snap,
+                error=None,
+            )
+            return {"status": "ok", "collector_method": method, "error": None, "snapshot": snap}
+        except Exception as w_err:
+            last_err = str(w_err)
+
+    # 2) Пробуем SSH (работает и для Linux/Proxmox/BSD, и для Windows с OpenSSH Server)
+    if protocol in ("auto", "ssh"):
+        for uname in usernames:
+            try:
+                method, snap = collect_via_ssh(
+                    target_host,
+                    uname,
+                    password,
+                    port=custom_port or int(node_meta.get("ssh_port_internal") or 22),
+                    os_hint=os_type,
+                    timeout=6,
+                    **bastion_kw,
+                )
+                save_node_snapshot(
+                    db,
+                    node_key,
+                    os_family=snap.get("platform") or os_type,
+                    collector_method=method,
+                    status="ok",
+                    payload=snap,
+                    error=None,
+                )
+                return {"status": "ok", "collector_method": method, "error": None, "snapshot": snap}
+            except Exception as s_err:
+                last_err = str(s_err)
+
+    # 3) Для Windows при auto дополнительно пробуем WinRM HTTP 5985, если порт 22 закрыт
+    if protocol == "auto" and os_type == "windows":
+        for uname in usernames:
+            try:
+                method, snap = collect_via_winrm(target_host, uname, password, port=5985)
+                save_node_snapshot(
+                    db,
+                    node_key,
+                    os_family="windows",
+                    collector_method=method,
+                    status="ok",
+                    payload=snap,
+                    error=None,
+                )
+                return {"status": "ok", "collector_method": method, "error": None, "snapshot": snap}
+            except Exception as w_err:
+                last_err = f"SSH: {last_err}; WinRM: {w_err}"
+
+    friendly_err = last_err
+    if os_type == "windows":
+        friendly_err = (
+            f"Не удалось подключиться к гостевой Windows ({target_host}): {last_err}. "
+            "Включите службу OpenSSH Server внутри Windows (команда есть во вкладке «Доступ агента») "
+            "и проверьте пароль Администратора."
+        )
+    return {
+        "status": "partial",
+        "collector_method": "kubevirt-spec",
+        "error": friendly_err,
+        "snapshot": None,
+    }
+
+
+def build_data_explorer_overview(
+    db,
+    current_user,
+    *,
+    live_collect: bool = False,
+    target_node_key: Optional[str] = None,
+    k8s_client=None,
+) -> dict[str, Any]:
+    """Строит полную карту структуры хостинга, кластеров и внутреннего устройства всех ВМ/серверов."""
+    from app.core.netutils import pick_external_ip
+    from app.models.models import (
+        AppDeployment,
+        Cluster,
+        Domain,
+        ExternalServer,
+        NodeArchitectureSnapshot,
+        User,
+        UserDatabase,
+        UserVolume,
+        VMInspectionCredential,
+        VMTask,
+    )
+    from app.services.os_profiles import family_of
+
+    is_admin = current_user.role == "admin"
+
+    # Загружаем сохранённые реквизиты и кэш слепков
+    cred_map = {c.node_key: c for c in db.query(VMInspectionCredential).all()}
+    snap_rows = {s.node_key: s for s in db.query(NodeArchitectureSnapshot).all()}
+    users_by_id = {u.id: u.username for u in db.query(User).all()}
+
+    # Кластеры
+    cluster_q = db.query(Cluster)
+    if not is_admin:
+        cluster_q = cluster_q.filter(Cluster.owner_id == current_user.id)
+    clusters_db = cluster_q.order_by(Cluster.id.asc()).all()
+    cluster_by_id = {c.id: c for c in clusters_db}
+
+    # ВМ из БД
+    vm_q = db.query(VMTask)
+    if not is_admin:
+        vm_q = vm_q.filter(VMTask.owner_id == current_user.id)
+    db_vms = vm_q.order_by(VMTask.id.asc()).all()
+    db_vm_by_name = {v.name: v for v in db_vms}
+
+    # Связанные сущности (диски, БД, домены, деплои)
+    all_vols = db.query(UserVolume).all()
+    vols_by_vm_id: dict[int, list[dict]] = {}
+    for vol in all_vols:
+        if vol.attached_vm_id:
+            vname = getattr(vol, "name", None) or getattr(vol, "volume_name", f"vol-{vol.id}")
+            vols_by_vm_id.setdefault(vol.attached_vm_id, []).append({
+                "id": vol.id,
+                "name": vname,
+                "pvc_name": f"user-vol-{vol.id}",
+                "size_gb": vol.size_gb,
+                "mount_hint": f"/mnt/{vname}",
+            })
+
+    all_dbs = db.query(UserDatabase).all()
+    dbs_by_vm_id: dict[int, list[dict]] = {}
+    for udb in all_dbs:
+        if udb.associated_vm_id:
+            eng_name = getattr(udb, "db_type", None) or getattr(udb, "engine", "postgres")
+            def_port = 3306 if "mysql" in str(eng_name).lower() or "maria" in str(eng_name).lower() else 5432
+            dbs_by_vm_id.setdefault(udb.associated_vm_id, []).append({
+                "id": udb.id,
+                "name": udb.db_name,
+                "engine": eng_name,
+                "port": getattr(udb, "port", None) or def_port,
+            })
+
+    all_deps = db.query(AppDeployment).all()
+    dep_by_vm_id = {d.vm_id: d for d in all_deps if d.vm_id}
+    dep_by_id = {d.id: d for d in all_deps}
+
+    all_doms = db.query(Domain).all()
+    doms_by_vm_id: dict[int, list[dict]] = {}
+    for dom in all_doms:
+        vid = dom.target_id if dom.target_type == "vm" else (dep_by_id[dom.target_id].vm_id if dom.target_id in dep_by_id else None)
+        if vid:
+            doms_by_vm_id.setdefault(vid, []).append({
+                "domain": dom.domain,
+                "port": dom.target_port,
+                "dns_ok": bool(dom.dns_ok and dom.ownership_ok),
+                "ssl_ok": bool(getattr(dom, "ssl_ok", False)),
+                "ssl_status": getattr(dom, "ssl_status", "pending"),
+            })
+
+    # Живые объекты KubeVirt
+    k8s_parsed_map: dict[str, dict] = {}
+    raw_vm_map: dict[str, dict] = {}
+    raw_vmi_map: dict[str, dict] = {}
+    k8s = k8s_client
+    if k8s is None and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from app.core.k8s_client import K8sClient
+            k8s = K8sClient()
+        except Exception:
+            k8s = None
+
+    if k8s is not None:
+        try:
+            for item in k8s.list_vms():
+                k8s_parsed_map[item["name"]] = item
+        except Exception as err:
+            logger.debug(f"data_explorer k8s.list_vms: {err}")
+        try:
+            if hasattr(k8s, "custom_api"):
+                raw_vms = k8s.custom_api.list_namespaced_custom_object("kubevirt.io", "v1", "default", "virtualmachines")
+                raw_vm_map = {x["metadata"]["name"]: x for x in raw_vms.get("items", []) if "metadata" in x}
+                raw_vmis = k8s.custom_api.list_namespaced_custom_object("kubevirt.io", "v1", "default", "virtualmachineinstances")
+                raw_vmi_map = {x["metadata"]["name"]: x for x in raw_vmis.get("items", []) if "metadata" in x}
+        except Exception as err:
+            logger.debug(f"data_explorer raw kubevirt objects: {err}")
+
+    nodes_internal: list[dict[str, Any]] = []
+
+    # 1) Собираем все ВМ KubeVirt
+    seen_vm_names = list(db_vm_by_name.keys())
+    if is_admin:
+        for kname in k8s_parsed_map:
+            if kname not in db_vm_by_name:
+                seen_vm_names.append(kname)
+
+    for vm_name in seen_vm_names:
+        vtask = db_vm_by_name.get(vm_name)
+        kvm = k8s_parsed_map.get(vm_name) or {}
+        os_type = (vtask.os_type if vtask and vtask.os_type else kvm.get("os_type") or "ubuntu").lower()
+        status = kvm.get("status") or (vtask.status if vtask else "Stopped")
+        ips = kvm.get("ips") or []
+        ext_ip = pick_external_ip(ips) if ips else (vtask.static_ip if vtask else None)
+
+        cluster_obj = cluster_by_id.get(vtask.cluster_id) if (vtask and vtask.cluster_id) else None
+        cluster_ip = vtask.static_ip if (vtask and cluster_obj) else None
+
+        ports_cfg = []
+        if vtask and vtask.ports_config:
+            try:
+                ports_cfg = json.loads(vtask.ports_config)
+            except Exception:
+                ports_cfg = []
+
+        # Пароль из VMTask или из KubeVirt secret
+        resolved_pw = ""
+        if vtask and vtask.vm_password:
+            try:
+                resolved_pw = decrypt_secret(vtask.vm_password)
+            except Exception:
+                resolved_pw = ""
+        if not resolved_pw and kvm.get("credentials"):
+            pw_cand = (kvm["credentials"] or {}).get("password")
+            if pw_cand and pw_cand != "N/A":
+                resolved_pw = pw_cand
+
+        # Живые метрики пода KubeVirt (если ВМ запущена)
+        live_cpu_pct = None
+        live_ram_mb = None
+        cpu_cores = (vtask.cpu_cores if vtask else None) or kvm.get("cpu_cores") or 2
+        mem_gb = (vtask.memory_gb if vtask else None) or 2
+        disk_gb = (vtask.disk_gb if vtask else None) or 20
+        if status == "Running" and k8s is not None and hasattr(k8s, "get_vm_metrics"):
+            try:
+                m = k8s.get_vm_metrics(vm_name)
+                if m and m.get("status") == "Running":
+                    live_cpu_pct = round(min(100.0, (float(m.get("cpu_milli") or 0) / max(1, cpu_cores * 1000)) * 100.0), 1)
+                    live_ram_mb = round(float(m.get("memory_mb") or 0), 1)
+            except Exception:
+                pass
+
+        hw_details = extract_kubevirt_hardware_details(raw_vm_map.get(vm_name), raw_vmi_map.get(vm_name))
+        dep = dep_by_vm_id.get(vtask.id) if vtask else None
+        node_key = f"vm:{vm_name}"
+
+        nodes_internal.append({
+            "node_key": node_key,
+            "source": "kubevirt",
+            "id": vtask.id if vtask else None,
+            "name": vm_name,
+            "status": status,
+            "os_type": os_type,
+            "os_family": "windows" if os_type == "windows" else (os_type if os_type in ("proxmox", "truenas") else family_of(os_type)),
+            "owner": users_by_id.get(vtask.owner_id, "admin") if vtask else "admin",
+            "cluster_id": cluster_obj.id if cluster_obj else None,
+            "cluster_name": cluster_obj.name if cluster_obj else None,
+            "cluster_network": cluster_obj.network_name if cluster_obj else None,
+            "cluster_ip": cluster_ip,
+            "primary_ip": ext_ip or cluster_ip,
+            "all_ips": ips,
+            "ssh_target_ip": ext_ip or (ips[0] if ips else None),
+            "ssh_port_internal": 22,
+            "cpu_cores": cpu_cores,
+            "memory_gb": mem_gb,
+            "disk_gb": disk_gb,
+            "live_cpu_pct": live_cpu_pct,
+            "live_ram_mb": live_ram_mb,
+            "disks": kvm.get("disks") or [],
+            "port_forwards": ports_cfg,
+            "attached_volumes": vols_by_vm_id.get(vtask.id, []) if vtask else [],
+            "bound_databases": dbs_by_vm_id.get(vtask.id, []) if vtask else [],
+            "bound_domains": doms_by_vm_id.get(vtask.id, []) if vtask else [],
+            "deployment": {
+                "id": dep.id,
+                "name": dep.name,
+                "stack": dep.stack,
+                "repo_url": dep.repo_url,
+                "app_port": dep.app_port,
+            } if dep else None,
+            "cloud_init_template": vtask.cloud_init_template if vtask else None,
+            "kubevirt_hardware": hw_details,
+            "has_custom_credentials": node_key in cred_map,
+            "_resolved_password": resolved_pw,
+        })
+
+    # 2) Внешние подключённые серверы (Linux или Windows / Hyper-V хосты) — для администратора
+    if is_admin:
+        for ext in db.query(ExternalServer).all():
+            node_key = f"ext:{ext.id}"
+            try:
+                ext_pw = decrypt_secret(ext.password)
+            except Exception:
+                ext_pw = ""
+            try:
+                b_pw = decrypt_secret(ext.bastion_password) if ext.bastion_password else None
+            except Exception:
+                b_pw = None
+            nodes_internal.append({
+                "node_key": node_key,
+                "source": "external",
+                "id": ext.id,
+                "name": ext.name,
+                "status": "Online",
+                "os_type": "external",
+                "os_family": "linux",
+                "owner": "admin",
+                "cluster_id": None,
+                "cluster_name": None,
+                "cluster_network": None,
+                "cluster_ip": None,
+                "primary_ip": ext.host,
+                "all_ips": [ext.host],
+                "ssh_target_ip": ext.host,
+                "ssh_port_internal": ext.port or 22,
+                "ssh_username": ext.username,
+                "use_bastion": bool(ext.bastion_host and ext.bastion_username),
+                "bastion_host": ext.bastion_host,
+                "cpu_cores": None,
+                "memory_gb": None,
+                "disk_gb": None,
+                "live_cpu_pct": None,
+                "live_ram_mb": None,
+                "disks": [],
+                "port_forwards": [],
+                "attached_volumes": [],
+                "bound_databases": [],
+                "bound_domains": [],
+                "deployment": None,
+                "cloud_init_template": None,
+                "kubevirt_hardware": None,
+                "has_custom_credentials": node_key in cred_map,
+                "_resolved_password": ext_pw,
+                "_bastion_host": ext.bastion_host,
+                "_bastion_port": ext.bastion_port or 22,
+                "_bastion_username": ext.bastion_username,
+                "_bastion_password": b_pw,
+            })
+
+    # 3) При запросе живого сбора (или для целевого узла) опрашиваем узлы параллельно
+    live_results: dict[str, dict[str, Any]] = {}
+    if live_collect:
+        candidates = [
+            n for n in nodes_internal
+            if (target_node_key is None or n["node_key"] == target_node_key)
+        ]
+
+        def _worker(n_item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+            from app.db import SessionLocal
+            wdb = SessionLocal()
+            try:
+                wcred = wdb.query(VMInspectionCredential).filter(
+                    VMInspectionCredential.node_key == n_item["node_key"]
+                ).first()
+                return n_item["node_key"], collect_single_node_live(wdb, n_item, wcred)
+            except Exception as exc:
+                return n_item["node_key"], {
+                    "status": "error",
+                    "collector_method": "error",
+                    "error": str(exc),
+                    "snapshot": None,
+                }
+            finally:
+                wdb.close()
+
+        if candidates:
+            # В тестах с in-memory SQLite используем текущую сессию синхронно
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                for c_item in candidates:
+                    live_results[c_item["node_key"]] = collect_single_node_live(
+                        db, c_item, cred_map.get(c_item["node_key"])
+                    )
+            else:
+                with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
+                    futs = [pool.submit(_worker, c_item) for c_item in candidates]
+                    for f in as_completed(futs):
+                        nk, res_val = f.result()
+                        live_results[nk] = res_val
+            snap_rows = {s.node_key: s for s in db.query(NodeArchitectureSnapshot).all()}
+
+    # 4) Обогащаем каждый узел слепком, метриками и слоями архитектуры
+    public_nodes: list[dict[str, Any]] = []
+    total_nested_hyperv_vms = 0
+    total_containers = 0
+    total_nested_other = 0
+    total_listening_ports = 0
+    os_breakdown: dict[str, int] = {}
+
+    for n in nodes_internal:
+        nk = n["node_key"]
+        srow = snap_rows.get(nk)
+        snap_data: Optional[dict[str, Any]] = None
+        collected_at_iso = None
+        collector_method = "kubevirt-spec" if n["source"] == "kubevirt" else "unprobed"
+        collect_status = "unprobed"
+        collect_error = None
+
+        if srow is not None:
+            try:
+                snap_data = json.loads(srow.data or "{}")
+            except Exception:
+                snap_data = None
+            collected_at_iso = (srow.collected_at.isoformat() + "Z") if srow.collected_at else None
+            collector_method = srow.collector_method or collector_method
+            collect_status = srow.status or "ok"
+            collect_error = srow.error
+
+        if nk in live_results:
+            lr = live_results[nk]
+            if lr.get("snapshot") is not None:
+                snap_data = lr["snapshot"]
+                collect_status = "ok"
+                collector_method = lr.get("collector_method") or collector_method
+                collect_error = None
+            else:
+                collect_status = lr.get("status") or collect_status
+                if lr.get("error"):
+                    collect_error = lr["error"]
+
+        if snap_data:
+            plat = snap_data.get("platform")
+            if plat == "windows":
+                n["os_type"] = "windows"
+                n["os_family"] = "windows"
+            elif plat == "proxmox":
+                n["os_family"] = "proxmox"
+            os_i = snap_data.get("os_info") or {}
+            if n["cpu_cores"] is None and os_i.get("cpu_logical"):
+                n["cpu_cores"] = os_i["cpu_logical"]
+            if n["memory_gb"] is None and os_i.get("ram_total_mb"):
+                n["memory_gb"] = round(os_i["ram_total_mb"] / 1024.0, 1)
+            if n["live_cpu_pct"] is None and os_i.get("cpu_usage_pct") is not None:
+                n["live_cpu_pct"] = os_i["cpu_usage_pct"]
+            if n["live_ram_mb"] is None and os_i.get("ram_used_mb") is not None:
+                n["live_ram_mb"] = os_i["ram_used_mb"]
+            if n["source"] == "external" and collect_status in ("partial", "error", "offline") and not live_results.get(nk, {}).get("snapshot"):
+                pass
+
+            hv_vms = ((snap_data.get("hyperv") or {}).get("vms")) or []
+            d_conts = snap_data.get("docker_containers") or []
+            pve_vms = ((snap_data.get("proxmox") or {}).get("vms") or []) + ((snap_data.get("proxmox") or {}).get("lxc") or [])
+            kvm_d = snap_data.get("kvm_domains") or []
+            k8s_p = snap_data.get("k8s_pods") or []
+            l_ports = snap_data.get("listening_ports") or []
+
+            total_nested_hyperv_vms += len(hv_vms)
+            total_containers += len(d_conts)
+            total_nested_other += len(pve_vms) + len(kvm_d) + len(k8s_p)
+            total_listening_ports += len(l_ports)
+
+        fam_key = n["os_family"] or n["os_type"] or "linux"
+        os_breakdown[fam_key] = os_breakdown.get(fam_key, 0) + 1
+
+        clean_node = {k: v for k, v in n.items() if not k.startswith("_")}
+        clean_node["guest_snapshot"] = snap_data
+        clean_node["collected_at"] = collected_at_iso
+        clean_node["collector_method"] = collector_method
+        clean_node["collect_status"] = collect_status
+        clean_node["collect_error"] = collect_error
+        clean_node["architecture_layers"] = build_architecture_layers(clean_node)
+        public_nodes.append(clean_node)
+
+    # 5) Собираем подробную архитектуру кластеров L2
+    nodes_by_cluster: dict[int, list[dict[str, Any]]] = {}
+    for pn in public_nodes:
+        if pn.get("cluster_id"):
+            nodes_by_cluster.setdefault(pn["cluster_id"], []).append(pn)
+
+    clusters_out = []
+    for c in clusters_db:
+        cnodes = nodes_by_cluster.get(c.id, [])
+        running_cnt = sum(1 for x in cnodes if x["status"] in ("Running", "Online"))
+        tot_cpu = sum(int(x.get("cpu_cores") or 0) for x in cnodes)
+        tot_ram = sum(float(x.get("memory_gb") or 0) for x in cnodes)
+        tot_disk = sum(float(x.get("disk_gb") or 0) for x in cnodes)
+        cluster_roles = []
+        seen_croles = set()
+        for x in cnodes:
+            for r in ((x.get("guest_snapshot") or {}).get("roles") or []):
+                dn = r.get("display_name") or r.get("name")
+                if dn and dn not in seen_croles:
+                    seen_croles.add(dn)
+                    cluster_roles.append(dn)
+
+        clusters_out.append({
+            "id": c.id,
+            "name": c.name,
+            "network_name": c.network_name,
+            "subnet": "192.168.100.0/24",
+            "isolation": "L2 Bridge + Multus CNI (изолированная приватная шина)",
+            "owner": users_by_id.get(c.owner_id, "admin"),
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+            "nodes_count": len(cnodes),
+            "running_nodes": running_cnt,
+            "total_cpu": tot_cpu,
+            "total_ram_gb": round(tot_ram, 1),
+            "total_disk_gb": round(tot_disk, 1),
+            "detected_roles": cluster_roles,
+            "nodes": [
+                {
+                    "node_key": x["node_key"],
+                    "name": x["name"],
+                    "status": x["status"],
+                    "os_type": x["os_type"],
+                    "os_name": ((x.get("guest_snapshot") or {}).get("os_info") or {}).get("os_name") or x["os_type"],
+                    "cluster_ip": x.get("cluster_ip"),
+                    "primary_ip": x.get("primary_ip"),
+                    "cpu_cores": x.get("cpu_cores"),
+                    "memory_gb": x.get("memory_gb"),
+                    "disk_gb": x.get("disk_gb"),
+                    "live_cpu_pct": x.get("live_cpu_pct"),
+                    "live_ram_mb": x.get("live_ram_mb"),
+                    "listening_ports": ((x.get("guest_snapshot") or {}).get("listening_ports") or [])[:10],
+                    "roles": ((x.get("guest_snapshot") or {}).get("roles") or [])[:8],
+                    "attached_volumes": x.get("attached_volumes") or [],
+                    "bound_databases": x.get("bound_databases") or [],
+                    "bound_domains": x.get("bound_domains") or [],
+                }
+                for x in cnodes
+            ],
+        })
+
+    host_arch = inspect_host_architecture(is_admin=is_admin)
+    running_total = sum(1 for x in public_nodes if x["status"] in ("Running", "Online"))
+    inspected_total = sum(1 for x in public_nodes if x["guest_snapshot"] is not None)
+
+    return {
+        "generated_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "windows_openssh_snippet": WINDOWS_ENABLE_OPENSSH_SNIPPET,
+        "summary": {
+            "total_nodes": len(public_nodes),
+            "running_nodes": running_total,
+            "deep_inspected_nodes": inspected_total,
+            "total_clusters": len(clusters_out),
+            "clustered_nodes": sum(len(c["nodes"]) for c in clusters_out),
+            "standalone_nodes": sum(1 for x in public_nodes if not x.get("cluster_id")),
+            "nested_hyperv_vms": total_nested_hyperv_vms,
+            "nested_containers": total_containers,
+            "nested_other_workloads": total_nested_other,
+            "total_listening_ports": total_listening_ports,
+            "os_breakdown": os_breakdown,
+        },
+        "host": host_arch,
+        "clusters": clusters_out,
+        "nodes": public_nodes,
+    }
+
+
+def save_inspection_credential(
+    db,
+    *,
+    node_key: str,
+    username: str,
+    password: str,
+    protocol: str = "auto",
+    port: Optional[int] = None,
+    host_override: Optional[str] = None,
+) -> dict[str, Any]:
+    from app.models.models import VMInspectionCredential
+
+    proto = (protocol or "auto").strip().lower()
+    if proto not in ("auto", "ssh", "winrm"):
+        raise ValueError("protocol должен быть auto, ssh или winrm")
+
+    row = db.query(VMInspectionCredential).filter(VMInspectionCredential.node_key == node_key).first()
+    enc = encrypt_secret(password)
+    now = datetime.datetime.utcnow()
+    if row is None:
+        row = VMInspectionCredential(
+            node_key=node_key,
+            protocol=proto,
+            host_override=(host_override or "").strip() or None,
+            port=port,
+            username=username.strip() or "Administrator",
+            password=enc,
+            updated_at=now,
+        )
+        db.add(row)
+    else:
+        row.protocol = proto
+        row.host_override = (host_override or "").strip() or None
+        row.port = port
+        row.username = username.strip() or "Administrator"
+        if password:
+            row.password = enc
+        row.updated_at = now
+    db.commit()
+    return {
+        "node_key": row.node_key,
+        "protocol": row.protocol,
+        "host_override": row.host_override,
+        "port": row.port,
+        "username": row.username,
+    }

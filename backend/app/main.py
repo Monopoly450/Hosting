@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
-from app.api import vms, host, vnc, images, docker_admin, external_servers, infra, clusters, auth, databases, s3, volumes, snapshots, mail, deployments, kubernetes as kubernetes_api, ssh_terminal, audit, tokens, backups, alerts, marketplace, registry as registry_api, domains as domains_api, projects as projects_api, dns_zones as dns_zones_api, notifications as notifications_api
+from app.api import vms, host, vnc, images, docker_admin, external_servers, infra, clusters, auth, databases, s3, volumes, snapshots, mail, deployments, kubernetes as kubernetes_api, ssh_terminal, audit, tokens, backups, alerts, marketplace, registry as registry_api, domains as domains_api, projects as projects_api, dns_zones as dns_zones_api, notifications as notifications_api, data_explorer as data_explorer_api
 import dns_manager.infrastructure.sa_models  # noqa: F401 — регистрация таблиц dns_* в Base.metadata
 from app.core.auth import verify_admin_token
 
@@ -290,6 +290,7 @@ app.include_router(domains_api.router, prefix=f"{settings.API_V1_STR}/domains", 
 app.include_router(projects_api.router, prefix=f"{settings.API_V1_STR}/projects", tags=["projects"])
 app.include_router(dns_zones_api.router, prefix=f"{settings.API_V1_STR}/dns-zones", tags=["dns-zones"])
 app.include_router(notifications_api.router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
+app.include_router(data_explorer_api.router, prefix=f"{settings.API_V1_STR}/data-explorer", tags=["data-explorer"])
 
 # Опциональное монтирование автономного Django 4.2 интерфейса (/dns-manager/)
 try:

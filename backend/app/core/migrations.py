@@ -88,6 +88,26 @@ MIGRATION_STATEMENTS = [
         dedup_key VARCHAR,
         is_read BOOLEAN DEFAULT FALSE
     );""",
+    # Вкладка «Данные»: гостевые реквизиты инспекции и кэш глубоких слепков архитектуры узлов
+    """CREATE TABLE IF NOT EXISTS vm_inspection_credentials (
+        id SERIAL PRIMARY KEY,
+        node_key VARCHAR UNIQUE NOT NULL,
+        protocol VARCHAR NOT NULL DEFAULT 'auto',
+        host_override VARCHAR,
+        port INTEGER,
+        username VARCHAR NOT NULL DEFAULT 'Administrator',
+        password TEXT NOT NULL,
+        updated_at TIMESTAMP DEFAULT NOW()
+    );""",
+    """CREATE TABLE IF NOT EXISTS node_architecture_snapshots (
+        node_key VARCHAR PRIMARY KEY,
+        os_family VARCHAR,
+        collector_method VARCHAR,
+        status VARCHAR NOT NULL DEFAULT 'ok',
+        error TEXT,
+        data TEXT NOT NULL DEFAULT '{}',
+        collected_at TIMESTAMP DEFAULT NOW()
+    );""",
 ]
 
 

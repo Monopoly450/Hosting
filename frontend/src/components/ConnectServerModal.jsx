@@ -69,7 +69,7 @@ const ConnectServerModal = ({ onClose, onSuccess }) => {
         <div className="slide-over-header">
           <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: "600", fontSize: "1.1rem" }}>
             <Server className="logo-icon" size={20} />
-            <span>Подключить внешний Linux-сервер</span>
+            <span>Подключить внешний сервер (Linux / Windows)</span>
           </div>
           <button className="btn-close" onClick={onClose} disabled={loading} type="button">
             <X size={18} />
@@ -91,7 +91,7 @@ const ConnectServerModal = ({ onClose, onSuccess }) => {
             }}>
               <ShieldAlert size={18} style={{ flexShrink: 0 }} />
               <div>
-                Панель подключится по SSH для сбора метрик (загрузка CPU/RAM, процессы, докер, службы).
+                Панель подключится по SSH для сбора метрик и внутренней архитектуры (Linux, Ubuntu, Debian, RHEL, а также Windows Server / Hyper-V с OpenSSH).
                 Необходим доступ по паролю для указанного пользователя.
               </div>
             </div>

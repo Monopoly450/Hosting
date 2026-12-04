@@ -102,6 +102,9 @@ _RULES = [
     ("POST",   r"^/api/alerts/rules$",                "Создание правила алерта"),
     ("PUT",    r"^/api/alerts/rules/\d+$",            "Изменение правила алерта"),
     ("DELETE", r"^/api/alerts/rules/\d+$",            "Удаление правила алерта"),
+    ("POST",   r"^/api/data-explorer/collect$",       "Глубокий сбор данных и архитектуры ВМ"),
+    ("POST",   r"^/api/data-explorer/credentials$",   "Настройка доступа агента сбора данных"),
+    ("DELETE", r"^/api/data-explorer/credentials/",   "Удаление реквизитов агента сбора данных"),
 ]
 
 

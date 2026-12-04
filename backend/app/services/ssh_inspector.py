@@ -98,6 +98,81 @@ class SSHInspector:
             logger.error(f"Ошибка выполнения команды '{command}' на {self.host}: {e}")
             return ""
 
+    def _inspect_windows(self, ssh: paramiko.SSHClient) -> dict:
+        """Сбор метрик с внешнего Windows / Hyper-V хоста по OpenSSH (PowerShell)."""
+        import json
+        from app.services.data_explorer import (
+            WINDOWS_POWERSHELL_COLLECTOR_SCRIPT,
+            encode_powershell_command,
+        )
+
+        ps_cmd = encode_powershell_command(WINDOWS_POWERSHELL_COLLECTOR_SCRIPT)
+        stdin, stdout, stderr = ssh.exec_command(ps_cmd, timeout=22)
+        out = stdout.read().decode("utf-8", errors="ignore").strip()
+        err = stderr.read().decode("utf-8", errors="ignore").strip()
+        code = stdout.channel.recv_exit_status()
+        if not out:
+            return {"status": "Online", "error": f"PowerShell не вернул данные (код {code}): {err[:180]}"}
+        idx = out.find("{")
+        parsed = json.loads(out[idx:] if idx >= 0 else out)
+        os_i = parsed.get("os_info") or {}
+        fs_list = parsed.get("filesystems") or []
+        c_vol = next((f for f in fs_list if str(f.get("mount", "")).upper().startswith("C:")), fs_list[0] if fs_list else {})
+        up_sec = int(os_i.get("uptime_sec") or 0)
+        up_str = f"up {up_sec // 3600}h {(up_sec % 3600) // 60}m"
+        d_conts = parsed.get("docker_containers") or []
+        return {
+            "status": "Online",
+            "os_name": os_i.get("os_name") or "Windows Server",
+            "kernel": os_i.get("kernel") or os_i.get("build") or "",
+            "uptime": up_str,
+            "cpu": {
+                "cores": int(os_i.get("cpu_logical") or os_i.get("cpu_cores") or 1),
+                "usage_percent": float(os_i.get("cpu_usage_pct") or 0.0),
+            },
+            "memory": {
+                "total_mb": int(os_i.get("ram_total_mb") or 0),
+                "used_mb": int(os_i.get("ram_used_mb") or 0),
+                "usage_percent": float(os_i.get("ram_usage_pct") or 0.0),
+            },
+            "disk": {
+                "total_gb": float(c_vol.get("total_gb") or 0.0),
+                "used_gb": float(c_vol.get("used_gb") or 0.0),
+                "usage_percent": float(c_vol.get("used_pct") or 0.0),
+            },
+            "processes": [
+                {
+                    "user": "SYSTEM",
+                    "pid": str(p.get("pid", "")),
+                    "cpu": str(p.get("cpu_sec", 0)),
+                    "mem": f"{p.get('mem_mb', 0)} MB",
+                    "command": p.get("name") or p.get("command") or "",
+                }
+                for p in (parsed.get("processes") or [])[:10]
+            ],
+            "services": [
+                {
+                    "unit": s.get("name", ""),
+                    "status": s.get("status", "Running"),
+                    "description": s.get("display_name") or "",
+                }
+                for s in (parsed.get("services") or [])[:15]
+            ],
+            "docker": {
+                "installed": bool(d_conts),
+                "containers": [
+                    {
+                        "id": c.get("id", ""),
+                        "name": c.get("name", ""),
+                        "status": c.get("status", ""),
+                        "image": c.get("image", ""),
+                    }
+                    for c in d_conts
+                ],
+            },
+            "hyperv": parsed.get("hyperv"),
+        }
+
     def inspect(self) -> dict:
         """Подключается к удаленному хосту (через бастион, если задан) и собирает системную информацию"""
         try:
@@ -107,8 +182,21 @@ class SSHInspector:
             return {"status": "Offline", "error": str(e)}
 
         try:
+            remote_ver = ""
+            try:
+                tr = ssh.get_transport()
+                remote_ver = (getattr(tr, "remote_version", "") or "").lower()
+            except Exception:
+                remote_ver = ""
+            if "windows" in remote_ver:
+                return self._inspect_windows(ssh)
+
             # 1. Системная информация
             os_release = self.execute_command(ssh, "cat /etc/os-release")
+            if not os_release:
+                uname_s = self.execute_command(ssh, "uname -s")
+                if not uname_s or "windows" in uname_s.lower():
+                    return self._inspect_windows(ssh)
             os_name = "Linux"
             os_match = re.search(r'PRETTY_NAME="([^"]+)"', os_release)
             if os_match:

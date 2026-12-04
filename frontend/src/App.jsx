@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Server, Plus, Layers, ShieldCheck, Activity, Terminal, Shield, FolderOpen, LayoutDashboard, Link2, LogOut, Key, Menu, Monitor, Info, ChevronDown, ChevronLeft, Package, HardDrive, Square, Shuffle, Users, Database, Mail, X, Sun, Moon, Rocket, Boxes, ScrollText, CalendarClock, Bell, Store, Globe, FolderKanban, SlidersHorizontal, ChevronUp } from 'lucide-react';
+import { Server, Plus, Layers, ShieldCheck, Activity, Terminal, Shield, FolderOpen, LayoutDashboard, Link2, LogOut, Key, Menu, Monitor, Info, ChevronDown, ChevronLeft, Package, HardDrive, Square, Shuffle, Users, Database, Mail, X, Sun, Moon, Rocket, Boxes, ScrollText, CalendarClock, Bell, Store, Globe, FolderKanban, SlidersHorizontal, ChevronUp, Network } from 'lucide-react';
 import HostStats from './components/HostStats';
 import VMCard from './components/VMCard';
 import VncConsole from './components/VncConsole';
@@ -26,6 +26,7 @@ import RegistryPanel from './components/RegistryPanel';
 import DomainsPanel from './components/DomainsPanel';
 import DnsManagerPanel from './components/DnsManagerPanel';
 import ProjectsPanel from './components/ProjectsPanel';
+import DataExplorerPanel from './components/DataExplorerPanel';
 import S3Panel from './components/S3Panel';
 import VolumesPanel from './components/VolumesPanel';
 import MailPanel from './components/MailPanel';
@@ -501,6 +502,7 @@ const App = () => {
       case 'dashboard': return 'Обзор инфраструктуры';
       case 'vms': return 'Серверы и Инстансы';
       case 'clusters': return 'Кластеры';
+      case 'data_explorer': return 'Данные и архитектура систем';
       case 'balancer': return 'Балансировщик ресурсов';
       case 'images': return 'Образы дисков';
       case 'databases': return 'Управляемые базы данных';
@@ -674,6 +676,14 @@ const App = () => {
           >
             <Layers size={18} />
             Кластеры
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'data_explorer' && !selectedVMDetailName ? 'active' : ''}`}
+            onClick={() => navigateToTab('data_explorer')}
+          >
+            <Network size={18} />
+            Данные
           </button>
 
           {/* Балансировщик — инструмент администратора: он раздаёт порты
@@ -1004,6 +1014,8 @@ const App = () => {
             </div>
           ) : activeTab === 'clusters' ? (
             <ClusterPanel vms={vms} onRefreshVms={fetchVMs} />
+          ) : activeTab === 'data_explorer' ? (
+            <DataExplorerPanel onOpenVMDetail={(vmName) => setSelectedVMDetailName(vmName)} />
           ) : activeTab === 'vms' ? (
             /* Combined Servers List */
             <div className="panel-container">
