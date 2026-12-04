@@ -2710,6 +2710,27 @@ def rotate_agent_token(db, user_id: int) -> str:
     return new_tok
 
 
+def _build_candidate_base_urls(primary_base: str) -> list[str]:
+    """Строит список URL панели: основной домен + прямой резерв по IP сервера (:8000 и :8443)
+    на случай контроллеров домена AD или машин в локальной сети без внешнего DNS."""
+    urls = []
+    if primary_base:
+        urls.append(primary_base.rstrip("/"))
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from app.services.domains import host_ip
+            hip = (host_ip() or "").strip()
+        except Exception:
+            hip = (os.getenv("AEGIS_HOST_IP") or "").strip()
+    else:
+        hip = (os.getenv("AEGIS_HOST_IP") or "").strip()
+    if hip and hip not in ("127.0.0.1", "localhost", "0.0.0.0"):
+        for cand in (f"http://{hip}:8000", f"https://{hip}:8443"):
+            if cand not in urls:
+                urls.append(cand)
+    return urls or ["http://127.0.0.1:8000"]
+
+
 def build_windows_agent_script(
     panel_url: str,
     token: str,
@@ -2723,14 +2744,17 @@ def build_windows_agent_script(
     В Windows PowerShell 5.1 файлы .ps1 без BOM читаются в системной ANSI-кодировке
     (Windows-1251), из-за чего сырая кириллица в UTF-8 превращается в кавычки и ломает парсер.
     Поэтому весь UTF-8 код упаковывается в ASCII Base64 и декодируется в памяти через UTF8.GetString().
+    Если основной домен панели не резолвится в DNS (например, на контроллере домена AD),
+    скрипт автоматически пробует прямой локальный IP хостинга (:8000 / :8443).
     """
-    base_url = panel_url.rstrip("/")
     qs = f"token={url_quote(token, safe='')}"
     if vm_name:
         qs += f"&vm_name={url_quote(vm_name, safe='')}"
     if node_label:
         qs += f"&label={url_quote(node_label, safe='')}"
-    report_url = f"{base_url}/api/data-explorer/agent/report?{qs}"
+
+    candidate_urls = [f"{b}/api/data-explorer/agent/report?{qs}" for b in _build_candidate_base_urls(panel_url)]
+    ps_urls_literal = ", ".join(f"'{u}'" for u in candidate_urls)
 
     collector_body = WINDOWS_POWERSHELL_COLLECTOR_SCRIPT.replace(
         "$result | ConvertTo-Json -Depth 7 -Compress",
@@ -2744,34 +2768,43 @@ try {{
   [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {{ $true }}
 }} catch {{}}
 
-$ReportUrl = '{report_url}'
+$ReportUrls = @({ps_urls_literal})
 $LoopSeconds = {max(0, int(loop_seconds or 0))}
 
 function Send-ByteBurnersSnapshot {{
   Write-Host "[ByteBurners] Сбор архитектуры ОС, дисков, сети, Hyper-V и диагностика ошибок..." -ForegroundColor Cyan
 {collector_body}
   $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
-  try {{
-    $irArgs = @{{
-      Uri = $ReportUrl
-      Method = 'Post'
-      ContentType = 'application/json; charset=utf-8'
-      Body = $utf8Bytes
-      TimeoutSec = 25
+  $sentOk = $false
+  $lastErr = ''
+  foreach ($u in $ReportUrls) {{
+    try {{
+      $irArgs = @{{
+        Uri = $u
+        Method = 'Post'
+        ContentType = 'application/json; charset=utf-8'
+        Body = $utf8Bytes
+        TimeoutSec = 15
+      }}
+      if ($PSVersionTable.PSVersion.Major -ge 6) {{
+        $irArgs['SkipCertificateCheck'] = $true
+      }}
+      $resp = Invoke-RestMethod @irArgs
+      $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ $result.hyperv.vms.Count }} else {{ 0 }}
+      $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ $result.diagnostics.Count }}
+      if ($errCnt -gt 0) {{
+        Write-Host "[OK] Отправлено на хостинг ($u)! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Найдено проблем: $errCnt (см. схему в панели)" -ForegroundColor Yellow
+      }} else {{
+        Write-Host "[OK] Отправлено на хостинг ($u)! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Ошибок не обнаружено" -ForegroundColor Green
+      }}
+      $sentOk = $true
+      break
+    }} catch {{
+      $lastErr = "$u -> $($_.Exception.Message)"
     }}
-    if ($PSVersionTable.PSVersion.Major -ge 6) {{
-      $irArgs['SkipCertificateCheck'] = $true
-    }}
-    $resp = Invoke-RestMethod @irArgs
-    $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ $result.hyperv.vms.Count }} else {{ 0 }}
-    $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ $result.diagnostics.Count }}
-    if ($errCnt -gt 0) {{
-      Write-Host "[OK] Отправлено на хостинг! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Найдено проблем: $errCnt (см. схему в панели)" -ForegroundColor Yellow
-    }} else {{
-      Write-Host "[OK] Отправлено на хостинг! Узел: $($env:COMPUTERNAME) | Вложенных Hyper-V ВМ: $hvCnt | Ошибок не обнаружено" -ForegroundColor Green
-    }}
-  }} catch {{
-    Write-Host "[ОШИБКА ОТПРАВКИ] Не удалось передать отчёт на $ReportUrl : $($_.Exception.Message)" -ForegroundColor Red
+  }}
+  if (-not $sentOk) {{
+    Write-Host "[ОШИБКА ОТПРАВКИ] Не удалось передать отчёт ($lastErr)" -ForegroundColor Red
   }}
 }}
 
@@ -2808,17 +2841,16 @@ def build_linux_agent_script(
     node_label: str = "",
 ) -> str:
     """Генерирует автономный POSIX/sh скрипт для Ubuntu, Debian, RHEL, Alpine, Proxmox, FreeBSD, macOS."""
-    base_url = panel_url.rstrip("/")
     qs = f"token={url_quote(token, safe='')}"
     if vm_name:
         qs += f"&vm_name={url_quote(vm_name, safe='')}"
     if node_label:
         qs += f"&label={url_quote(node_label, safe='')}"
-    report_url = f"{base_url}/api/data-explorer/agent/report-raw?{qs}"
+    candidate_urls = [f"{b}/api/data-explorer/agent/report-raw?{qs}" for b in _build_candidate_base_urls(panel_url)]
+    sh_urls = " ".join(f"'{u}'" for u in candidate_urls)
 
     return f"""#!/bin/sh
 # ByteBurners Hosting — Агент сбора архитектуры и диагностики Linux / Ubuntu / Proxmox / POSIX
-REPORT_URL='{report_url}'
 LOOP_SEC={max(0, int(loop_seconds or 0))}
 
 collect_once() {{
@@ -2828,21 +2860,24 @@ collect_once() {{
   ) > "$TMP_OUT" 2>/dev/null
 
   echo "[ByteBurners] Отправка структуры системы и диагностики ошибок на хостинг..."
-  if command -v curl >/dev/null 2>&1; then
-    RESP=$(curl -fsSLk -X POST "$REPORT_URL" -H "Content-Type: text/plain; charset=utf-8" --data-binary @"$TMP_OUT" 2>&1)
-    CODE=$?
-  elif command -v wget >/dev/null 2>&1; then
-    RESP=$(wget -qO- --no-check-certificate --header="Content-Type: text/plain; charset=utf-8" --post-file="$TMP_OUT" "$REPORT_URL" 2>&1)
-    CODE=$?
-  else
-    echo "[ОШИБКА] Не найден curl или wget для отправки отчёта."
-    rm -f "$TMP_OUT"
-    return 1
-  fi
+  SENT=0
+  for U in {sh_urls}; do
+    if command -v curl >/dev/null 2>&1; then
+      RESP=$(curl -fsSLk --connect-timeout 8 -X POST "$U" -H "Content-Type: text/plain; charset=utf-8" --data-binary @"$TMP_OUT" 2>&1) && SENT=1
+    elif command -v wget >/dev/null 2>&1; then
+      RESP=$(wget -qO- --timeout=8 --no-check-certificate --header="Content-Type: text/plain; charset=utf-8" --post-file="$TMP_OUT" "$U" 2>&1) && SENT=1
+    else
+      echo "[ОШИБКА] Не найден curl или wget для отправки отчёта."
+      rm -f "$TMP_OUT"
+      return 1
+    fi
+    if [ "$SENT" -eq 1 ]; then
+      echo "[OK] Схема и диагностика успешно переданы в панель ($U): $RESP"
+      break
+    fi
+  done
   rm -f "$TMP_OUT"
-  if [ "$CODE" -eq 0 ]; then
-    echo "[OK] Схема и диагностика успешно переданы в панель хостинга: $RESP"
-  else
+  if [ "$SENT" -eq 0 ]; then
     echo "[ОШИБКА ОТПРАВКИ] $RESP"
   fi
 }}
