@@ -2766,6 +2766,7 @@ def build_windows_agent_script(
 try {{
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
   [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {{ $true }}
+  [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 }} catch {{}}
 
 $ReportUrls = @({ps_urls_literal})
@@ -2776,7 +2777,7 @@ function Send-ByteBurnersSnapshot {{
 {collector_body}
   $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
   $sentOk = $false
-  $lastErr = ''
+  $errList = @()
   foreach ($u in $ReportUrls) {{
     try {{
       $irArgs = @{{
@@ -2784,10 +2785,11 @@ function Send-ByteBurnersSnapshot {{
         Method = 'Post'
         ContentType = 'application/json; charset=utf-8'
         Body = $utf8Bytes
-        TimeoutSec = 15
+        TimeoutSec = 25
       }}
       if ($PSVersionTable.PSVersion.Major -ge 6) {{
         $irArgs['SkipCertificateCheck'] = $true
+        $irArgs['NoProxy'] = $true
       }}
       $resp = Invoke-RestMethod @irArgs
       $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ $result.hyperv.vms.Count }} else {{ 0 }}
@@ -2800,11 +2802,11 @@ function Send-ByteBurnersSnapshot {{
       $sentOk = $true
       break
     }} catch {{
-      $lastErr = "$u -> $($_.Exception.Message)"
+      $errList += "$u -> $($_.Exception.Message)"
     }}
   }}
   if (-not $sentOk) {{
-    Write-Host "[ОШИБКА ОТПРАВКИ] Не удалось передать отчёт ($lastErr)" -ForegroundColor Red
+    Write-Host "[ОШИБКА ОТПРАВКИ] Не удалось передать отчёт:`n  $($errList -join "`n  ")" -ForegroundColor Red
   }}
 }}
 
