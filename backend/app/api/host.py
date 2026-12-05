@@ -135,6 +135,7 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
         reserved_disk_gb = 0
         reserved_stopped_ram_gb = 0
         db_vm_disk_map = {}
+        lvm_volumes_raw = []
 
         db = SessionLocal()
         try:
@@ -244,6 +245,28 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                 reserved_disk_gb = sum(vm.disk_gb for vm in db_vms)
                 reserved_stopped_ram_gb = sum(vm.memory_gb for vm in db_vms if vm.status != "Running")
                 db_vm_disk_map = {vm.name: float(vm.disk_gb or 0) for vm in db_vms}
+                try:
+                    from app.models.models import UserVolume
+                    from app.services.vm_network_disks import network_disk_connections
+                    vols = db.query(UserVolume).all()
+                    conns = network_disk_connections(db, client, vols) if vols else {}
+                    id_to_vm_name = {vm.id: vm.name for vm in db_vms}
+                    for uv in vols:
+                        c = conns.get(uv.name)
+                        att_vm = (
+                            c.vm_names[0]
+                            if c and c.vm_names
+                            else (id_to_vm_name.get(uv.attached_vm_id) if uv.attached_vm_id else None)
+                        )
+                        lvm_volumes_raw.append({
+                            "name": uv.name,
+                            "size_gb": float(uv.size_gb or 0),
+                            "status": c.status if c else (uv.status or "Available"),
+                            "attached_vm": att_vm,
+                        })
+                except Exception as uv_err:
+                    import logging
+                    logging.getLogger("app.host").debug(f"lvm_volumes_raw read: {uv_err}")
             except Exception as calc_err:
                 reserved_stopped_ram_gb = 0
                 import logging
@@ -328,6 +351,18 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
         except Exception as vms_err:
             import logging
             logging.getLogger("app.host").error(f"Error querying VMs for early breakdown: {vms_err}")
+
+        vm_by_name_info = {v["name"]: v for v in vms_resources}
+        lvm_volumes = []
+        for uv in lvm_volumes_raw:
+            att_vm_info = vm_by_name_info.get(uv["attached_vm"]) if uv.get("attached_vm") else None
+            lvm_volumes.append({
+                "name": uv["name"],
+                "size_gb": uv["size_gb"],
+                "status": uv["status"],
+                "attached_vm": uv["attached_vm"],
+                "node": att_vm_info.get("node") if att_vm_info else "—",
+            })
 
         # Дисковое пространство на локальном сервере (SSD хоста)
         local_total, local_used, local_free = shutil.disk_usage("/")
@@ -736,6 +771,7 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
             "is_cluster": is_cluster,
             "nodes_list": nodes_list,
             "vms_resources": vms_resources,
+            "lvm_volumes": lvm_volumes,
             "longhorn_reserved": longhorn_reserved,
             "nfs_reserved": nfs_reserved,
             "lvm_reserved": lvm_reserved,

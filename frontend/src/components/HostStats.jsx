@@ -63,19 +63,20 @@ const HostStats = ({ onMetricsLoaded }) => {
       setMetrics(data);
       setError(false);
       
-      if (!selectedStorageTab) {
+      setSelectedStorageTab(prev => {
+        if (prev) return prev;
         const hasLhVms = (data.vms_resources || []).some(v => {
           const sc = (v.storage_class || '').toLowerCase();
           return sc === 'longhorn' || sc.startsWith('longhorn-');
         });
         if (hasLhVms || (data.longhorn_pool && data.longhorn_pool.ready)) {
-          setSelectedStorageTab('longhorn');
-        } else if (data.shared_disk && data.shared_disk.active) {
-          setSelectedStorageTab('nfs');
-        } else {
-          setSelectedStorageTab('local');
+          return 'longhorn';
         }
-      }
+        if (data.shared_disk && data.shared_disk.active) {
+          return 'nfs';
+        }
+        return 'local';
+      });
       
       if (onMetricsLoaded) onMetricsLoaded(data);
     } catch (err) {
@@ -465,16 +466,16 @@ const HostStats = ({ onMetricsLoaded }) => {
           </div>
         </div>
       )}
-      {/* VM Resource Breakdown by Storage */}
-      {metrics.is_cluster && metrics.vms_resources && metrics.vms_resources.length > 0 && (
+      {/* VM & Storage Volume Breakdown */}
+      {metrics.is_cluster && ((metrics.vms_resources && metrics.vms_resources.length > 0) || (metrics.lvm_volumes && metrics.lvm_volumes.length > 0)) && (
         <div style={{ marginTop: '24px', marginBottom: '24px', paddingTop: '20px', borderTop: '1px solid var(--border-subtle)' }}>
           <h4 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-heading)', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <HardDrive size={16} /> Распределение ресурсов виртуальных машин по хранилищам
+            <HardDrive size={16} /> Распределение ресурсов виртуальных машин и дисков по хранилищам
           </h4>
           
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}>
             {((metrics.longhorn_pool && metrics.longhorn_pool.installed) ||
-              metrics.vms_resources.some(v => {
+              (metrics.vms_resources || []).some(v => {
                 const sc = (v.storage_class || '').toLowerCase();
                 return sc === 'longhorn' || sc.startsWith('longhorn-');
               })) && (
@@ -484,7 +485,7 @@ const HostStats = ({ onMetricsLoaded }) => {
                 onClick={() => setSelectedStorageTab('longhorn')}
                 style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
               >
-                Общий пул Longhorn ({metrics.vms_resources.filter(v => {
+                Общий пул Longhorn ({(metrics.vms_resources || []).filter(v => {
                   const sc = (v.storage_class || '').toLowerCase();
                   return sc === 'longhorn' || sc.startsWith('longhorn-');
                 }).length})
@@ -497,7 +498,7 @@ const HostStats = ({ onMetricsLoaded }) => {
                 onClick={() => setSelectedStorageTab('nfs')}
                 style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
               >
-                Сетевая СХД (NFS) ({metrics.vms_resources.filter(v => (v.storage_class || '').toLowerCase().includes('nfs')).length})
+                Сетевая СХД (NFS) ({(metrics.vms_resources || []).filter(v => (v.storage_class || '').toLowerCase().includes('nfs')).length})
               </button>
             )}
             <button 
@@ -506,7 +507,7 @@ const HostStats = ({ onMetricsLoaded }) => {
               onClick={() => setSelectedStorageTab('lvm')}
               style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
             >
-              LVM ({metrics.vms_resources.filter(v => (v.storage_class || '').toLowerCase().includes('lvm') || (v.storage_class || '').toLowerCase().includes('vg-')).length})
+              Сетевые диски LVM ({(metrics.lvm_volumes || []).length + (metrics.vms_resources || []).filter(v => (v.storage_class || '').toLowerCase().includes('lvm') || (v.storage_class || '').toLowerCase().includes('vg-')).length})
             </button>
             <button 
               type="button" 
@@ -514,7 +515,7 @@ const HostStats = ({ onMetricsLoaded }) => {
               onClick={() => setSelectedStorageTab('local')}
               style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
             >
-              Локальный SSD ({metrics.vms_resources.filter(v => {
+              Локальный SSD ({(metrics.vms_resources || []).filter(v => {
                 const sc = (v.storage_class || '').toLowerCase();
                 return !(sc === 'longhorn' || sc.startsWith('longhorn-') || sc.includes('nfs') || sc.includes('lvm') || sc.includes('vg-'));
               }).length})
@@ -522,76 +523,120 @@ const HostStats = ({ onMetricsLoaded }) => {
           </div>
 
           <div className="table-responsive" style={{ background: 'var(--bg-surface-hover)', padding: '16px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' }}>
-            <table className="table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-              <thead>
-                <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                  <th style={{ padding: '8px' }}>Имя ВМ</th>
-                  <th style={{ padding: '8px' }}>Статус</th>
-                  <th style={{ padding: '8px' }}>Размещение (Нода)</th>
-                  <th style={{ padding: '8px', textAlign: 'center' }}>Ядра vCPU</th>
-                  <th style={{ padding: '8px', textAlign: 'center' }}>ОЗУ (RAM)</th>
-                  <th style={{ padding: '8px', textAlign: 'center' }}>Диск (Storage)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {metrics.vms_resources
-                  .filter(v => {
+            {selectedStorageTab === 'lvm' ? (
+              <table className="table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                    <th style={{ padding: '8px' }}>Сетевой диск (LVM)</th>
+                    <th style={{ padding: '8px' }}>Статус</th>
+                    <th style={{ padding: '8px' }}>Подключён к ВМ</th>
+                    <th style={{ padding: '8px' }}>Размещение (Нода)</th>
+                    <th style={{ padding: '8px', textAlign: 'center' }}>Объём</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(metrics.lvm_volumes || []).map(vol => {
+                    const isAttached = vol.status === 'Attached' || Boolean(vol.attached_vm);
+                    return (
+                      <tr key={vol.name} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', color: 'var(--text-primary)' }}>
+                        <td style={{ padding: '10px 8px', fontWeight: 600, fontFamily: 'var(--font-mono)' }}>{vol.name}</td>
+                        <td style={{ padding: '10px 8px' }}>
+                          <span style={{
+                            fontSize: '0.75rem',
+                            padding: '2px 8px',
+                            borderRadius: '4px',
+                            fontWeight: 500,
+                            background: isAttached ? 'rgba(16, 185, 129, 0.15)' : 'rgba(59, 130, 246, 0.12)',
+                            color: isAttached ? 'var(--status-success)' : 'var(--accent-primary)',
+                          }}>
+                            {isAttached ? 'Подключён' : 'Свободен'}
+                          </span>
+                        </td>
+                        <td style={{ padding: '10px 8px', fontWeight: 600 }}>{vol.attached_vm || '—'}</td>
+                        <td style={{ padding: '10px 8px', fontFamily: 'monospace' }}>{vol.node || '—'}</td>
+                        <td style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 600 }}>{vol.size_gb} ГБ</td>
+                      </tr>
+                    );
+                  })}
+                  {(metrics.lvm_volumes || []).length === 0 && (
+                    <tr>
+                      <td colSpan="5" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                        Сетевые LVM-диски ещё не созданы (раздел «Сетевые диски»)
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            ) : (
+              <table className="table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                    <th style={{ padding: '8px' }}>Имя ВМ</th>
+                    <th style={{ padding: '8px' }}>Статус</th>
+                    <th style={{ padding: '8px' }}>Размещение (Нода)</th>
+                    <th style={{ padding: '8px', textAlign: 'center' }}>Ядра vCPU</th>
+                    <th style={{ padding: '8px', textAlign: 'center' }}>ОЗУ (RAM)</th>
+                    <th style={{ padding: '8px', textAlign: 'center' }}>Диск (Storage)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(metrics.vms_resources || [])
+                    .filter(v => {
+                      const sc = (v.storage_class || '').toLowerCase();
+                      const isLh = sc === 'longhorn' || sc.startsWith('longhorn-');
+                      if (selectedStorageTab === 'longhorn') return isLh;
+                      if (selectedStorageTab === 'nfs') return sc.includes('nfs');
+                      return !isLh && !sc.includes('nfs') && !sc.includes('lvm') && !sc.includes('vg-');
+                    })
+                    .map(vm => (
+                      <tr key={vm.name} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', color: 'var(--text-primary)' }}>
+                        <td style={{ padding: '10px 8px', fontWeight: 600 }}>{vm.name}</td>
+                        <td style={{ padding: '10px 8px' }}>
+                          <span style={{ 
+                            fontSize: '0.75rem', 
+                            padding: '2px 8px', 
+                            borderRadius: '4px',
+                            fontWeight: 500,
+                            background: vm.status === 'Running' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                            color: vm.status === 'Running' ? 'var(--status-success)' : 'var(--status-danger)'
+                          }}>
+                            {(() => {
+                              const norm = vm.status?.toLowerCase();
+                              if (norm === 'running') return 'Запущена';
+                              if (norm === 'stopped') return 'Остановлена';
+                              if (norm === 'starting') return 'Запуск...';
+                              if (norm === 'stopping') return 'Выключение...';
+                              if (norm === 'scheduled') return 'Планирование...';
+                              if (norm === 'pending') return 'В очереди...';
+                              if (norm === 'provisioning') return 'Создание...';
+                              if (norm === 'importing') return 'Импорт...';
+                              if (norm === 'error') return 'Ошибка';
+                              return vm.status || 'Остановлена';
+                            })()}
+                          </span>
+                        </td>
+                        <td style={{ padding: '10px 8px', fontFamily: 'monospace' }}>{vm.node || 'Unknown'}</td>
+                        <td style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 600 }}>{vm.cpu_cores}</td>
+                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>{vm.memory_gb} ГБ</td>
+                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>{vm.disk_gb} ГБ</td>
+                      </tr>
+                    ))}
+                  {(metrics.vms_resources || []).filter(v => {
                     const sc = (v.storage_class || '').toLowerCase();
                     const isLh = sc === 'longhorn' || sc.startsWith('longhorn-');
                     if (selectedStorageTab === 'longhorn') return isLh;
                     if (selectedStorageTab === 'nfs') return sc.includes('nfs');
-                    if (selectedStorageTab === 'lvm') return sc.includes('lvm') || sc.includes('vg-');
                     return !isLh && !sc.includes('nfs') && !sc.includes('lvm') && !sc.includes('vg-');
-                  })
-                  .map(vm => (
-                    <tr key={vm.name} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', color: 'var(--text-primary)' }}>
-                      <td style={{ padding: '10px 8px', fontWeight: 600 }}>{vm.name}</td>
-                      <td style={{ padding: '10px 8px' }}>
-                        <span style={{ 
-                          fontSize: '0.75rem', 
-                          padding: '2px 8px', 
-                          borderRadius: '4px',
-                          fontWeight: 500,
-                          background: vm.status === 'Running' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                          color: vm.status === 'Running' ? 'var(--status-success)' : 'var(--status-danger)'
-                        }}>
-                          {(() => {
-                            const norm = vm.status?.toLowerCase();
-                            if (norm === 'running') return 'Запущена';
-                            if (norm === 'stopped') return 'Остановлена';
-                            if (norm === 'starting') return 'Запуск...';
-                            if (norm === 'stopping') return 'Выключение...';
-                            if (norm === 'scheduled') return 'Планирование...';
-                            if (norm === 'pending') return 'В очереди...';
-                            if (norm === 'provisioning') return 'Создание...';
-                            if (norm === 'importing') return 'Импорт...';
-                            if (norm === 'error') return 'Ошибка';
-                            return vm.status || 'Остановлена';
-                          })()}
-                        </span>
+                  }).length === 0 && (
+                    <tr>
+                      <td colSpan="6" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                        Нет виртуальных машин на этом типе хранилища
                       </td>
-                      <td style={{ padding: '10px 8px', fontFamily: 'monospace' }}>{vm.node || 'Unknown'}</td>
-                      <td style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 600 }}>{vm.cpu_cores}</td>
-                      <td style={{ padding: '10px 8px', textAlign: 'center' }}>{vm.memory_gb} ГБ</td>
-                      <td style={{ padding: '10px 8px', textAlign: 'center' }}>{vm.disk_gb} ГБ</td>
                     </tr>
-                  ))}
-                {metrics.vms_resources.filter(v => {
-                  const sc = (v.storage_class || '').toLowerCase();
-                  const isLh = sc === 'longhorn' || sc.startsWith('longhorn-');
-                  if (selectedStorageTab === 'longhorn') return isLh;
-                  if (selectedStorageTab === 'nfs') return sc.includes('nfs');
-                  if (selectedStorageTab === 'lvm') return sc.includes('lvm') || sc.includes('vg-');
-                  return !isLh && !sc.includes('nfs') && !sc.includes('lvm') && !sc.includes('vg-');
-                }).length === 0 && (
-                  <tr>
-                    <td colSpan="6" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      Нет виртуальных машин на этом типе хранилища
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                  )}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}
