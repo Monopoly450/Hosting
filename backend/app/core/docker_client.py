@@ -54,23 +54,34 @@ class HostDockerClient:
             containers = self.client.containers.list(all=True)
             result = []
             for c in containers:
-                # Парсим порты в удобный формат
-                ports_dict = c.attrs.get("HostConfig", {}).get("PortBindings", {})
+                # Парсим порты в удобный формат (защита от PortBindings=None)
+                ports_dict = (c.attrs.get("HostConfig") or {}).get("PortBindings") or {}
                 ports = []
                 for container_port, host_bindings in ports_dict.items():
                     if host_bindings:
                         host_port = host_bindings[0].get("HostPort")
                         ports.append(f"{host_port}->{container_port}")
-                
+
+                # Безопасное определение имени образа: у удаляемого или старого остановленного
+                # контейнера старый слой sha256 может быть уже удалён (docker.errors.ImageNotFound),
+                # поэтому не даём c.image ронять весь список контейнеров.
+                cfg_image = (c.attrs.get("Config") or {}).get("Image") or ""
+                raw_img_id = (c.attrs.get("Image") or "").replace("sha256:", "")[:12]
+                try:
+                    img_obj = c.image
+                    image_label = img_obj.tags[0] if getattr(img_obj, "tags", None) else (cfg_image or img_obj.id.replace("sha256:", "")[:12])
+                except Exception:
+                    image_label = cfg_image or (f"<удалён:{raw_img_id}>" if raw_img_id else "unknown")
+
                 result.append({
                     "id": c.id[:12],
                     "full_id": c.id,
                     "name": c.name,
-                    "image": c.image.tags[0] if c.image.tags else c.image.id[:12],
+                    "image": image_label,
                     "status": c.status, # running, exited, paused, etc.
                     "created": c.attrs.get("Created", ""),
                     "ports": ports,
-                    "command": " ".join(c.attrs.get("Config", {}).get("Cmd") or [])
+                    "command": " ".join((c.attrs.get("Config") or {}).get("Cmd") or [])
                 })
             return result
         except Exception as e:
