@@ -39,16 +39,17 @@ function S($v, $d = '') { if ($null -ne $v -and "$v".Trim() -ne '') { ("$v").Tri
 function R($v, $n = 1) { if ($v) { [double][math]::Round([double]$v, $n) } else { 0 } }
 $ccs = 'HKLM:\SYSTEM\CurrentControlSet'
 
-# 1. ОС, железо, CPU и RAM
+# 1. ОС, CPU и RAM
 $os = Gw 'Win32_OperatingSystem'; $cs = Gw 'Win32_ComputerSystem'; $csp = Gw 'Win32_ComputerSystemProduct'
 $proc = @(Gw 'Win32_Processor'); $cpu0 = if ($proc.Count -gt 0) { $proc[0] } else { $null }
 $ntCv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA 0
 $cpuReg = Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -EA 0
 $prodOpt = Get-ItemProperty "$ccs\Control\ProductOptions" -EA 0
 $cryptoReg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -EA 0
-$ipGlobal = try { [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties() } catch { $null }
+$ipGlobal = $null; try { $ipGlobal = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties() } catch {}
 
-$uptimeSec = try { [int](R ([Diagnostics.Stopwatch]::GetTimestamp() / [double][Diagnostics.Stopwatch]::Frequency) 0) } catch { [int][math]::Abs([Environment]::TickCount / 1000) }
+$uptimeSec = [int][math]::Abs([Environment]::TickCount / 1000)
+try { $uptimeSec = [int](R ([Diagnostics.Stopwatch]::GetTimestamp() / [double][Diagnostics.Stopwatch]::Frequency) 0) } catch {}
 $totalMb = if ($os.TotalVisibleMemorySize) { [int](R ($os.TotalVisibleMemorySize / 1024) 0) } elseif ($cs.TotalPhysicalMemory) { [int](R ($cs.TotalPhysicalMemory / 1MB) 0) } else { 0 }
 $freeMb = if ($os.FreePhysicalMemory) { [int](R ($os.FreePhysicalMemory / 1024) 0) } else { 0 }
 if ($totalMb -le 0) { try { Add-Type -AssemblyName Microsoft.VisualBasic -EA Stop; $ci = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; $totalMb = [int](R ($ci.TotalPhysicalMemory / 1MB) 0); $freeMb = [int](R ($ci.AvailablePhysicalMemory / 1MB) 0) } catch {} }
@@ -61,9 +62,11 @@ $cpuMod = S $cpu0.Name (S $cpuReg.ProcessorNameString 'x86_64 Processor')
 $cpuPct = if ($proc.Count -gt 0 -and $null -ne ($avgL = ($proc | Measure-Object -Property LoadPercentage -Average).Average)) { R $avgL 1 } else { 0 }
 
 $bootMode = if (Test-Path "$ccs\Control\SecureBoot\State") { 'UEFI' } else { 'BIOS' }
-$osCap = S $os.Caption (if ($ntCv.ProductName) { "Microsoft $($ntCv.ProductName)" } else { 'Microsoft Windows' })
+$defOs = if ($ntCv.ProductName) { "Microsoft $($ntCv.ProductName)" } else { 'Microsoft Windows' }
+$osCap = S $os.Caption $defOs
 $osVer = S $os.Version ([Environment]::OSVersion.Version.ToString()); $osBld = S $os.BuildNumber (S $ntCv.CurrentBuild)
-$osArc = S $os.OSArchitecture (if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' })
+$defArc = if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' }
+$osArc = S $os.OSArchitecture $defArc
 $hName = S $env:COMPUTERNAME ([Environment]::MachineName)
 $domStr = S $cs.Domain (S $ipGlobal.DomainName (S $env:USERDNSDOMAIN (S $env:USERDOMAIN 'WORKGROUP')))
 
@@ -84,7 +87,7 @@ foreach ($row in ('NTDS|AD-Domain-Services|Active Directory (AD DS);ADWS|ADWS|AD
   }
 }
 
-# 3. Базовый профиль доменных служб
+# 3. Доменные службы
 $ntdsSvc = $svcMap['NTDS']; $dnsSvc = $svcMap['DNS']; $dhcpSvc = $svcMap['DHCPServer']; $iisSvc = $svcMap['W3SVC']
 $domainServices = @{ enabled = [bool]($isDc -or $ntdsSvc -or $dnsSvc -or $dhcpSvc -or $iisSvc); is_domain_controller = [bool]($isDc -or $ntdsSvc); domain_name = $domStr; ntds_status = S $ntdsSvc.Status; dns_status = S $dnsSvc.Status; kdc_status = S $svcMap['Kdc'].Status; dfsr_status = S $svcMap['DFSR'].Status; netlogon_status = S $svcMap['Netlogon'].Status; dns_zones = @(); domain_controllers = @(); ous = @(); computers = @() }
 
@@ -109,12 +112,12 @@ if ($hyperv.enabled) {
 $wslList = @(); $containers = @(); if (Get-Command docker -EA 0) { foreach ($line in @(docker ps -a --format "{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Ports}}" 2>$null)) { $pt = $line -split '\|', 6; if ($pt.Count -ge 5) { $containers += @{ id = $pt[0]; name = $pt[1]; image = $pt[2]; state = $pt[3]; status = $pt[4]; ports = if ($pt.Count -ge 6) { $pt[5] } else { '' } } } } }
 
 # 6. Диски, тома и SMB-шары
-$physDisks = @(Gw 'Win32_DiskDrive' | ForEach-Object { $stV = S $_.Status; @{ name = "Disk $($_.Index)"; model = S $_.Model (S $_.Caption); type = S $_.MediaType 'Disk'; bus = S $_.InterfaceType 'Storage'; size_gb = R ($_.Size / 1GB) 1; health = if (-not $stV -or $stV -eq 'OK') { 'Healthy' } else { $stV }; children = @() } })
-$volumes = try { @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.TotalSize -gt 0 } | ForEach-Object { $tG = R ($_.TotalSize / 1GB) 2; $fG = R ($_.AvailableFreeSpace / 1GB) 2; $uG = R ([math]::Max(0, $tG - $fG)) 2; $rS = S $_.Name; @{ device = $rS.TrimEnd('\'); label = S $_.VolumeLabel; fstype = S $_.DriveFormat; total_gb = $tG; used_gb = $uG; free_gb = $fG; used_pct = if ($tG -gt 0) { R (($uG / $tG) * 100) 1 } else { 0 }; mount = $rS } }) } catch { @() }
+$physDisks = @(Gw 'Win32_DiskDrive' | ForEach-Object { $stV = S $_.Status; @{ name = "Disk $($_.Index)"; model = S $_.Model (S $_.Caption); type = S $_.MediaType 'Disk'; bus = S $_.InterfaceType 'Storage'; size_gb = R ($_.Size / 1GB) 1; health = $(if (-not $stV -or $stV -eq 'OK') { 'Healthy' } else { $stV }); children = @() } })
+$volumes = @(); try { $volumes = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.TotalSize -gt 0 } | ForEach-Object { $tG = R ($_.TotalSize / 1GB) 2; $fG = R ($_.AvailableFreeSpace / 1GB) 2; $uG = R ([math]::Max(0, $tG - $fG)) 2; $rS = S $_.Name; @{ device = $rS.TrimEnd('\'); label = S $_.VolumeLabel; fstype = S $_.DriveFormat; total_gb = $tG; used_gb = $uG; free_gb = $fG; used_pct = $(if ($tG -gt 0) { R (($uG / $tG) * 100) 1 } else { 0 }); mount = $rS } }) } catch {}
 $shares = @(); $shReg = Get-Item "$ccs\Services\LanmanServer\Shares" -EA 0
 if ($shReg) { foreach ($vn in $shReg.GetValueNames()) { if ($vn -and $vn -notlike '*$') { $pV = ''; $dV = ''; foreach ($ln in @($shReg.GetValue($vn))) { if ($ln -like 'Path=*') { $pV = $ln.Substring(5) } elseif ($ln -like 'Remark=*') { $dV = $ln.Substring(7) } }; $shares += @{ name = "$vn"; path = $pV; description = $dV } } } }
 
-# 7. Сетевые адаптеры и порты
+# 7. Сеть и порты
 $netIfaces = @()
 try {
   foreach ($ni in @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.NetworkInterfaceType -ne 'Loopback' })) {
@@ -141,7 +144,7 @@ foreach ($nln in @(netstat.exe -ano -p tcp 2>$null)) {
   }
 }
 
-# 8-9. Службы, процессы и диагностика («где ошибка»)
+# 8. Службы и ошибки
 $skipSvcs = 'sppsvc|MapsBroker|RemoteRegistry|TrustedInstaller|CDPSvc|edgeupdate|edgeupdatem|MicrosoftEdgeElevationService|gupdate|gupdatem|WbioSrvc|ShellHWDetection|SysMain|DoSvc|StateRepository|tiledatamodelsvc|cbdhsvc|OneSyncSvc|AJRouter|dmwappushservice|wuauserv|UsoSvc|GISvc|iaStorDataMgrSvc' -split '\|'
 $svcs = @(); $diagnostics = @()
 $allSvcs | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } | ForEach-Object {
@@ -201,7 +204,9 @@ if ($dnsSvc) {
       $zn = S $_.PSChildName
       if ($zn -and -not $seenZ.ContainsKey($zn) -and $zn -notin @('0.in-addr.arpa','127.in-addr.arpa','255.in-addr.arpa','TrustAnchors','..Cache')) {
         $seenZ[$zn] = $true; $zp = Get-ItemProperty $_.PSPath -EA 0
-        $domainServices.dns_zones += @{ name = $zn; type = switch ($zp.Type) { 1 {'Primary'} 2 {'Secondary'} 3 {'Stub'} 4 {'Forwarder'} default {'AD-Primary'} } }
+        $zt = if ($null -ne $zp.Type) { [int]$zp.Type } else { 0 }
+        $zType = if ($zt -eq 1) {'Primary'} elseif ($zt -eq 2) {'Secondary'} elseif ($zt -eq 3) {'Stub'} elseif ($zt -eq 4) {'Forwarder'} else {'AD-Primary'}
+        $domainServices.dns_zones += @{ name = $zn; type = $zType }
       }
     }
   }
@@ -213,7 +218,13 @@ if ($roles.Count -le 3) {
 }
 if ($hyperv.enabled) {
   if ($hyperv.switches.Count -eq 0) { $hyperv.switches = @(Gw 'Msvm_VirtualEthernetSwitch' 'root\virtualization\v2' | ForEach-Object { @{ name = S $_.ElementName; type = 'vSwitch'; adapter = S $_.Description; allow_mgmt_os = $true } }) }
-  if ($hyperv.vms.Count -eq 0) { $hyperv.vms = @(Gw 'Msvm_ComputerSystem' 'root\virtualization\v2' | Where-Object { $_.Name -ne $hName -and $null -ne $_.ProcessID } | ForEach-Object { @{ name = S $_.ElementName; id = S $_.Name; state = (switch ([int]$_.EnabledState) { 2 {'Running'} 3 {'Off'} 32768 {'Paused'} default {'Saved'} }); status = 'Operating normally'; generation = 2; cpu_count = 1; memory_assigned_mb = 0; memory_startup_mb = 0; disks = @(); nics = @(); checkpoints = @(); integration_services = @() } }) }
+  if ($hyperv.vms.Count -eq 0) {
+    $hyperv.vms = @(Gw 'Msvm_ComputerSystem' 'root\virtualization\v2' | Where-Object { $_.Name -ne $hName -and $null -ne $_.ProcessID } | ForEach-Object {
+      $es = if ($null -ne $_.EnabledState) { [int]$_.EnabledState } else { 0 }
+      $stM = if ($es -eq 2) {'Running'} elseif ($es -eq 3) {'Off'} elseif ($es -eq 32768) {'Paused'} else {'Saved'}
+      @{ name = S $_.ElementName; id = S $_.Name; state = $stM; status = 'Operating normally'; generation = 2; cpu_count = 1; memory_assigned_mb = 0; memory_startup_mb = 0; disks = @(); nics = @(); checkpoints = @(); integration_services = @() }
+    })
+  }
 }
 function QAd($flt, $lim, [string[]]$prp) {
   $s = New-Object DirectoryServices.DirectorySearcher($flt); $s.PageSize = 500; $s.SizeLimit = $lim
@@ -349,26 +360,46 @@ def encode_powershell_command(script: str) -> str:
 # ---------------------------------------------------------------------------
 
 LINUX_SH_COLLECTOR_SCRIPT = r"""
-export LC_ALL=C PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export LC_ALL=C PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+OS_KERNEL_NAME=$(uname -s 2>/dev/null || echo "Linux")
 
 echo "===SECTION:OS==="
-if [ -f /etc/os-release ]; then cat /etc/os-release; fi
+if [ -f /etc/os-release ]; then
+  cat /etc/os-release
+elif [ "$OS_KERNEL_NAME" = "Darwin" ] && command -v sw_vers >/dev/null 2>&1; then
+  SW_N=$(sw_vers -productName 2>/dev/null || echo "macOS")
+  SW_V=$(sw_vers -productVersion 2>/dev/null || echo "")
+  SW_B=$(sw_vers -buildVersion 2>/dev/null || echo "")
+  echo "NAME=\"$SW_N\""
+  echo "VERSION_ID=\"$SW_V\""
+  echo "PRETTY_NAME=\"$SW_N $SW_V ($SW_B)\""
+  echo "ID=\"macos\""
+fi
 echo "---UNAME---"
-uname -srmo 2>/dev/null || uname -a 2>/dev/null
+uname -srm 2>/dev/null || uname -a 2>/dev/null
 echo "---HOST---"
 hostname 2>/dev/null || cat /etc/hostname 2>/dev/null
 echo "---UPTIME---"
-cat /proc/uptime 2>/dev/null || uptime 2>/dev/null
+if [ -f /proc/uptime ]; then
+  cat /proc/uptime 2>/dev/null
+elif [ "$OS_KERNEL_NAME" = "Darwin" ]; then
+  BT=$(sysctl -n kern.boottime 2>/dev/null | awk -F'[=,]' '{gsub(/[^0-9]/,"",$2); print $2; exit}')
+  NOW_S=$(date +%s 2>/dev/null)
+  if [ -n "$BT" ] && [ -n "$NOW_S" ]; then echo "$((NOW_S - BT))"; fi
+else
+  uptime 2>/dev/null
+fi
 echo "---LOAD---"
-cat /proc/loadavg 2>/dev/null
+cat /proc/loadavg 2>/dev/null || (sysctl -n vm.loadavg 2>/dev/null | tr -d '{}')
 echo "---VIRT---"
 systemd-detect-virt 2>/dev/null || (grep -qi hypervisor /proc/cpuinfo 2>/dev/null && echo "vm" || echo "none")
 echo "---NESTED---"
-grep -E -o '(vmx|svm)' /proc/cpuinfo 2>/dev/null | head -n 1
+grep -E -o '(vmx|svm)' /proc/cpuinfo 2>/dev/null | head -n 1 || ([ "$OS_KERNEL_NAME" = "Darwin" ] && sysctl -n kern.hv_support 2>/dev/null | grep -q '^1$' && echo "hv")
 echo "---INIT---"
 if [ -d /run/systemd/system ]; then echo "systemd"
 elif command -v rc-status >/dev/null 2>&1; then echo "openrc"
-elif [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then echo "freebsd-rc"
+elif [ "$OS_KERNEL_NAME" = "Darwin" ]; then echo "launchd"
+elif [ "$OS_KERNEL_NAME" = "FreeBSD" ]; then echo "freebsd-rc"
 else ps -p 1 -o comm= 2>/dev/null || echo "init"; fi
 echo "---PKGS---"
 if command -v dpkg-query >/dev/null 2>&1; then echo "deb:$(dpkg-query -f '.\n' -W 2>/dev/null | wc -l | tr -d ' ')"
@@ -376,22 +407,68 @@ elif command -v rpm >/dev/null 2>&1; then echo "rpm:$(rpm -qa 2>/dev/null | wc -
 elif command -v apk >/dev/null 2>&1; then echo "apk:$(apk info 2>/dev/null | wc -l | tr -d ' ')"
 elif command -v pacman >/dev/null 2>&1; then echo "pacman:$(pacman -Qq 2>/dev/null | wc -l | tr -d ' ')"
 elif command -v pkg >/dev/null 2>&1; then echo "pkg:$(pkg info 2>/dev/null | wc -l | tr -d ' ')"
+elif command -v brew >/dev/null 2>&1; then echo "brew:$(brew list --formula -1 2>/dev/null | wc -l | tr -d ' ')"
 fi
 
 echo "===SECTION:CPU_MEM==="
-grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2-
+CPU_BRAND=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2-)
+if [ -z "$CPU_BRAND" ] && [ "$OS_KERNEL_NAME" = "Darwin" ]; then
+  CPU_BRAND=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
+  [ -z "$CPU_BRAND" ] && CPU_BRAND="Apple Silicon ($(uname -m 2>/dev/null))"
+fi
+echo "$CPU_BRAND"
 echo "---CORES---"
-nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1
+CORES_CNT=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
+echo "$CORES_CNT"
 echo "---FREE---"
-free -m 2>/dev/null
+if command -v free >/dev/null 2>&1; then
+  free -m 2>/dev/null
+elif [ "$OS_KERNEL_NAME" = "Darwin" ]; then
+  MEM_B=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+  TOT_MB=$((MEM_B / 1048576))
+  USED_MB=$(vm_stat 2>/dev/null | awk '
+    /page size of/ { for(i=1;i<=NF;i++) if($i ~ /^[0-9]+$/) ps=$i }
+    /^Pages active:/ { gsub(/\./,"",$3); a=$3 }
+    /^Pages wired down:/ { gsub(/\./,"",$4); w=$4 }
+    /^Pages occupied by compressor:/ { gsub(/\./,"",$5); c=$5 }
+    END { if(ps<=0) ps=4096; printf "%d", ((a+w+c)*ps)/1048576 }
+  ')
+  echo "Mem: $TOT_MB ${USED_MB:-0}"
+fi
 echo "---VMSTAT---"
-vmstat 1 2 2>/dev/null | tail -n 1
+if command -v vmstat >/dev/null 2>&1; then
+  vmstat 1 2 2>/dev/null | tail -n 1
+elif [ "$OS_KERNEL_NAME" = "Darwin" ]; then
+  ps -A -o %cpu= 2>/dev/null | awk -v c="${CORES_CNT:-1}" '{s+=$1} END {if(c<1)c=1; p=s/c; if(p>100)p=100; printf "MAC_CPU|%.1f\n", p}'
+fi
 
 echo "===SECTION:LSBLK==="
-lsblk -P -b -o NAME,KNAME,PKNAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null
+if command -v lsblk >/dev/null 2>&1; then
+  lsblk -P -b -o NAME,KNAME,PKNAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null
+elif [ "$OS_KERNEL_NAME" = "Darwin" ] && command -v diskutil >/dev/null 2>&1; then
+  D_INFO=$(diskutil info / 2>/dev/null)
+  D_WHOLE=$(printf '%s\n' "$D_INFO" | awk -F': *' '/Part of Whole:/ {print $2; exit}')
+  D_BYTES=$(printf '%s\n' "$D_INFO" | sed -n 's/.*Container Total Space:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n 1)
+  [ -z "$D_BYTES" ] && D_BYTES=$(printf '%s\n' "$D_INFO" | sed -n 's/.*Disk Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n 1)
+  D_MOD=$(diskutil info "${D_WHOLE:-disk0}" 2>/dev/null | awk -F': *' '/Device \/ Media Name:/ {print $2; exit}')
+  echo "NAME=\"${D_WHOLE:-disk0}\" KNAME=\"${D_WHOLE:-disk0}\" PKNAME=\"\" SIZE=\"${D_BYTES:-0}\" TYPE=\"disk\" FSTYPE=\"apfs\" MOUNTPOINT=\"/\" MODEL=\"${D_MOD:-Apple SSD}\""
+fi
 
 echo "===SECTION:DF==="
-df -PTm 2>/dev/null | tail -n +2
+if [ "$OS_KERNEL_NAME" != "Darwin" ] && df -PTm >/dev/null 2>&1; then
+  df -PTm 2>/dev/null | tail -n +2
+else
+  df -kP 2>/dev/null | tail -n +2 | awk '
+    $1 ~ /^\/dev\// && $6 !~ /^\/System\/Volumes\// && $6 !~ /^\/private\/var\/vm/ && $6 != "/Volumes/Recovery" {
+      tot_m = int($2 / 1024); avail_m = int($4 / 1024);
+      used_m = ($6 == "/") ? (tot_m - avail_m) : int($3 / 1024);
+      if (tot_m > 0) {
+        pct = int((used_m * 100) / tot_m);
+        printf "%s apfs %d %d %d %d%% %s\n", $1, tot_m, used_m, avail_m, pct, $6
+      }
+    }
+  '
+fi
 
 echo "===SECTION:STORAGE_POOLS==="
 if command -v vgs >/dev/null 2>&1; then
@@ -414,12 +491,16 @@ done
 echo "---ROUTES---"
 if command -v ip >/dev/null 2>&1; then
   ip -4 route show default 2>/dev/null | head -n 4 | sed 's/^/DEFROUTE|/'
+elif [ "$OS_KERNEL_NAME" = "Darwin" ]; then
+  route -n get default 2>/dev/null | awk '/gateway:/{gw=$2} /interface:/{dv=$2} END{if(gw && dv) print "DEFROUTE|default via " gw " dev " dv}'
 fi
-awk '/^nameserver[[:space:]]+/ {print "DNS|" $2}' /etc/resolv.conf 2>/dev/null | head -n 6
+(awk '/^nameserver[[:space:]]+/ {print "DNS|" $2}' /etc/resolv.conf 2>/dev/null; ([ "$OS_KERNEL_NAME" = "Darwin" ] && scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\][[:space:]]*:/ {print "DNS|" $3}')) | head -n 6
 
 echo "===SECTION:PORTS==="
 if command -v ss >/dev/null 2>&1; then
   ss -tulnpH 2>/dev/null | head -n 60
+elif [ "$OS_KERNEL_NAME" = "Darwin" ] && command -v lsof >/dev/null 2>&1; then
+  lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print "LSOF|" $1 "|" $2 "|" $9}' | head -n 60
 elif command -v netstat >/dev/null 2>&1; then
   netstat -tulnp 2>/dev/null | head -n 60
 fi
@@ -430,6 +511,11 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | sed 's/^[●*[:space:]]*//' | head -n 65
 elif command -v rc-status >/dev/null 2>&1; then
   rc-status -a 2>/dev/null | grep -E 'started|crashed|stopped' | head -n 55
+elif [ "$OS_KERNEL_NAME" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; then
+  launchctl list 2>/dev/null | awk 'NR>1 && $3 !~ /^application\./ && $3 !~ /^\[0x/ {
+    if ($1 != "-") { print "LAUNCHD|" $3 "|running|" $1 "|0" }
+    else if ($2 != "0" && $2 != "-9" && $2 != "-15" && $3 !~ /^com\.apple\./) { print "LAUNCHD|" $3 "|failed|0|" $2 }
+  }' | head -n 65
 fi
 
 echo "===SECTION:CONTAINERS==="
@@ -461,7 +547,11 @@ elif command -v k3s >/dev/null 2>&1; then
 fi
 
 echo "===SECTION:PROCS==="
-ps aux --sort=-%mem 2>/dev/null | head -n 16 || ps aux 2>/dev/null | head -n 16
+if [ "$OS_KERNEL_NAME" = "Darwin" ]; then
+  ps aux -m 2>/dev/null | head -n 16
+else
+  ps aux --sort=-%mem 2>/dev/null | head -n 16 || ps aux 2>/dev/null | head -n 16
+fi
 
 echo "===SECTION:TECH==="
 for bin in nginx apache2 httpd caddy postgres mysqld mariadbd redis-server node python3 php docker kubectl k3s qemu-system-x86_64 pveproxy zfs wg smbd exportfs; do
@@ -565,7 +655,12 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
 
     cpu_usage_pct = 0.0
     vmstat_ln = (cm_map.get("VMSTAT") or "").strip()
-    if vmstat_ln:
+    if vmstat_ln.startswith("MAC_CPU|"):
+        try:
+            cpu_usage_pct = round(max(0.0, min(100.0, float(vmstat_ln.split("|", 1)[1].strip()))), 1)
+        except ValueError:
+            pass
+    elif vmstat_ln:
         vcols = vmstat_ln.split()
         if len(vcols) >= 15:
             try:
@@ -708,32 +803,118 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
                 "gateways": default_gws_by_if.get(mp[0], []),
                 "dns_servers": list(global_dns_list) if default_gws_by_if.get(mp[0]) else [],
             }
+    cur_ifconfig_if = ""
+    skip_bsd_if_prefixes = ("lo", "gif", "stf", "awdl", "llw", "anpi", "XHC", "ap1", "pktap")
     for ln in addr_part.splitlines():
-        # Формат `ip -o addr`: "2: eth0    inet 172.20.0.14/16 brd ... scope global eth0\..."
+        # 1) Формат `ip -o addr`: "2: eth0    inet 172.20.0.14/16 brd ... scope global eth0\..."
         m = re.match(r"^\d+:\s+([^\s:@]+)(?:@\S+)?\s+(inet6?)\s+([^\s]+)", ln)
-        if not m:
+        if m:
+            ifname, _fam, cidr = m.group(1), m.group(2), m.group(3)
+            if ifname == "lo" or cidr.startswith("fe80:"):
+                continue
+            ent = ifaces_map.setdefault(
+                ifname,
+                {
+                    "name": ifname,
+                    "state": "up",
+                    "mac": "",
+                    "ips": [],
+                    "gateways": default_gws_by_if.get(ifname, []),
+                    "dns_servers": list(global_dns_list) if default_gws_by_if.get(ifname) else [],
+                },
+            )
+            if cidr not in ent["ips"]:
+                ent["ips"].append(cidr)
             continue
-        ifname, fam, cidr = m.group(1), m.group(2), m.group(3)
-        if ifname == "lo" or cidr.startswith("fe80:"):
-            continue
-        ent = ifaces_map.setdefault(
-            ifname,
-            {
-                "name": ifname,
-                "state": "up",
-                "mac": "",
-                "ips": [],
-                "gateways": default_gws_by_if.get(ifname, []),
-                "dns_servers": list(global_dns_list) if default_gws_by_if.get(ifname) else [],
-            },
-        )
-        if cidr not in ent["ips"]:
-            ent["ips"].append(cidr)
 
-    # 7. Listening Ports (ss -tulnpH)
+        # 2) Формат `ifconfig` (macOS / BSD / BusyBox): "en0: flags=8863<UP,BROADCAST,...> mtu 1500"
+        m_hdr = re.match(r"^([a-zA-Z0-9_.-]+):\s+flags=\d+<([^>]*)>", ln)
+        if m_hdr:
+            if_cand = m_hdr.group(1)
+            flags_str = m_hdr.group(2).upper()
+            if if_cand.startswith(skip_bsd_if_prefixes):
+                cur_ifconfig_if = ""
+                continue
+            cur_ifconfig_if = if_cand
+            ifaces_map.setdefault(
+                cur_ifconfig_if,
+                {
+                    "name": cur_ifconfig_if,
+                    "state": "up" if "UP" in flags_str.split(",") else "down",
+                    "mac": "",
+                    "ips": [],
+                    "gateways": default_gws_by_if.get(cur_ifconfig_if, []),
+                    "dns_servers": list(global_dns_list) if default_gws_by_if.get(cur_ifconfig_if) else [],
+                },
+            )
+            continue
+
+        if cur_ifconfig_if and cur_ifconfig_if in ifaces_map:
+            s_ln = ln.strip()
+            if s_ln.startswith("ether "):
+                mac_v = s_ln.split()[1] if len(s_ln.split()) >= 2 else ""
+                if mac_v and mac_v != "00:00:00:00:00:00":
+                    ifaces_map[cur_ifconfig_if]["mac"] = mac_v
+            elif s_ln.startswith("status:"):
+                st_v = s_ln.split(":", 1)[1].strip().lower()
+                if st_v == "inactive":
+                    ifaces_map[cur_ifconfig_if]["state"] = "down"
+                elif st_v == "active":
+                    ifaces_map[cur_ifconfig_if]["state"] = "up"
+            elif s_ln.startswith("inet "):
+                itoks = s_ln.split()
+                if len(itoks) >= 2:
+                    ip_v = itoks[1].replace("addr:", "")
+                    if not ip_v.startswith(("127.", "169.254.")):
+                        prefix_len = 24
+                        if "netmask" in itoks:
+                            nidx = itoks.index("netmask")
+                            if nidx + 1 < len(itoks):
+                                nm_raw = itoks[nidx + 1]
+                                if nm_raw.startswith("0x"):
+                                    try:
+                                        prefix_len = bin(int(nm_raw, 16)).count("1")
+                                    except ValueError:
+                                        prefix_len = 24
+                        cidr_v = ip_v if "/" in ip_v else f"{ip_v}/{prefix_len}"
+                        if cidr_v not in ifaces_map[cur_ifconfig_if]["ips"]:
+                            ifaces_map[cur_ifconfig_if]["ips"].append(cidr_v)
+
+    # Оставляем на macOS/BSD только активные адаптеры с IP или физические с default gateway
+    if any(k.startswith("en") for k in ifaces_map):
+        ifaces_map = {
+            k: v for k, v in ifaces_map.items()
+            if v.get("ips") or v.get("gateways")
+        }
+
+    # 7. Listening Ports (ss -tulnpH / macOS lsof / netstat)
     listening_ports = []
     seen_ports = set()
     for ln in sec.get("PORTS", "").splitlines():
+        if ln.startswith("LSOF|"):
+            lparts = ln.split("|")
+            if len(lparts) >= 4:
+                proc_name = lparts[1].replace("\\x20", " ").strip()
+                pid_val = int(lparts[2]) if lparts[2].isdigit() else 0
+                ep = lparts[3].strip()
+                if "->" in ep:
+                    ep = ep.split("->", 1)[0]
+                if ":" in ep:
+                    addr_s, port_s = ep.rsplit(":", 1)
+                    if port_s.isdigit():
+                        port_num = int(port_s)
+                        addr_clean = "0.0.0.0" if addr_s == "*" else addr_s.strip("[]")
+                        dedup = ("tcp", addr_clean, port_num)
+                        if dedup not in seen_ports:
+                            seen_ports.add(dedup)
+                            listening_ports.append({
+                                "proto": "tcp",
+                                "address": addr_clean,
+                                "port": port_num,
+                                "pid": pid_val,
+                                "process": proc_name,
+                            })
+            continue
         cols = ln.split()
         if len(cols) < 5:
             continue
@@ -769,7 +950,28 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
         ln_s = ln.strip().lstrip("●*").strip()
         if not ln_s:
             continue
-        if "[ started ]" in ln_s or "[  started  ]" in ln_s:
+        if ln_s.startswith("LAUNCHD|"):
+            lparts = ln_s.split("|")
+            if len(lparts) >= 5:
+                lbl = lparts[1].strip()
+                st_l = lparts[2].strip().lower()
+                pid_l = int(lparts[3]) if lparts[3].isdigit() else 0
+                ex_l = lparts[4].strip()
+                if lbl and lbl not in seen_svc_names:
+                    seen_svc_names.add(lbl)
+                    short_disp = lbl.split(".")[-1] if lbl.startswith(("com.apple.", "homebrew.mxcl.")) else lbl
+                    sv_obj: dict[str, Any] = {
+                        "name": short_disp,
+                        "display_name": lbl,
+                        "status": "failed" if st_l == "failed" else "running",
+                        "pid": pid_l,
+                        "description": "macOS launchd service",
+                    }
+                    if st_l == "failed":
+                        sv_obj["error"] = f"Служба launchd завершилась с кодом {ex_l}"
+                        sv_obj["fix_hint"] = f"launchctl list | grep {lbl}"
+                    services.append(sv_obj)
+        elif "[ started ]" in ln_s or "[  started  ]" in ln_s:
             sname = ln_s.split("[")[0].strip()
             if sname and sname not in seen_svc_names:
                 seen_svc_names.add(sname)
@@ -888,12 +1090,17 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
     for ln in proc_lines[1:16]:
         pcols = ln.split(None, 10)
         if len(pcols) >= 11:
+            rss_mb = round(int(pcols[5]) / 1024.0, 1) if pcols[5].isdigit() else 0.0
+            cmd_full = pcols[10][:120]
+            bin_name = cmd_full.split()[0].split("/")[-1] if cmd_full else ""
             processes.append({
                 "user": pcols[0],
                 "pid": pcols[1],
+                "name": bin_name,
                 "cpu": pcols[2],
                 "mem_pct": pcols[3],
-                "command": pcols[10][:120],
+                "mem_mb": rss_mb,
+                "command": cmd_full,
             })
 
     # 13. Detected Tech Stack Roles
@@ -3669,7 +3876,7 @@ collect_once() {{
 }}
 
 check_remote_refresh() {{
-  MID=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || hostname 2>/dev/null || echo "host")
+  MID=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || (ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{{print $4}}') || hostname 2>/dev/null || echo "host")
   for PU in {sh_poll_urls}; do
     if command -v curl >/dev/null 2>&1; then
       P_OUT=$(curl -fsSLk --connect-timeout 3 "${{PU}}&machine_id=${{MID}}" 2>/dev/null) || continue
@@ -3758,6 +3965,48 @@ EOF
   echo "  [ГОТОВО] Фоновая служба byteburners-agent.service установлена и запущена!"
   echo "   - Сервер сам отправляет данные каждые ${{LOOP_SEC}} сек (работает в фоне и после перезагрузки)"
   echo "   - Менять интервал (15 / 30 / 60 сек или пауза) можно прямо в веб-панели!"
+  echo ""
+elif [ "$INSTALL_SVC" = "1" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "$(id -u)" = "0" ]; then
+  collect_once
+  mkdir -p /usr/local/bin
+  cat "$0" > /usr/local/bin/byteburners-agent.sh 2>/dev/null || true
+  if [ ! -s /usr/local/bin/byteburners-agent.sh ] || ! grep -q "parse_json_int" /usr/local/bin/byteburners-agent.sh 2>/dev/null; then
+    curl -fsSLk "{base_candidates[0]}/api/data-explorer/agent/install.sh?{qs}&loop={eff_loop}&service=1" > /usr/local/bin/byteburners-agent.sh
+  fi
+  chmod +x /usr/local/bin/byteburners-agent.sh
+  PLIST_PATH="/Library/LaunchDaemons/ru.byteburners.agent.plist"
+  launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
+  cat <<'EOF' > "$PLIST_PATH"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ru.byteburners.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>/usr/local/bin/byteburners-agent.sh</string>
+    <string>--worker</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/byteburners-agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/byteburners-agent.log</string>
+</dict>
+</plist>
+EOF
+  chmod 644 "$PLIST_PATH"
+  launchctl load -w "$PLIST_PATH" >/dev/null 2>&1 || true
+  echo ""
+  echo "  [ГОТОВО] Фоновая служба macOS (ru.byteburners.agent) установлена и запущена!"
+  echo "   - Mac сам отправляет данные каждые ${{LOOP_SEC}} сек (работает в фоне и после перезагрузки)"
+  echo "   - Менять интервал (15 / 30 / 60 сек или пауза) можно прямо в веб-панели!"
+  echo "   - Окно Терминала теперь можно спокойно закрыть."
   echo ""
 elif [ "$INSTALL_SVC" = "1" ]; then
   AGENT_MODE="loop"

@@ -1147,5 +1147,108 @@ def test_panel_dynamic_agent_interval_control_and_short_script_urls(explorer_db,
     assert poll0["interval_seconds"] == 0
 
 
+def test_windows_ps51_parser_safety_and_macos_darwin_full_telemetry():
+    """Регрессионный тест:
+    1) В сгенерированном install.ps1 отсутствуют конструкции (switch ...), (if ...), = switch, = try,
+       которые вызывают ParseException в Windows PowerShell 5.1;
+    2) Вывод macOS (Darwin: sw_vers, sysctl, vm_stat, df -kP apfs, ifconfig, lsof, launchctl)
+       разбирается в полный слепок с CPU, ОЗУ, диском, IP, портами, службами и процессами.
+    """
+    from app.services.data_explorer import (
+        build_linux_agent_script,
+        build_windows_agent_script,
+        normalize_guest_snapshot,
+        parse_linux_collector_output,
+    )
+
+    ps1 = build_windows_agent_script("https://home.merch-tu.ru", "agk_ps51", loop_seconds=30, install_service=True)
+    assert all(ord(c) < 128 for c in ps1)
+    inner_ps = base64.b64decode("".join(re.findall(r"'([A-Za-z0-9+/=]+)'", ps1))).decode("utf-8")
+    for idx, line in enumerate(inner_ps.splitlines(), 1):
+        assert not re.search(r"(?<!\$)\(\s*(if|switch|foreach|for|while|try)\b", line), f"PS 5.1 paren statement at line {idx}: {line}"
+        assert not re.search(r"=\s*(switch|try|foreach|for|while)\b", line), f"PS 5.1 assign statement at line {idx}: {line}"
+
+    sh_mac = build_linux_agent_script("https://home.merch-tu.ru", "agk_mac", loop_seconds=30, install_service=True)
+    assert "ru.byteburners.agent.plist" in sh_mac
+
+    sample_macos_raw = """===SECTION:OS===
+NAME="macOS"
+VERSION_ID="15.3.1"
+PRETTY_NAME="macOS 15.3.1 (24D70)"
+ID="macos"
+---UNAME---
+Darwin 24.3.0 arm64
+---HOST---
+MacBook-Pro.local
+---UPTIME---
+86400
+---LOAD---
+1.85 1.62 1.40
+---VIRT---
+none
+---NESTED---
+hv
+---INIT---
+launchd
+---PKGS---
+brew:42
+===SECTION:CPU_MEM===
+Apple M3 Pro
+---CORES---
+12
+---FREE---
+Mem: 16384 9820
+---VMSTAT---
+MAC_CPU|18.4
+===SECTION:LSBLK===
+NAME="disk3" KNAME="disk3" PKNAME="" SIZE="500107862016" TYPE="disk" FSTYPE="apfs" MOUNTPOINT="/" MODEL="APPLE SSD AP0512Z"
+===SECTION:DF===
+/dev/disk3s1s1 apfs 476940 198400 278540 41% /
+===SECTION:NET===
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	ether aa:bb:cc:11:22:33
+	inet 192.168.1.45 netmask 0xffffff00 broadcast 192.168.1.255
+	status: active
+---MACS---
+---ROUTES---
+DEFROUTE|default via 192.168.1.1 dev en0
+DNS|1.1.1.1
+===SECTION:PORTS===
+LSOF|node|4310|*:3000
+LSOF|postgres|1920|127.0.0.1:5432
+===SECTION:SERVICES===
+LAUNCHD|homebrew.mxcl.postgresql|running|1920|0
+LAUNCHD|com.company.broken-agent|failed|0|78
+===SECTION:PROCS===
+USER               PID  %CPU %MEM      VSZ    RSS   TT  STAT STARTED      TIME COMMAND
+admin             4310  12.4  3.1 41002000 512000   ??  S    10:00AM   1:12.00 /opt/homebrew/bin/node server.js
+===SECTION:TECH===
+node
+postgres
+python3
+===SECTION:DIAG===
+MACHINE_ID|MAC-IOPLATFORM-UUID-001
+AGENT_META|30|service
+"""
+    snap = normalize_guest_snapshot(parse_linux_collector_output(sample_macos_raw))
+    assert snap["os_info"]["os_name"] == "macOS 15.3.1 (24D70)"
+    assert snap["os_info"]["cpu_model"] == "Apple M3 Pro"
+    assert snap["os_info"]["cpu_cores"] == 12
+    assert snap["os_info"]["cpu_usage_pct"] == 18.4
+    assert snap["os_info"]["ram_total_mb"] == 16384
+    assert snap["os_info"]["ram_used_mb"] == 9820
+    assert len(snap["block_devices"]) == 1 and snap["block_devices"][0]["model"] == "APPLE SSD AP0512Z"
+    assert len(snap["filesystems"]) == 1 and snap["filesystems"][0]["total_gb"] > 450
+    assert snap["guest_interfaces"][0]["name"] == "en0"
+    assert "192.168.1.45/24" in snap["guest_interfaces"][0]["ips"]
+    assert snap["guest_interfaces"][0]["gateways"] == ["192.168.1.1"]
+    assert {p["port"] for p in snap["listening_ports"]} == {3000, 5432}
+    assert snap["services_summary"]["failed"] == 1
+    assert snap["processes"][0]["mem_mb"] == 500.0
+
+
+
 
 

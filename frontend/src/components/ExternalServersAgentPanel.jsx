@@ -465,7 +465,7 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
                 className={`explorer-seg-tab ${scriptOs === 'linux' ? 'active' : ''}`}
                 onClick={() => setScriptOs('linux')}
               >
-                <Server size={16} /> Linux / Ubuntu / Proxmox
+                <Server size={16} /> Linux / macOS / Proxmox
               </button>
             </div>
           </div>
@@ -565,7 +565,7 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
                   <span>
                     {scriptOs === 'windows'
                       ? 'Откройте PowerShell от имени Администратора на другом ПК и вставьте команду'
-                      : 'Откройте терминал на Linux-сервере и выполните команду'}
+                      : 'Откройте Терминал на Mac или Linux-сервере и выполните команду'}
                   </span>
                 </div>
 

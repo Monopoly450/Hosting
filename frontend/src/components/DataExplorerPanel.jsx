@@ -37,6 +37,8 @@ const OS_BADGE_META = {
   alpine: { label: 'Alpine Linux', color: '#2563eb', bg: 'rgba(37, 99, 235, 0.12)' },
   proxmox: { label: 'Proxmox VE', color: '#ea580c', bg: 'rgba(234, 88, 12, 0.14)' },
   truenas: { label: 'TrueNAS / ZFS', color: '#0891b2', bg: 'rgba(8, 145, 178, 0.12)' },
+  macos: { label: 'macOS', color: '#6366f1', bg: 'rgba(99, 102, 241, 0.12)' },
+  darwin: { label: 'macOS', color: '#6366f1', bg: 'rgba(99, 102, 241, 0.12)' },
   linux: { label: 'Linux', color: '#10b981', bg: 'rgba(16, 185, 129, 0.12)' },
 };
 
