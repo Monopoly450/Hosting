@@ -15,6 +15,7 @@ export default function DomainsPanel() {
     const [showAdd, setShowAdd] = useState(false);
     const [busy, setBusy] = useState(false);
     const [verifying, setVerifying] = useState(null);
+    const [retryingSsl, setRetryingSsl] = useState('');
     const [copied, setCopied] = useState('');
 
     // Форма. Цель — ОДНО поле вида "vm:12" / "deployment:3": раньше их было
@@ -62,12 +63,16 @@ export default function DomainsPanel() {
 
     useEffect(() => { fetchAll(); }, []);
 
-    // Пока хоть один домен ещё не получил подтверждённый DNS и готовый
-    // SSL-сертификат Let's Encrypt, обновляемся автоматически каждые 10 секунд.
-    const pending = domains.some(d => !(d.dns_ok && d.ownership_ok && d.ssl_ok) && d.ssl_status !== 'error');
+    // Пока хоть один клиентский или служебный домен ещё не получил подтверждённый
+    // DNS и готовый SSL-сертификат Let's Encrypt, обновляемся автоматически.
+    const pendingClient = domains.some(d => !(d.dns_ok && d.ownership_ok && d.ssl_ok) && d.ssl_status !== 'error');
+    const pendingSystem = Boolean(status?.has_dns_token) && (status?.system_services || []).some(
+        s => s.domain && !s.ssl_ok && s.ssl_status !== 'error'
+    );
+    const pending = pendingClient || pendingSystem;
     useEffect(() => {
         if (!pending) return;
-        const t = setInterval(fetchAll, 10000);
+        const t = setInterval(fetchAll, 8000);
         return () => clearInterval(t);
     }, [pending]);
 
@@ -151,6 +156,36 @@ export default function DomainsPanel() {
             alert(data.applied ? `Конфиг применён, сайтов: ${data.sites}` : `Не применён: ${data.reason}`);
             fetchAll();
         } catch (e) { alert(`Ошибка: ${e.message}`); } finally { setBusy(false); }
+    };
+
+    const retrySsl = async (domainName, domainId = null) => {
+        if (!domainName) return;
+        setRetryingSsl(domainName);
+        setSysNotice('');
+        try {
+            const res = await fetch('/api/domains/retry-ssl', {
+                method: 'POST',
+                headers: headers(),
+                body: JSON.stringify({
+                    domain: domainName,
+                    ...(domainId != null ? { domain_id: domainId } : {}),
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Не удалось перезапустить выпуск SSL');
+            if (data.ssl_status === 'error') {
+                alert(data.ssl_detail || 'Ошибка выпуска SSL');
+            } else if (data.ssl_ok) {
+                setSysNotice(`SSL-сертификат для ${domainName} активен (${data.ssl_detail || 'HTTPS готов'}).`);
+            } else {
+                setSysNotice(data.ssl_detail || `Выпуск SSL для ${domainName} перезапущен. Ожидание Let's Encrypt занимает 2–3 минуты.`);
+            }
+            await fetchAll();
+        } catch (e) {
+            alert(`Ошибка: ${e.message}`);
+        } finally {
+            setRetryingSsl('');
+        }
     };
 
     const openSystemModal = () => {
@@ -416,6 +451,7 @@ export default function DomainsPanel() {
                                         <th>Сервис хоста</th>
                                         <th>Привязанный домен</th>
                                         <th>Статус SSL / TLS</th>
+                                        {isAdmin && <th style={{ textAlign: 'right' }}></th>}
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -454,6 +490,23 @@ export default function DomainsPanel() {
                                                     </span>
                                                 )}
                                             </td>
+                                            {isAdmin && (
+                                                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                    <button
+                                                        type="button"
+                                                        className={s.ssl_status === 'error' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                                                        onClick={() => retrySsl(s.domain)}
+                                                        disabled={busy || retryingSsl === s.domain || !status?.has_dns_token}
+                                                        title="Сбросить ожидание ACME в прокси Caddy и заново запустить выпуск SSL-сертификата"
+                                                    >
+                                                        {retryingSsl === s.domain ? (
+                                                            <><span className="spinner" style={{ width: 12, height: 12 }} /> Перезапуск...</>
+                                                        ) : (
+                                                            <><RefreshCw size={14} /> Перезапустить</>
+                                                        )}
+                                                    </button>
+                                                </td>
+                                            )}
                                         </tr>
                                     ))}
                                 </tbody>
@@ -549,7 +602,18 @@ export default function DomainsPanel() {
                                             (title) — для диагностики. */}
                                     </td>
                                     <td>
-                                        <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                                        <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                                            {!d.ssl_ok && (d.ssl_status === 'error' || (d.dns_ok && d.ownership_ok)) && (
+                                                <button
+                                                    type="button"
+                                                    className={d.ssl_status === 'error' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                                                    onClick={() => retrySsl(d.domain, d.id)}
+                                                    disabled={retryingSsl === d.domain || verifying === d.id}
+                                                    title="Сбросить ожидание ACME и перезапустить выпуск SSL-сертификата"
+                                                >
+                                                    {retryingSsl === d.domain ? <span className="spinner" style={{ width: 12, height: 12 }} /> : <><RefreshCw size={14} /> Перезапустить</>}
+                                                </button>
+                                            )}
                                             <button className="btn btn-secondary btn-sm" onClick={() => verify(d.id)} disabled={verifying === d.id}>
                                                 {verifying === d.id ? <span className="spinner" /> : <><ShieldCheck size={14} /> Проверить</>}
                                             </button>

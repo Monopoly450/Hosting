@@ -123,6 +123,7 @@ export default function DeploymentsPanel() {
     const [liveVmMetrics, setLiveVmMetrics] = useState(null);
     const [loadingMetrics, setLoadingMetrics] = useState(false);
     const [redeployingId, setRedeployingId] = useState(null);
+    const [retryingSslDomain, setRetryingSslDomain] = useState('');
 
     // Форма создания
     const [name, setName] = useState('');
@@ -576,7 +577,39 @@ export default function DeploymentsPanel() {
                                             title={d.domain_ssl_error || ''}
                                         >
                                             {d.domain_ssl_status === 'error' ? (
-                                                <><AlertTriangle size={12} style={{ flexShrink: 0 }} /> <span>Ошибка выпуска SSL для <b>{d.pending_domain}</b>{d.domain_ssl_error ? `: ${d.domain_ssl_error}` : ''}</span></>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', width: '100%', justifyContent: 'space-between' }}>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                        <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                                                        <span>Ошибка выпуска SSL для <b>{d.pending_domain}</b>{d.domain_ssl_error ? `: ${d.domain_ssl_error}` : ''}</span>
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-secondary btn-sm"
+                                                        style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+                                                        disabled={retryingSslDomain === d.pending_domain}
+                                                        onClick={async (ev) => {
+                                                            ev.stopPropagation();
+                                                            setRetryingSslDomain(d.pending_domain);
+                                                            try {
+                                                                const r = await fetch('/api/domains/retry-ssl', {
+                                                                    method: 'POST',
+                                                                    headers: headers(),
+                                                                    body: JSON.stringify({ domain: d.pending_domain }),
+                                                                });
+                                                                const rj = await r.json();
+                                                                if (!r.ok) throw new Error(rj.detail || 'Ошибка перезапуска SSL');
+                                                                if (rj.ssl_status === 'error') alert(rj.ssl_detail);
+                                                                await fetchDeps();
+                                                            } catch (err) {
+                                                                alert(`Ошибка: ${err.message}`);
+                                                            } finally {
+                                                                setRetryingSslDomain('');
+                                                            }
+                                                        }}
+                                                    >
+                                                        <RefreshCw size={12} /> {retryingSslDomain === d.pending_domain ? 'Перезапуск...' : 'Перезапустить'}
+                                                    </button>
+                                                </div>
                                             ) : d.domain_ssl_status === 'issuing' ? (
                                                 <><span className="spinner" style={{ width: 11, height: 11, flexShrink: 0 }} /> <span>Домен <b>{d.pending_domain}</b>: DNS подтверждён · выпускается SSL-сертификат...</span></>
                                             ) : (

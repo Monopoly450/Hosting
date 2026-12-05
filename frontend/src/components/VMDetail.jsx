@@ -53,6 +53,7 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
   const [selectedTargetServer, setSelectedTargetServer] = useState('');
   const [migrating, setMigrating] = useState(false);
   const [boundDomains, setBoundDomains] = useState([]);
+  const [retryingSslDomain, setRetryingSslDomain] = useState('');
 
   const fetchExternalServersForMigration = async () => {
     try {
@@ -849,17 +850,57 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
                         style={{
                           fontSize: '0.72rem',
                           marginTop: '4px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          flexWrap: 'wrap',
                           color: sslReady ? 'var(--status-success)' : (sslErr ? 'var(--status-danger)' : (dnsReady ? '#60a5fa' : 'var(--text-secondary)')),
                         }}
                         title={d.ssl_error || d.last_error || ''}
                       >
-                        {sslReady
-                          ? '● SSL активен · сайт доступен по HTTPS'
-                          : sslErr
-                            ? `✕ ${d.ssl_error || 'Ошибка выпуска SSL-сертификата'}`
-                            : dnsReady
-                              ? '◐ DNS подтверждён · выпускается SSL-сертификат Let\'s Encrypt (2–3 мин)...'
-                              : '○ ожидает подтверждения DNS'}
+                        <span>
+                          {sslReady
+                            ? '● SSL активен · сайт доступен по HTTPS'
+                            : sslErr
+                              ? `✕ ${d.ssl_error || 'Ошибка выпуска SSL-сертификата'}`
+                              : dnsReady
+                                ? '◐ DNS подтверждён · выпускается SSL-сертификат Let\'s Encrypt (2–3 мин)...'
+                                : '○ ожидает подтверждения DNS'}
+                        </span>
+                        {sslErr && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ padding: '2px 8px', fontSize: '0.7rem' }}
+                            disabled={retryingSslDomain === d.domain}
+                            onClick={async () => {
+                              setRetryingSslDomain(d.domain);
+                              try {
+                                const tok = localStorage.getItem('aegis_admin_token') || '';
+                                const r = await fetch('/api/domains/retry-ssl', {
+                                  method: 'POST',
+                                  headers: { 'Authorization': `Bearer ${tok}`, 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ domain: d.domain, domain_id: d.id }),
+                                });
+                                const rj = await r.json();
+                                if (!r.ok) throw new Error(rj.detail || 'Ошибка перезапуска SSL');
+                                if (rj.ssl_status === 'error') alert(rj.ssl_detail);
+                                const dres = await fetch('/api/domains', { headers: { 'Authorization': `Bearer ${tok}` } });
+                                if (dres.ok) {
+                                  const allDoms = await dres.json();
+                                  setBoundDomains(allDoms.filter(x => x.vm_id === vm.id));
+                                }
+                              } catch (err) {
+                                alert(`Ошибка: ${err.message}`);
+                              } finally {
+                                setRetryingSslDomain('');
+                              }
+                            }}
+                          >
+                            <RefreshCw size={12} /> {retryingSslDomain === d.domain ? 'Перезапуск...' : 'Перезапустить'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

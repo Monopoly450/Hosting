@@ -1029,12 +1029,60 @@ def _humanize_acme_error(raw: str) -> str:
     return cleaned or "Сбой получения сертификата в прокси Caddy"
 
 
+_ACME_RETRY_STATE_FILE = "/tmp/aegis-acme-retry.json"
+_acme_retry_since: dict = {}
+
+
+def _record_acme_retry(domain: str, ts: Optional[float] = None) -> float:
+    """Фиксирует момент ручного перезапуска выпуска SSL для домена, чтобы старые
+    строки ошибок в логе контейнера Caddy не перекрывали новый цикл ACME."""
+    import time
+
+    needle = (domain or "").strip().lower().rstrip(".")
+    now_ts = float(ts if ts is not None else time.time())
+    if not needle:
+        return now_ts
+    _acme_retry_since[needle] = now_ts
+    try:
+        data = {}
+        if os.path.isfile(_ACME_RETRY_STATE_FILE):
+            with open(_ACME_RETRY_STATE_FILE, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    data = loaded
+        data[needle] = now_ts
+        with open(_ACME_RETRY_STATE_FILE, "w", encoding="utf-8") as wf:
+            json.dump(data, wf)
+    except Exception as err:
+        logger.debug(f"_record_acme_retry({needle}): {err}")
+    return now_ts
+
+
+def _get_acme_retry_since(domain: str) -> float:
+    needle = (domain or "").strip().lower().rstrip(".")
+    if not needle:
+        return 0.0
+    mem_ts = float(_acme_retry_since.get(needle) or 0.0)
+    file_ts = 0.0
+    try:
+        if os.path.isfile(_ACME_RETRY_STATE_FILE):
+            with open(_ACME_RETRY_STATE_FILE, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, dict) and needle in loaded:
+                    file_ts = float(loaded[needle] or 0.0)
+    except Exception:
+        file_ts = 0.0
+    return max(mem_ts, file_ts)
+
+
 def inspect_caddy_acme_status(domain: str, docker_client=None) -> tuple:
     """Читает последние логи контейнера aegis-caddy для конкретного домена и
     определяет состояние ACME: ('obtained' | 'issuing' | 'error', описание)."""
     needle = (domain or "").strip().lower()
     if not needle:
         return "error", "Некорректное доменное имя"
+
+    since_ts = _get_acme_retry_since(needle)
 
     try:
         if docker_client is None:
@@ -1052,7 +1100,13 @@ def inspect_caddy_acme_status(domain: str, docker_client=None) -> tuple:
         if c.status != "running":
             return "error", f"Ошибка выпуска SSL: прокси-контейнер aegis-caddy остановлен ({c.status})."
 
-        raw = c.logs(tail=250, stdout=True, stderr=True)
+        log_kwargs = {"tail": 250, "stdout": True, "stderr": True}
+        if since_ts > 0:
+            log_kwargs["since"] = int(since_ts)
+        try:
+            raw = c.logs(**log_kwargs)
+        except TypeError:
+            raw = c.logs(tail=250, stdout=True, stderr=True)
         text = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else str(raw)
     except Exception as err:
         logger.debug(f"inspect_caddy_acme_status({domain}): {err}")
@@ -1067,6 +1121,7 @@ def inspect_caddy_acme_status(domain: str, docker_client=None) -> tuple:
         msg = ""
         err_text = ""
         lvl = ""
+        line_ts = None
         stripped = raw_line.strip()
         if stripped.startswith("{"):
             try:
@@ -1074,10 +1129,15 @@ def inspect_caddy_acme_status(domain: str, docker_client=None) -> tuple:
                 msg = str(obj.get("msg") or "")
                 err_text = str(obj.get("error") or obj.get("problem") or "")
                 lvl = str(obj.get("level") or "").lower()
+                if obj.get("ts") is not None:
+                    line_ts = float(obj.get("ts"))
             except Exception:
                 msg = stripped
         else:
             msg = stripped
+
+        if since_ts > 0 and line_ts is not None and line_ts < since_ts:
+            continue
 
         combined = f"{msg} {err_text}".lower()
         if "certificate obtained successfully" in combined or "successfully obtained certificate" in combined:
@@ -1093,8 +1153,11 @@ def inspect_caddy_acme_status(domain: str, docker_client=None) -> tuple:
             reason = _humanize_acme_error(err_text or msg)
             latest_state = "error"
             latest_detail = f"Ошибка выпуска SSL: {reason}"
-        elif "obtaining certificate" in combined or "acquiring lock" in combined or "waiting" in combined:
-            # Новый цикл выпуска после прежней попытки или первичный старт
+        elif "obtaining certificate" in combined or "acquiring lock" in combined:
+            # Новый цикл выпуска сертификата перекрывает ошибки предыдущей попытки
+            latest_state = "issuing"
+            latest_detail = "Выпускается SSL-сертификат Let's Encrypt (ожидание распространения _acme-challenge 2–3 минуты)..."
+        elif "waiting" in combined:
             if latest_state != "error":
                 latest_state = "issuing"
                 latest_detail = "Выпускается SSL-сертификат Let's Encrypt (ожидание распространения _acme-challenge 2–3 минуты)..."
@@ -1547,4 +1610,228 @@ def sync_system_domains_dns(db) -> dict:
         "zones_imported": zones_imported,
         "records_imported": records_imported,
         "caddy": caddy_res,
+    }
+
+
+def _make_dns_provider_instance(prov_name: str, token: str):
+    from app.services import dns_api
+
+    if not token:
+        return None
+    if prov_name == "cloudflare":
+        return dns_api.CloudflareDns(token)
+    return dns_api.TimewebDns(token)
+
+
+def retry_ssl_issuance(
+    db,
+    domain: str,
+    *,
+    k8s=None,
+    docker_client=None,
+    expected_ip: Optional[str] = None,
+    async_recreate: bool = False,
+) -> dict:
+    """Принудительно перезапускает выпуск SSL-сертификата для служебного или
+    пользовательского домена:
+    1. Проверяет актуальность токена DNS-провайдера (при расхождении с БД подтягивает
+       рабочий токен из «DNS-зоны») и обновляет A-запись домена;
+    2. Очищает зависшие lock-файлы CertMagic и старый backoff через пересоздание
+       контейнера aegis-caddy (сохраняя том aegis-caddy-data с уже выпущенными
+       сертификатами соседних доменов);
+    3. Сбрасывает фильтр логов ACME для домена, чтобы статус сразу переключился
+       в режим выпуска.
+    """
+    import docker.errors
+    import shlex
+    import threading
+    from app.core.docker_client import HostDockerClient
+    from app.models.models import Domain
+    from app.services import dns_api
+
+    clean_domain = (domain or "").strip().lower().rstrip(".")
+    if not is_valid_domain(clean_domain):
+        return {
+            "ok": False,
+            "domain": clean_domain,
+            "ssl_ok": False,
+            "ssl_status": "error",
+            "ssl_detail": "Некорректное доменное имя",
+        }
+
+    sys_dom_set = {v.strip().lower().rstrip(".") for v in system_domains().values() if v}
+    is_system = clean_domain in sys_dom_set
+    dom_row = None
+    if db is not None:
+        try:
+            dom_row = db.query(Domain).filter(Domain.domain == clean_domain).first()
+        except Exception:
+            dom_row = None
+
+    target_ip = expected_ip or host_ip()
+    dns_steps = []
+    token_auth_error = None
+
+    # 1. Проверяем токен DNS (.env + резерв из БД dns_manager) и актуализируем A-запись
+    env_prov, env_tok = dns_provider()
+    eff_prov, eff_tok = dns_provider_with_db(db)
+    db_prov, db_tok = "", ""
+    if db is not None:
+        try:
+            from sqlalchemy.orm import Session
+            if isinstance(db, Session):
+                from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository
+                active_cfg = ProviderConfigRepository(db).get_active()
+                if active_cfg and active_cfg.token:
+                    cand_p = (active_cfg.provider_type or DEFAULT_DNS_PROVIDER).strip().lower()
+                    if cand_p in ("timeweb", "cloudflare"):
+                        db_prov, db_tok = cand_p, active_cfg.token
+        except Exception:
+            pass
+
+    prov_inst = _make_dns_provider_instance(eff_prov, eff_tok)
+    if prov_inst and target_ip:
+        try:
+            if is_system:
+                ok_up, msg_up = prov_inst.upsert(clean_domain, "A", target_ip)
+                if ok_up:
+                    dns_steps.append(msg_up)
+            elif dom_row is not None and dom_row.verification_token:
+                for rtype, rname, rval in (
+                    ("TXT", challenge_record_name(clean_domain), dom_row.verification_token),
+                    ("A", clean_domain, target_ip),
+                ):
+                    ok_up, msg_up = prov_inst.upsert(rname, rtype, rval)
+                    if ok_up:
+                        dns_steps.append(msg_up)
+        except dns_api.DnsError as derr:
+            err_s = str(derr)
+            low_s = err_s.lower()
+            if "401" in low_s or "403" in low_s or "unauthorized" in low_s or "forbidden" in low_s:
+                # Если в .env лежал устаревший токен, а в модуле «DNS-зоны» (БД) сохранён новый рабочий — синхронизируем
+                if db_tok and db_tok != eff_tok:
+                    alt_inst = _make_dns_provider_instance(db_prov, db_tok)
+                    try:
+                        alt_inst.zones()
+                        env_key = "CLOUDFLARE_DNS_API_TOKEN" if db_prov == "cloudflare" else "TIMEWEB_DNS_API_TOKEN"
+                        update_repo_env_vars({env_key: db_tok})
+                        eff_prov, eff_tok = db_prov, db_tok
+                        ok_up, msg_up = alt_inst.upsert(clean_domain, "A", target_ip)
+                        if ok_up:
+                            dns_steps.append(msg_up)
+                    except Exception:
+                        token_auth_error = _humanize_acme_error(err_s)
+                else:
+                    token_auth_error = _humanize_acme_error(err_s)
+            else:
+                logger.warning(f"retry_ssl_issuance DNS upsert {clean_domain}: {derr}")
+        except Exception as net_err:
+            logger.debug(f"retry_ssl_issuance DNS check skipped for {clean_domain}: {net_err}")
+
+    # Для клиентского домена перепроверяем TXT/A и переводим статус в issuing
+    if dom_row is not None and db is not None:
+        if not (dom_row.ownership_ok and dom_row.dns_ok):
+            verify_domain_row(db, dom_row, target_ip)
+        if dom_row.ownership_ok and dom_row.dns_ok and not token_auth_error:
+            dom_row.ssl_ok = False
+            dom_row.ssl_status = "issuing"
+            dom_row.ssl_error = "Перезапущен выпуск SSL-сертификата Let's Encrypt (ожидание DNS-01 2–3 мин)..."
+            db.commit()
+
+    # 2. Фиксируем метку перезапуска и пересоздаём контейнер aegis-caddy для сброса backoff CertMagic
+    _record_acme_retry(clean_domain)
+
+    if docker_client is None:
+        docker_client = HostDockerClient()
+    if not docker_client or not getattr(docker_client, "client", None):
+        return {
+            "ok": False,
+            "domain": clean_domain,
+            "ssl_ok": False,
+            "ssl_status": "error",
+            "ssl_detail": "Docker на хосте недоступен — не удалось перезапустить прокси Caddy",
+        }
+
+    if k8s is None:
+        try:
+            from app.core.k8s_client import K8sClient
+            k8s = K8sClient()
+        except Exception:
+            k8s = None
+
+    entries = build_entries(db, k8s)
+    caddyfile = build_caddyfile(entries, acme_email())
+
+    def _recreate_caddy_clean():
+        global _last_applied_caddyfile_hash
+        cli = docker_client.client
+        try:
+            existing = cli.containers.get(CADDY_CONTAINER)
+            try:
+                q_dom = shlex.quote(clean_domain)
+                existing.exec_run(["sh", "-c", f"rm -rf /data/caddy/locks/*{q_dom}* /data/caddy/locks/*.lock"])
+            except Exception:
+                pass
+            existing.remove(force=True)
+        except docker.errors.NotFound:
+            pass
+        except Exception as rm_exc:
+            logger.warning(f"retry_ssl_issuance remove {CADDY_CONTAINER}: {rm_exc}")
+        _create_caddy(cli, caddyfile)
+        _last_applied_caddyfile_hash = hashlib.sha256(caddyfile.encode("utf-8")).hexdigest()
+        _record_acme_retry(clean_domain)
+
+    if async_recreate and not os.environ.get("PYTEST_CURRENT_TEST"):
+        t = threading.Timer(0.35, _recreate_caddy_clean)
+        t.daemon = True
+        t.start()
+        caddy_action = "scheduled_recreate"
+    else:
+        _recreate_caddy_clean()
+        caddy_action = "recreated"
+
+    if token_auth_error:
+        detail = f"Ошибка выпуска SSL: {token_auth_error}"
+        if dom_row is not None and db is not None:
+            dom_row.ssl_ok = False
+            dom_row.ssl_status = "error"
+            dom_row.ssl_error = detail
+            db.commit()
+        return {
+            "ok": False,
+            "domain": clean_domain,
+            "ssl_ok": False,
+            "ssl_status": "error",
+            "ssl_detail": detail,
+            "caddy_action": caddy_action,
+            "dns_steps": dns_steps,
+        }
+
+    # Если сертификат уже лежал на томе и поднялся сразу — вернём active, иначе issuing
+    if not async_recreate and not os.environ.get("PYTEST_CURRENT_TEST"):
+        ssl_info = check_ssl(clean_domain, timeout=1.2, db=db, docker_client=docker_client)
+        if ssl_info.get("ssl_ok"):
+            if dom_row is not None and db is not None:
+                dom_row.ssl_ok = True
+                dom_row.ssl_status = "active"
+                dom_row.ssl_error = None
+                db.commit()
+            return {
+                "ok": True,
+                "domain": clean_domain,
+                "ssl_ok": True,
+                "ssl_status": "active",
+                "ssl_detail": ssl_info["ssl_detail"],
+                "caddy_action": caddy_action,
+                "dns_steps": dns_steps,
+            }
+
+    return {
+        "ok": True,
+        "domain": clean_domain,
+        "ssl_ok": False,
+        "ssl_status": "issuing",
+        "ssl_detail": "Выпуск SSL перезапущен: очередь ACME в Caddy сброшена, запрашивается новый сертификат Let's Encrypt (2–3 минуты)...",
+        "caddy_action": caddy_action,
+        "dns_steps": dns_steps,
     }

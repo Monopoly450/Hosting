@@ -42,6 +42,11 @@ class SystemDomainsUpdate(BaseModel):
     dns_token: Optional[str] = None
 
 
+class RetrySslRequest(BaseModel):
+    domain: Optional[str] = None
+    domain_id: Optional[int] = None
+
+
 class DomainInfo(BaseModel):
     id: int
     domain: str
@@ -488,9 +493,63 @@ def sync_system_domains(
 
         if env_updates:
             dsvc.update_repo_env_vars(env_updates)
+            for _sdom in dsvc.system_domains().values():
+                if _sdom:
+                    dsvc._record_acme_retry(_sdom)
 
         res = dsvc.sync_system_domains_dns(db)
         return res
+    finally:
+        db.close()
+
+
+@router.post("/retry-ssl")
+def retry_ssl_endpoint(
+    req: RetrySslRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Перезапускает выпуск SSL-сертификата для служебного (.env) или клиентского домена:
+    актуализирует DNS, сбрасывает очередь ожидания CertMagic в Caddy и старые ошибки логов."""
+    db = SessionLocal()
+    try:
+        target_domain = (req.domain or "").strip().lower().rstrip(".")
+        dom_row = None
+        if req.domain_id is not None:
+            dom_row = _owned(db, req.domain_id, current_user)
+            target_domain = dom_row.domain
+        elif target_domain:
+            sys_set = {v.strip().lower().rstrip(".") for v in dsvc.system_domains().values() if v}
+            if target_domain in sys_set:
+                if current_user.role != "admin":
+                    raise HTTPException(status_code=403, detail="Только администратор может управлять служебными доменами")
+            else:
+                dom_row = db.query(Domain).filter(Domain.domain == target_domain).first()
+                if not dom_row:
+                    raise HTTPException(status_code=404, detail="Домен не найден")
+                if current_user.role != "admin" and dom_row.owner_id != current_user.id:
+                    raise HTTPException(status_code=403, detail="Доступ запрещён")
+        else:
+            raise HTTPException(status_code=400, detail="Укажите domain или domain_id")
+
+        # Если запрос к API пришёл через сам прокси Caddy (по одному из HTTPS-доменов),
+        # пересоздание контейнера aegis-caddy выполняем отложенно через 0.35с,
+        # чтобы HTTP-ответ успел вернуться браузеру без обрыва соединения.
+        req_host = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
+        active_caddy_domains = {
+            v.strip().lower().rstrip(".") for v in dsvc.system_domains().values() if v
+        } | {
+            r.domain.lower() for r in db.query(Domain).filter(Domain.dns_ok == True).all()  # noqa: E712
+        }
+        via_caddy = bool(req_host and req_host in active_caddy_domains)
+
+        expected = host_for_links(request)
+        return dsvc.retry_ssl_issuance(
+            db,
+            target_domain,
+            expected_ip=expected,
+            async_recreate=via_caddy,
+        )
     finally:
         db.close()
 

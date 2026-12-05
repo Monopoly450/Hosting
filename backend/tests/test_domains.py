@@ -1543,3 +1543,122 @@ def test_domains_panel_opens_https_link_only_when_ssl_is_ready():
         src = f.read()
     code = re.sub(r"\{/\*.*?\*/\}|/\*.*?\*/|//[^\n]*", "", src, flags=re.S)
     assert "d.dns_ok && d.ownership_ok && d.ssl_ok" in code
+    assert "/api/domains/retry-ssl" in code
+    assert "Перезапустить" in src
+    assert "pendingSystem" in code
+
+
+def test_inspect_caddy_acme_status_new_obtain_cycle_clears_previous_401_error(monkeypatch, tmp_path):
+    """Если раньше в логе Caddy была ошибка 401, а затем начался новый цикл
+    выпуска ('obtaining certificate') или нажата кнопка «Перезапустить»,
+    статус должен переключиться обратно в 'issuing', а не зависать в 'error'."""
+    monkeypatch.setattr(d, "_ACME_RETRY_STATE_FILE", str(tmp_path / "retry.json"))
+    monkeypatch.setattr(d, "_acme_retry_since", {})
+
+    c = _LoggingContainer(
+        status="running",
+        log=(
+            b'{"level":"error","ts":1700000100.0,"logger":"tls.obtain","msg":"could not get certificate from issuer",'
+            b'"identifier":"home.merch-tu.ru","error":"HTTP 401 Unauthorized"}\n'
+            b'{"level":"info","ts":1700000200.0,"logger":"tls.obtain","msg":"obtaining certificate",'
+            b'"identifier":"home.merch-tu.ru"}\n'
+        ),
+    )
+    state, detail = d.inspect_caddy_acme_status("home.merch-tu.ru", docker_client=FakeDockerClient(c))
+    assert state == "issuing"
+    assert "Let's Encrypt" in detail
+
+    # И фильтрация по метке перезапуска отсекает старые строки ошибок даже до появления новой строки:
+    c_old_only = _LoggingContainer(
+        status="running",
+        log=(
+            b'{"level":"error","ts":1700000100.0,"logger":"tls.obtain","msg":"could not get certificate from issuer",'
+            b'"identifier":"home.merch-tu.ru","error":"HTTP 401 Unauthorized"}\n'
+        ),
+    )
+    d._record_acme_retry("home.merch-tu.ru", ts=1700000150.0)
+    state2, _ = d.inspect_caddy_acme_status("home.merch-tu.ru", docker_client=FakeDockerClient(c_old_only))
+    assert state2 == "issuing"
+
+
+def test_retry_ssl_issuance_recreates_caddy_and_promotes_valid_db_token(monkeypatch, tmp_path):
+    """Кнопка «Перезапустить» должна очистить lock-файлы CertMagic, пересоздать
+    aegis-caddy (сохранив том aegis-caddy-data), а если в .env застрял старый
+    битый токен (401), но в «DNS-зоны» (БД) лежит актуальный — подтянуть его."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import Domain
+    from app.services import dns_api
+    from dns_manager.domain.models import ProviderConfigEntity
+    from dns_manager.infrastructure.sa_models import SATimewebConnection
+    from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "PANEL_DOMAIN=home.merch-tu.ru\nTIMEWEB_DNS_API_TOKEN=old-broken-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(d, "REPO_ENV_PATH", str(env_file))
+    monkeypatch.setattr(d, "_ACME_RETRY_STATE_FILE", str(tmp_path / "retry.json"))
+    monkeypatch.setattr(d, "_acme_retry_since", {})
+    monkeypatch.setenv("PANEL_DOMAIN", "home.merch-tu.ru")
+    monkeypatch.setenv("TIMEWEB_DNS_API_TOKEN", "old-broken-token")
+    monkeypatch.setattr(d, "host_ip", lambda: "10.104.10.20")
+
+    orig_get_live = d.get_live_env_var
+    monkeypatch.setattr(d, "get_live_env_var", lambda k, env_path=str(env_file): orig_get_live(k, str(env_file)))
+    orig_upd = d.update_repo_env_vars
+    monkeypatch.setattr(d, "update_repo_env_vars", lambda u, env_path=str(env_file): orig_upd(u, str(env_file)))
+
+    upserted = []
+
+    class _FakeTimeweb:
+        def __init__(self, tok):
+            self.tok = tok
+
+        def zones(self):
+            if self.tok == "old-broken-token":
+                raise dns_api.DnsError("Timeweb ответил 401: Unauthorized")
+            return ["merch-tu.ru"]
+
+        def upsert(self, fqdn, rtype, val):
+            if self.tok == "old-broken-token":
+                raise dns_api.DnsError("Timeweb ответил 401: Unauthorized")
+            upserted.append((fqdn, rtype, val, self.tok))
+            return True, f"A {fqdn} -> {val}"
+
+    monkeypatch.setattr(dns_api, "TimewebDns", _FakeTimeweb)
+
+    eng = create_engine("sqlite:///:memory:")
+    SATimewebConnection.__table__.create(eng)
+    Domain.__table__.create(eng)
+    sess = sessionmaker(bind=eng)()
+    try:
+        ProviderConfigRepository(sess).save(
+            ProviderConfigEntity(
+                name="Timeweb Valid",
+                provider_type="timeweb",
+                token="fresh-valid-token-999",
+                is_active=True,
+            )
+        )
+        old_caddy = FakeContainer(status="running")
+        fake_docker = FakeDockerClient(existing_container=old_caddy)
+
+        res = d.retry_ssl_issuance(
+            sess,
+            "home.merch-tu.ru",
+            k8s=types.SimpleNamespace(get_vm=lambda _: None),
+            docker_client=fake_docker,
+        )
+        assert res["ok"] is True
+        assert res["ssl_status"] == "issuing"
+        assert res["caddy_action"] == "recreated"
+        assert old_caddy.removed_force is True
+        assert any("locks" in " ".join(c) for c in old_caddy.exec_calls if isinstance(c, list))
+        assert len(fake_docker.client.containers.created) == 1
+        assert upserted == [("home.merch-tu.ru", "A", "10.104.10.20", "fresh-valid-token-999")]
+        assert "TIMEWEB_DNS_API_TOKEN=fresh-valid-token-999" in env_file.read_text(encoding="utf-8")
+    finally:
+        sess.close()
+
