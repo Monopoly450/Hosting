@@ -201,6 +201,17 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
           <span className="text-muted" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}><Network size={12}/> IP Address</span>
           <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-heading)' }}>{sshIp || 'N/A'}</span>
         </div>
+        {vm.node && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span className="text-muted" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}><Cpu size={12}/> Нода</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'var(--font-mono)', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+              {vm.node}
+              {vm.live_migratable && (
+                <span className="badge badge-info" style={{ fontSize: '0.65rem', padding: '1px 6px' }}>Live</span>
+              )}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Resources Info */}
@@ -245,7 +256,23 @@ const VMCard = ({ vm, onActionSuccess, onOpenDetail }) => {
           </div>
         )}
 
-        {!actionLoading && vm.backup_operation && (
+        {!actionLoading && vm.migration_state?.active && (
+          <div style={{ marginBottom: '14px' }}>
+            <OperationProgressBar
+              active={true}
+              progress={vm.migration_state.progress ? parseFloat(String(vm.migration_state.progress).replace('%', '')) || null : null}
+              indeterminate={!vm.migration_state.progress}
+              label={
+                vm.migration_state.mode === 'live'
+                  ? `Живая миграция → ${vm.migration_state.target_node || 'нода'}`
+                  : `Перенос диска → ${vm.migration_state.target_node || 'нода'}`
+              }
+              compact={true}
+            />
+          </div>
+        )}
+
+        {!actionLoading && !vm.migration_state?.active && vm.backup_operation && (
           <div style={{ marginBottom: '14px' }}>
             <OperationProgressBar
               active={true}

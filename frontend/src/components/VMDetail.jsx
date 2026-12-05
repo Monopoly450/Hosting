@@ -47,15 +47,38 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
   const [applyingNat, setApplyingNat] = useState(false);
   const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'vnc', 'backups', 'settings'
 
-  // Migration state
+  // Migration & Cluster Relocation state
   const [showMigrateModal, setShowMigrateModal] = useState(false);
+  const [migrateTab, setMigrateTab] = useState('cluster'); // 'cluster' | 'external'
+  const [placementInfo, setPlacementInfo] = useState({ nodes: [], multi_node: false, longhorn: { installed: false } });
+  const [selectedClusterNode, setSelectedClusterNode] = useState('');
+  const [convertToSharedPool, setConvertToSharedPool] = useState(true);
+  const [convertHaMode, setConvertHaMode] = useState(false);
+  const [relocateResultMsg, setRelocateResultMsg] = useState('');
   const [externalServers, setExternalServers] = useState([]);
   const [selectedTargetServer, setSelectedTargetServer] = useState('');
   const [migrating, setMigrating] = useState(false);
   const [boundDomains, setBoundDomains] = useState([]);
   const [retryingSslDomain, setRetryingSslDomain] = useState('');
 
-  const fetchExternalServersForMigration = async () => {
+  const fetchPlacementAndMigrationTargets = async () => {
+    setRelocateResultMsg('');
+    try {
+      const pRes = await fetch('/api/vms/placement-options');
+      if (pRes.ok) {
+        const pData = await pRes.json();
+        setPlacementInfo(pData);
+        const curNode = vm?.node || '';
+        const peer = (pData.nodes || []).find(n => n.ready && n.schedulable && n.name !== curNode)
+          || (pData.nodes || []).find(n => n.ready && n.schedulable);
+        if (peer) setSelectedClusterNode(peer.name);
+        if ((pData.nodes || []).length > 1 || pData.longhorn?.installed) {
+          setMigrateTab('cluster');
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    }
     try {
       const response = await fetch('/api/external-servers');
       if (response.ok) {
@@ -65,6 +88,40 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
       }
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const handleRelocateClusterNode = async () => {
+    if (!selectedClusterNode) {
+      alert('Выберите целевую ноду кластера');
+      return;
+    }
+    setMigrating(true);
+    setRelocateResultMsg('');
+    try {
+      const response = await fetch(`/api/vms/${encodeURIComponent(vmName)}/relocate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_node: selectedClusterNode,
+          convert_to_shared: convertToSharedPool,
+          ha_mode: convertHaMode,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || 'Не удалось запустить перемещение ВМ');
+      }
+      setRelocateResultMsg(data.message || 'Перемещение запущено.');
+      if (onActionSuccess) onActionSuccess();
+      setTimeout(() => {
+        setShowMigrateModal(false);
+        setRelocateResultMsg('');
+      }, 1400);
+    } catch (err) {
+      alert(`Ошибка: ${err.message}`);
+    } finally {
+      setMigrating(false);
     }
   };
 
@@ -467,9 +524,18 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
                 )}
               </span>
             </div>
-            <div style={{ display: 'flex', gap: '24px', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><HardDrive size={16}/> {vm.os_type || 'Unknown OS'}</span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><Network size={16}/> {vm.node || 'Node-1'}</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><Network size={16}/> Нода: <strong>{vm.node || 'node-1'}</strong></span>
+              {vm.storage_class && (
+                <span className={`badge ${vm.live_migratable ? 'badge-success' : 'badge-info'}`} style={{ fontSize: '0.75rem' }}>
+                  {vm.storage_class === 'longhorn-ha'
+                    ? 'Пул Longhorn HA (2 копии · Live)'
+                    : vm.storage_class === 'longhorn'
+                    ? 'Общий пул Longhorn (Live)'
+                    : `Диск: ${vm.storage_class}`}
+                </span>
+              )}
             </div>
           </div>
 
@@ -526,14 +592,27 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
               <Settings size={14} /> Настройки
             </button>
             <div style={{ width: '1px', background: 'var(--border-subtle)', margin: '0 8px' }}></div>
-            <button className="btn btn-secondary" onClick={() => { setShowMigrateModal(true); fetchExternalServersForMigration(); }}
+            <button className="btn btn-secondary" onClick={() => { setShowMigrateModal(true); fetchPlacementAndMigrationTargets(); }}
                     disabled={backupLocked}
-                    title={backupLocked ? 'Миграция недоступна во время операции с диском' : undefined}>
+                    title={backupLocked ? 'Миграция недоступна во время операции с диском' : 'Переместить ВМ на другую ноду кластера или внешний сервер'}>
               <Send size={14} /> Перенести
             </button>
           </div>
         </div>
       </div>
+
+      {vm.migration_state?.active && (
+        <OperationProgressBar
+          active={true}
+          progress={vm.migration_state.progress ? parseFloat(String(vm.migration_state.progress).replace('%', '')) || null : null}
+          variant="primary"
+          label={
+            vm.migration_state.mode === 'live'
+              ? `Живая миграция ВМ на ноду «${vm.migration_state.target_node || '...'}» без выключения (0 сек простоя)...`
+              : `Перенос системного диска ВМ на ноду «${vm.migration_state.target_node || '...'}» (${vm.migration_state.phase || 'копирование'})...`
+          }
+        />
+      )}
 
       {(actionLoading || savingSettings || ['Importing', 'Starting', 'Stopping', 'Pending', 'Provisioning', 'Scheduled', 'Scheduling'].includes(vm.status)) && (
         <OperationProgressBar
@@ -636,37 +715,187 @@ const VMDetail = ({ vmName, onClose, onActionSuccess }) => {
       {showMigrateModal && (
         <Portal>
             <div className="modal-overlay" onClick={() => setShowMigrateModal(false)}>
-              <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
+              <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '560px' }}>
                 <div className="modal-header">
-                  <h2>Миграция ВМ на Внешний сервер</h2>
+                  <h2>Перемещение ВМ «{vm.name}»</h2>
                   <button className="btn-icon" onClick={() => setShowMigrateModal(false)}><X size={20} /></button>
                 </div>
-                <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  <div style={{ background: 'var(--status-warning-bg)', color: 'var(--status-warning)', padding: '16px', borderRadius: 'var(--radius-md)', fontSize: '0.9rem' }}>
-                    <AlertTriangle size={18} style={{ marginBottom: '8px' }} />
-                    <p style={{ margin: 0 }}>ВМ будет выключена, а её диск отправлен по SSH на выбранный внешний сервер. После миграции она продолжит работу там, а локальная копия будет удалена.</p>
+                <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div className="explorer-seg-tabs" style={{ width: '100%' }}>
+                    <button
+                      type="button"
+                      className={`explorer-seg-tab ${migrateTab === 'cluster' ? 'active' : ''}`}
+                      style={{ flex: 1, justifyContent: 'center' }}
+                      onClick={() => setMigrateTab('cluster')}
+                    >
+                      <Layers size={16} /> Между нодами кластера
+                    </button>
+                    <button
+                      type="button"
+                      className={`explorer-seg-tab ${migrateTab === 'external' ? 'active' : ''}`}
+                      style={{ flex: 1, justifyContent: 'center' }}
+                      onClick={() => setMigrateTab('external')}
+                    >
+                      <Send size={16} /> Внешний SSH-сервер
+                    </button>
                   </div>
-                  
-                  <div className="input-group">
-                    <label className="input-label">Выберите внешний сервер (Target)</label>
-                    <CustomSelect 
-                      value={selectedTargetServer} 
-                      onChange={e => setSelectedTargetServer(e.target.value)}
-                      disabled={migrating}
-                      placeholder="Выберите внешний сервер"
-                      options={externalServers.map(s => ({
-                        value: s.id,
-                        label: `${s.name} (${s.ip})`
-                      }))}
-                    />
-                  </div>
-                  
+
+                  {migrateTab === 'cluster' ? (
+                    <>
+                      <div
+                        style={{
+                          padding: '14px 16px',
+                          borderRadius: 'var(--radius-md)',
+                          background: vm.live_migratable ? 'rgba(16, 185, 129, 0.1)' : 'var(--bg-surface)',
+                          border: `1px solid ${vm.live_migratable ? 'rgba(16, 185, 129, 0.35)' : 'var(--border-subtle)'}`,
+                          fontSize: '0.86rem',
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        {vm.live_migratable && vm.status === 'Running' ? (
+                          <div>
+                            <strong style={{ color: 'var(--status-success)' }}>⚡ Доступна живая миграция (0 сек простоя)</strong>
+                            <div style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>
+                              Диск ВМ находится в общем пуле ({vm.storage_class}). Оперативная память и активные соединения переедут на выбранную ноду на лету, IP-адрес и домены сохранятся.
+                            </div>
+                          </div>
+                        ) : vm.live_migratable ? (
+                          <div>
+                            <strong style={{ color: 'var(--status-success)' }}>✓ Мгновенное переключение ноды в общем пуле</strong>
+                            <div style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>
+                              ВМ выключена, а её диск уже в общем пуле ({vm.storage_class}). Смена ноды произойдёт мгновенно без копирования данных.
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <strong style={{ color: 'var(--text-heading)' }}>Безопасный перенос вместе с системным диском</strong>
+                            <div style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>
+                              Сейчас диск размещён локально ({vm.storage_class || 'local-path'} на {vm.node || 'текущей ноде'}). Панель аккуратно скопирует том через CDI, сохранит тот же IP, порты и домены и запустит ВМ на целевой ноде.
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {(placementInfo.nodes || []).length === 0 ? (
+                        <div className="text-muted" style={{ fontSize: '0.86rem' }}>Загрузка списка нод кластера...</div>
+                      ) : (
+                        <div className="input-group" style={{ marginBottom: 0 }}>
+                          <label className="input-label">Целевая нода кластера K3s (сейчас: {vm.node || 'не указана'})</label>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            {(placementInfo.nodes || []).map((n) => {
+                              const isCurrent = n.name === vm.node;
+                              const canConvertInPlace = isCurrent && !vm.live_migratable && placementInfo.longhorn?.installed && convertToSharedPool;
+                              const disabled = !n.ready || !n.schedulable || (isCurrent && !canConvertInPlace);
+                              const active = selectedClusterNode === n.name;
+                              return (
+                                <button
+                                  key={n.name}
+                                  type="button"
+                                  disabled={disabled || migrating}
+                                  onClick={() => setSelectedClusterNode(n.name)}
+                                  style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    padding: '12px 14px',
+                                    borderRadius: 'var(--radius-md)',
+                                    border: active ? '1.5px solid var(--accent-primary)' : '1px solid var(--border-subtle)',
+                                    background: active ? 'var(--accent-light)' : 'var(--bg-surface)',
+                                    cursor: disabled ? 'not-allowed' : 'pointer',
+                                    opacity: disabled ? 0.55 : 1,
+                                    textAlign: 'left',
+                                  }}
+                                >
+                                  <div>
+                                    <div style={{ fontWeight: 700, color: 'var(--text-heading)', fontSize: '0.92rem' }}>
+                                      {n.name} {isCurrent ? '(текущая нода)' : ''}
+                                    </div>
+                                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                                      IP {n.internal_ip} · {n.cpu} CPU
+                                    </div>
+                                  </div>
+                                  <span className={`badge ${n.ready && n.schedulable ? 'badge-success' : 'badge-warning'}`}>
+                                    {!n.ready ? 'NotReady' : !n.schedulable ? 'На паузе' : isCurrent && canConvertInPlace ? 'Конвертация в пул' : 'Готова'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {(placementInfo.nodes || []).length <= 1 && !placementInfo.longhorn?.installed && (
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '8px' }}>
+                              В кластере сейчас одна нода. Подключите вторую ноду или включите пул Longhorn во вкладке «Kubernetes».
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {!vm.live_migratable && placementInfo.longhorn?.installed && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '12px 14px', borderRadius: 'var(--radius-md)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontSize: '0.86rem', fontWeight: 600 }}>
+                            <input
+                              type="checkbox"
+                              checked={convertToSharedPool}
+                              onChange={(e) => setConvertToSharedPool(e.target.checked)}
+                            />
+                            Перевести диск в общий пул Longhorn (дальнейшие миграции — за 0 сек без выключения)
+                          </label>
+                          {convertToSharedPool && (
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontSize: '0.82rem', color: 'var(--text-secondary)', marginLeft: '24px' }}>
+                              <input
+                                type="checkbox"
+                                checked={convertHaMode}
+                                onChange={(e) => setConvertHaMode(e.target.checked)}
+                              />
+                              Включить отказоустойчивое зеркало HA (2 копии диска на обеих нодах)
+                            </label>
+                          )}
+                        </div>
+                      )}
+
+                      {relocateResultMsg && (
+                        <div className="alert alert-success" style={{ margin: 0, fontSize: '0.85rem' }}>
+                          {relocateResultMsg}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ background: 'var(--status-warning-bg)', color: 'var(--status-warning)', padding: '16px', borderRadius: 'var(--radius-md)', fontSize: '0.9rem' }}>
+                        <AlertTriangle size={18} style={{ marginBottom: '8px' }} />
+                        <p style={{ margin: 0 }}>ВМ будет выключена, а её диск отправлен по SSH на выбранный внешний сервер. После миграции она продолжит работу там, а локальная копия будет удалена.</p>
+                      </div>
+
+                      <div className="input-group">
+                        <label className="input-label">Выберите внешний сервер (Target)</label>
+                        <CustomSelect
+                          value={selectedTargetServer}
+                          onChange={e => setSelectedTargetServer(e.target.value)}
+                          disabled={migrating}
+                          placeholder="Выберите внешний сервер"
+                          options={externalServers.map(s => ({
+                            value: s.id,
+                            label: `${s.name} (${s.ip})`
+                          }))}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
                 <div className="modal-actions">
                   <button className="btn btn-secondary" onClick={() => setShowMigrateModal(false)} disabled={migrating}>Отмена</button>
-                  <button className="btn btn-primary" onClick={handleMigrate} disabled={migrating || backupLocked || externalServers.length === 0}>
-                    {migrating ? <span className="spinner" /> : <><Send size={16} /> Начать миграцию</>}
-                  </button>
+                  {migrateTab === 'cluster' ? (
+                    <button
+                      className="btn btn-primary"
+                      onClick={handleRelocateClusterNode}
+                      disabled={migrating || backupLocked || !selectedClusterNode || (selectedClusterNode === vm.node && (vm.live_migratable || !placementInfo.longhorn?.installed || !convertToSharedPool))}
+                    >
+                      {migrating ? <span className="spinner" /> : <><Send size={16} /> {vm.live_migratable && vm.status === 'Running' ? 'Мигрировать на лету' : 'Переместить ВМ'}</>}
+                    </button>
+                  ) : (
+                    <button className="btn btn-primary" onClick={handleMigrate} disabled={migrating || backupLocked || externalServers.length === 0}>
+                      {migrating ? <span className="spinner" /> : <><Send size={16} /> Начать миграцию</>}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

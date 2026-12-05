@@ -18,6 +18,12 @@ from app.services.cluster_mesh import (
     reconcile_master_vxlan_mesh,
     verify_cluster_join_key,
 )
+from app.services.longhorn_pool import (
+    read_longhorn_pool_status,
+    start_longhorn_install_background,
+    switch_default_storage_class,
+)
+from app.services.vm_relocate import drain_cluster_node
 
 router = APIRouter()
 public_router = APIRouter()
@@ -26,6 +32,20 @@ logger = logging.getLogger("app.api.kubernetes")
 
 class NodeScheduleRequest(BaseModel):
     schedulable: bool
+
+
+class NodeDrainRequest(BaseModel):
+    target_node: Optional[str] = None
+
+
+class LonghornInstallRequest(BaseModel):
+    default_class: str = "longhorn"  # longhorn | longhorn-ha
+    enable_shared_s3: bool = True
+    s3_size_gb: int = 60
+
+
+class StorageClassSwitchRequest(BaseModel):
+    storage_class: str
 
 
 def _mem_to_gb(mem: str) -> float:
@@ -191,8 +211,9 @@ def kubernetes_overview():
     except Exception:
         pass
 
-    result["storage_class"] = system_storage_class(os.getenv("STORAGE_CLASS", "local-path"))
+    result["storage_class"] = system_storage_class(settings.STORAGE_CLASS)
     result["network_storage_class"] = settings.NETWORK_STORAGE_CLASS
+    result["longhorn"] = read_longhorn_pool_status(k8s)
     return result
 
 
@@ -229,6 +250,56 @@ def toggle_node_scheduling(node_name: str, req: NodeScheduleRequest):
         raise HTTPException(status_code=500, detail=f"Не удалось изменить статус планирования ноды: {exc}")
 
     return {"status": "ok", "node": node_name, "schedulable": req.schedulable}
+
+
+@router.post("/nodes/{node_name}/drain")
+def drain_node_endpoint(node_name: str, req: Optional[NodeDrainRequest] = None):
+    """Ставит ноду на паузу (Cordon) и автоматически переносит все ВМ и общие БД с неё на соседние ноды."""
+    k8s = K8sClient()
+    try:
+        return drain_cluster_node(
+            k8s,
+            node_name,
+            target_node=req.target_node if req else None,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Не удалось освободить ноду «{node_name}»: {exc}")
+
+
+@router.get("/longhorn/status")
+def get_longhorn_status():
+    """Детальный статус распределённого хранилища Longhorn, KubeVirt LiveMigration и общего S3."""
+    k8s = K8sClient()
+    return read_longhorn_pool_status(k8s)
+
+
+@router.post("/longhorn/install")
+def install_longhorn_pool(req: LonghornInstallRequest):
+    """Запускает установку и настройку общего пула Longhorn (+ S3 и LiveMigration) в фоне на Master-ноде."""
+    try:
+        return start_longhorn_install_background(
+            default_class=req.default_class,
+            enable_shared_s3=req.enable_shared_s3,
+            s3_size_gb=req.s3_size_gb,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ошибка запуска установки Longhorn: {exc}")
+
+
+@router.post("/longhorn/storage-class")
+def set_cluster_storage_class(req: StorageClassSwitchRequest):
+    """Переключает активный системный класс хранения (`longhorn` / `longhorn-ha` / `local-path`)."""
+    k8s = K8sClient()
+    try:
+        return switch_default_storage_class(k8s, req.storage_class)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Не удалось переключить класс хранения: {exc}")
 
 
 @router.get("/join-token")

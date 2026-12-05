@@ -238,10 +238,23 @@ const App = () => {
   const [isoUrl, setIsoUrl] = useState('');
   const [customUserData, setCustomUserData] = useState('');
   const [sshKey, setSshKey] = useState('');
+  const [targetNode, setTargetNode] = useState('auto');
+  const [storageMode, setStorageMode] = useState('auto');
+  const [placementOptions, setPlacementOptions] = useState({ nodes: [], multi_node: false, longhorn: { installed: false } });
   // Каталог ОС и совместимых с ними шаблонов окружения. Набор пакетов у
   // семейств Linux разный, поэтому часть шаблонов описана не для всех ОС —
   // предлагать заведомо неподходящий смысла нет.
   const [osCatalog, setOsCatalog] = useState(null);
+
+  useEffect(() => {
+    if (!showCreateVM) return;
+    fetch('/api/vms/placement-options')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setPlacementOptions(d);
+      })
+      .catch(() => {});
+  }, [showCreateVM]);
 
   // Default values based on OS
   useEffect(() => {
@@ -395,7 +408,9 @@ const App = () => {
         custom_user_data: customUserData.trim() || undefined,
         ssh_key: sshKey.trim() || undefined,
         packages: packages.trim() || undefined,
-        network_drives: networkDrives.trim() || undefined
+        network_drives: networkDrives.trim() || undefined,
+        target_node: targetNode !== 'auto' ? targetNode : undefined,
+        storage_mode: storageMode !== 'auto' ? storageMode : undefined,
       });
 
       const response = await fetch('/api/vms', {
@@ -1475,6 +1490,45 @@ const App = () => {
                             <input type="range" min="10" max="500" step="10" value={diskGb} onChange={(e) => setDiskGb(parseInt(e.target.value))} style={{ width: '100%' }} />
                             <DiskStorageNotice />
                           </div>
+
+                          {(placementOptions.multi_node || placementOptions.longhorn?.installed) && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '14px', borderRadius: 'var(--radius-md)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+                              {placementOptions.multi_node && (
+                                <div className="input-group" style={{ marginBottom: 0 }}>
+                                  <label className="input-label">Целевая нода кластера</label>
+                                  <select
+                                    className="form-control"
+                                    value={targetNode}
+                                    onChange={(e) => setTargetNode(e.target.value)}
+                                  >
+                                    <option value="auto">Автоматически (свободная нода K3s)</option>
+                                    {(placementOptions.nodes || [])
+                                      .filter((n) => n.ready && n.schedulable)
+                                      .map((n) => (
+                                        <option key={n.name} value={n.name}>
+                                          {n.name} ({n.internal_ip} · {n.cpu} CPU)
+                                        </option>
+                                      ))}
+                                  </select>
+                                </div>
+                              )}
+                              {placementOptions.longhorn?.installed && (
+                                <div className="input-group" style={{ marginBottom: 0 }}>
+                                  <label className="input-label">Режим хранилища диска</label>
+                                  <select
+                                    className="form-control"
+                                    value={storageMode}
+                                    onChange={(e) => setStorageMode(e.target.value)}
+                                  >
+                                    <option value="auto">По умолчанию ({placementOptions.default_storage_class || 'longhorn'})</option>
+                                    <option value="shared">Общий пул Longhorn — макс. объём всех нод + LiveMigration</option>
+                                    <option value="ha">Отказоустойчивый HA — зеркало на 2 ноды + LiveMigration</option>
+                                    <option value="local">Локальный диск одной ноды (local-path)</option>
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {formLoading && (

@@ -40,6 +40,13 @@ def get_vm_ip_by_name(vm_name: str) -> Optional[str]:
 class DatabaseCreateRequest(BaseModel):
     name: str = Field(..., description="Имя базы данных (a-z, 0-9, _)")
     engine: str = Field("postgresql", description="СУБД (postgresql или mysql)")
+    storage_mode: Optional[str] = Field("auto", description="auto | shared | ha | local")
+    target_node: Optional[str] = Field(None, description="Опциональная нода кластера")
+
+
+class DatabaseRelocateRequest(BaseModel):
+    target_node: str = Field(..., description="Целевая нода кластера K3s")
+
 
 class DatabaseResponse(BaseModel):
     id: int
@@ -52,6 +59,8 @@ class DatabaseResponse(BaseModel):
     associated_vm_id: Optional[int] = None
     associated_vm_name: Optional[str] = None
     db_host: str
+    node: Optional[str] = None
+    storage_class: Optional[str] = None
 
 def generate_db_credentials(db_name: str):
     # Генерация случайного суффикса для логина
@@ -99,19 +108,27 @@ def create_database(req: DatabaseCreateRequest, current_user: User = Depends(get
         # предложить.
         from app.core.k8s_client import DB_PVC_SIZE_GB, K8sClient
         from app.core.capacity import lock_host_capacity, ensure_storage_capacity
+        from app.services.vm_relocate import resolve_vm_storage_spec
         k8s = K8sClient()
+        db_sc, _am, _vm = resolve_vm_storage_spec(req.storage_mode)
         lock_host_capacity(db)
-        ensure_storage_capacity(db, extra_gb=DB_PVC_SIZE_GB, k8s=k8s)
+        ensure_storage_capacity(db, extra_gb=DB_PVC_SIZE_GB, k8s=k8s, storage_class=db_sc)
 
         # Выделение ресурсов (под) СУБД в Kubernetes
         try:
+            db_kwargs = {}
+            if req.storage_mode and req.storage_mode != "auto":
+                db_kwargs["storage_class"] = db_sc
+            if req.target_node and req.target_node.strip() and req.target_node.strip().lower() != "auto":
+                db_kwargs["target_node"] = req.target_node.strip()
             k8s.create_private_db(
                 db_name=req.name,
                 engine=req.engine,
                 db_user=db_user,
                 db_password=db_password,
                 vm_name=None,
-                namespace="default"
+                namespace="default",
+                **db_kwargs,
             )
         except Exception as e:
             logger.error(f"Failed to create private DB in K8s: {e}")
@@ -196,6 +213,17 @@ def list_databases(current_user: User = Depends(get_current_user)):
                 except Exception as heal_err:
                     logger.warning(f"Failed to recreate missing K8s DB resources for {d.db_name}: {heal_err}")
             
+            db_node = None
+            db_sc_name = None
+            try:
+                pvc_obj = k8s.core_api.read_namespaced_persistent_volume_claim(f"db-pvc-{d.db_name}", "default")
+                db_sc_name = getattr(getattr(pvc_obj, "spec", None), "storage_class_name", None)
+                pods_obj = k8s.core_api.list_namespaced_pod("default", label_selector=f"app=db-{d.db_name}").items or []
+                if pods_obj:
+                    db_node = getattr(getattr(pods_obj[0], "spec", None), "node_name", None)
+            except Exception:
+                pass
+
             res.append(DatabaseResponse(
                 id=d.id,
                 db_name=d.db_name,
@@ -206,9 +234,39 @@ def list_databases(current_user: User = Depends(get_current_user)):
                 owner_username=owner_name,
                 associated_vm_id=d.associated_vm_id,
                 associated_vm_name=vm_name,
-                db_host=f"db-service-{d.db_name}"
+                db_host=f"db-service-{d.db_name}",
+                node=db_node,
+                storage_class=db_sc_name,
             ))
         return res
+    finally:
+        db.close()
+
+
+@router.post("/{db_id}/relocate")
+def relocate_database_endpoint(
+    db_id: int,
+    req: DatabaseRelocateRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Перемещает под пользовательской СУБД на другую ноду кластера (при размещении PVC в общем пуле Longhorn)."""
+    db = SessionLocal()
+    try:
+        user_db = db.query(UserDatabase).filter(UserDatabase.id == db_id).first()
+        if not user_db:
+            raise HTTPException(status_code=404, detail="База данных не найдена.")
+        require_access(db, current_user, user_db.owner_id, user_db.project_id, "editor", "базе данных")
+
+        from app.core.k8s_client import K8sClient
+        from app.services.vm_relocate import relocate_private_db_to_node
+
+        k8s = K8sClient()
+        try:
+            return relocate_private_db_to_node(k8s, user_db.db_name, req.target_node.strip())
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Ошибка переноса БД: {exc}")
     finally:
         db.close()
 

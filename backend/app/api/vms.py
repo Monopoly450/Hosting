@@ -78,6 +78,28 @@ class VMCreationRequest(BaseModel):
     cloud_init_template: Optional[str] = Field(None, description="Предустановленный шаблон (lamp, docker, nodejs, wordpress)")
     custom_user_data: Optional[str] = Field(None, description="Собственный cloud-init userdata")
     ssh_key: Optional[str] = Field(None, description="Публичный SSH-ключ для беспарольного входа")
+    target_node: Optional[str] = Field(None, description="Целевая нода кластера K3s (авто или имя ноды)")
+    storage_mode: Optional[str] = Field("auto", description="Режим хранилища: auto | shared | ha | local")
+
+    @field_validator("target_node")
+    @classmethod
+    def validate_target_node(cls, value):
+        if value is None or not str(value).strip() or str(value).strip().lower() == "auto":
+            return None
+        cleaned = str(value).strip()
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", cleaned):
+            raise ValueError("Некорректное имя целевой ноды кластера.")
+        return cleaned
+
+    @field_validator("storage_mode")
+    @classmethod
+    def validate_storage_mode(cls, value):
+        if value is None or not str(value).strip():
+            return "auto"
+        cleaned = str(value).strip().lower()
+        if cleaned not in {"auto", "shared", "ha", "local"}:
+            raise ValueError("Режим диска должен быть auto, shared, ha или local.")
+        return cleaned
 
     @field_validator("name")
     @classmethod
@@ -220,12 +242,13 @@ def default_user_for(os_type: str) -> str:
 
 
 def generate_linux_manifest(req: VMCreationRequest, password: str) -> dict:
-    from app.core.capacity import system_storage_class
     from app.services.vm_inputs import cloud_config, merge_cloud_config
+    from app.services.vm_relocate import apply_vm_placement_and_migration_spec, resolve_vm_storage_spec
     custom_config = cloud_config(req.custom_user_data) if req.custom_user_data else {}
-    # Определение базового образа и логина (из централизованной карты)
-    vm_storage_class = system_storage_class(settings.STORAGE_CLASS)
-    access_mode = "ReadWriteMany" if "nfs" in vm_storage_class.lower() else "ReadWriteOnce"
+    # Определение базового образа, логина и класса хранения (local-path / longhorn / longhorn-ha)
+    vm_storage_class, access_mode, volume_mode = resolve_vm_storage_spec(
+        getattr(req, "storage_mode", None), settings.STORAGE_CLASS
+    )
     default_image, default_user = LINUX_CLOUD_IMAGES.get(req.os_type, (DEFAULT_UBUNTU_IMAGE, "ubuntu"))
     image_url = normalize_image_url(req.iso_url, req.os_type) or default_image
 
@@ -551,7 +574,7 @@ local-hostname: {req.name}
                             "accessModes": [
                                 access_mode
                             ],
-                            "volumeMode": "Filesystem",
+                            "volumeMode": volume_mode,
                             "resources": {
                                 "requests": {
                                     "storage": f"{req.disk_gb}Gi"
@@ -577,10 +600,16 @@ local-hostname: {req.name}
         manifest["spec"]["template"]["spec"]["domain"]["devices"]["interfaces"].append(extra_interface)
         manifest["spec"]["template"]["spec"]["networks"].append(extra_network)
 
+    apply_vm_placement_and_migration_spec(
+        manifest,
+        storage_class=vm_storage_class,
+        access_mode=access_mode,
+        target_node=getattr(req, "target_node", None),
+    )
     return manifest
 
 def generate_windows_manifest(req: VMCreationRequest) -> dict:
-    from app.core.capacity import system_storage_class
+    from app.services.vm_relocate import apply_vm_placement_and_migration_spec, resolve_vm_storage_spec
     # У каждой ISO-ОС свой установочный образ
     req_iso = normalize_image_url(req.iso_url, req.os_type)
     if req.os_type == "proxmox":
@@ -594,10 +623,11 @@ def generate_windows_manifest(req: VMCreationRequest) -> dict:
         host_ip = get_host_ip()
         iso_url = f"http://{host_ip}:8000/static/images/{req.custom_image}"
 
-    vm_storage_class = system_storage_class(settings.STORAGE_CLASS)
-    access_mode = "ReadWriteMany" if "nfs" in vm_storage_class.lower() else "ReadWriteOnce"
+    vm_storage_class, access_mode, volume_mode = resolve_vm_storage_spec(
+        getattr(req, "storage_mode", None), settings.STORAGE_CLASS
+    )
 
-    return {
+    manifest = {
         "apiVersion": "kubevirt.io/v1",
         "kind": "VirtualMachine",
         "metadata": {
@@ -725,7 +755,7 @@ def generate_windows_manifest(req: VMCreationRequest) -> dict:
                             "accessModes": [
                                 access_mode
                             ],
-                            "volumeMode": "Filesystem",
+                            "volumeMode": volume_mode,
                             "resources": {
                                 "requests": {
                                     "storage": f"{req.disk_gb}Gi"
@@ -752,7 +782,7 @@ def generate_windows_manifest(req: VMCreationRequest) -> dict:
                             "accessModes": [
                                 access_mode
                             ],
-                            "volumeMode": "Filesystem",
+                            "volumeMode": volume_mode,
                             "resources": {
                                 "requests": {
                                     "storage": "10Gi"
@@ -764,6 +794,13 @@ def generate_windows_manifest(req: VMCreationRequest) -> dict:
             ]
         }
     }
+    apply_vm_placement_and_migration_spec(
+        manifest,
+        storage_class=vm_storage_class,
+        access_mode=access_mode,
+        target_node=getattr(req, "target_node", None),
+    )
+    return manifest
 
 
 def _enrich_for_filters(db, vms: list):
@@ -1210,6 +1247,50 @@ def get_os_catalog(current_user: User = Depends(get_current_user)):
     }
 
 
+@router.get("/placement-options")
+def get_vm_placement_options(
+    client: K8sClient = Depends(get_k8s_client),
+    current_user: User = Depends(get_current_user),
+):
+    """Возвращает доступные ноды кластера и состояние пула Longhorn для формы создания и переноса ВМ."""
+    from app.services.longhorn_pool import read_longhorn_pool_status
+
+    nodes_out = []
+    try:
+        for n in client.core_api.list_node().items or []:
+            conds = getattr(getattr(n, "status", None), "conditions", None) or []
+            ready = any(c.type == "Ready" and c.status == "True" for c in conds)
+            schedulable = not bool(getattr(getattr(n, "spec", None), "unschedulable", False))
+            cap = getattr(getattr(n, "status", None), "capacity", None) or {}
+            ip = next(
+                (a.address for a in (getattr(getattr(n, "status", None), "addresses", None) or []) if a.type == "InternalIP"),
+                "—",
+            )
+            nodes_out.append({
+                "name": n.metadata.name,
+                "ready": ready,
+                "schedulable": schedulable,
+                "internal_ip": ip,
+                "cpu": cap.get("cpu", "—"),
+            })
+    except Exception as exc:
+        logger.debug(f"get_vm_placement_options nodes: {exc}")
+
+    lh = read_longhorn_pool_status(client)
+    return {
+        "nodes": nodes_out,
+        "multi_node": len(nodes_out) > 1,
+        "default_storage_class": settings.STORAGE_CLASS,
+        "longhorn": {
+            "installed": lh["installed"],
+            "ready": lh["ready"],
+            "live_migration_ready": lh["live_migration_ready"],
+            "shared_free_gb": lh["effective_shared_free_gb"],
+            "ha_free_gb": lh["effective_ha_free_gb"],
+        },
+    }
+
+
 @router.get("/balancer/resources", response_model=List[dict])
 def get_balancer_resources(client: K8sClient = Depends(get_k8s_client), current_user: User = Depends(get_current_user)):
     try:
@@ -1483,16 +1564,32 @@ def create_vm(req: VMCreationRequest, client: K8sClient = Depends(get_k8s_client
         except Exception:
             pass
             
-        # 1. Проверяем абсолютное физическое превышение параметров
-        if req.cpu_cores > host_cpu:
+        # 1. Считаем суммарную ёмкость кластера (если подключены 2+ Ready-ноды или общий пул Longhorn)
+        from app.core.capacity import cluster_compute_totals, lock_host_capacity, ensure_storage_capacity
+        from app.services.vm_relocate import resolve_vm_storage_spec
+        cluster_view = cluster_compute_totals({
+            "cpu": host_cpu,
+            "ram_gb": host_ram_gb,
+            "ram_used_gb": 0.0,
+            "disk_gb": host_disk_gb,
+            "disk_free_gb": host_disk_gb,
+        }, k8s=client)
+        max_single_cpu = cluster_view.get("max_single_cpu", host_cpu)
+        max_single_ram = cluster_view.get("max_single_ram_gb", host_ram_gb)
+        total_cluster_cpu = cluster_view.get("cpu", host_cpu)
+        total_cluster_ram = cluster_view.get("ram_gb", host_ram_gb)
+        total_cluster_disk = cluster_view.get("disk_gb", host_disk_gb)
+
+        # Проверяем абсолютное физическое превышение параметров одной ноды
+        if req.cpu_cores > max_single_cpu:
             db.close()
-            raise HTTPException(status_code=400, detail=f"Запрошено ядер CPU ({req.cpu_cores}), которых физически нет на хосте (всего ядер: {host_cpu}).")
-        if req.memory_gb > host_ram_gb:
+            raise HTTPException(status_code=400, detail=f"Запрошено ядер CPU ({req.cpu_cores}), которых физически нет на хосте (макс. на ноде: {max_single_cpu}).")
+        if req.memory_gb > max_single_ram:
             db.close()
-            raise HTTPException(status_code=400, detail=f"Запрошено ОЗУ ({req.memory_gb} ГБ), которого физически нет на хосте (всего ОЗУ: {host_ram_gb} ГБ).")
-        if req.disk_gb > host_disk_gb:
+            raise HTTPException(status_code=400, detail=f"Запрошено ОЗУ ({req.memory_gb} ГБ), которого физически нет на хосте (макс. на ноде: {max_single_ram} ГБ).")
+        if req.disk_gb > total_cluster_disk:
             db.close()
-            raise HTTPException(status_code=400, detail=f"Запрошен размер диска ({req.disk_gb} ГБ), которого физически нет на хосте (всего памяти: {host_disk_gb} ГБ).")
+            raise HTTPException(status_code=400, detail=f"Запрошен размер диска ({req.disk_gb} ГБ), которого физически нет на хосте (всего памяти: {total_cluster_disk} ГБ).")
 
         # Получаем реальное использование памяти хостом в данный момент
         current_ram_usage_gb = 0.0
@@ -1525,7 +1622,6 @@ def create_vm(req: VMCreationRequest, client: K8sClient = Depends(get_k8s_client
         # Блокировку берём ДО подсчёта: иначе десять параллельных запросов
         # прочитают одно и то же состояние и пройдут проверку все сразу, а
         # зависнут потом — уже на планировании (см. app.core.capacity).
-        from app.core.capacity import lock_host_capacity, ensure_storage_capacity
         lock_host_capacity(db)
 
         from app.services.vm_network_disks import validate_network_disks
@@ -1535,19 +1631,19 @@ def create_vm(req: VMCreationRequest, client: K8sClient = Depends(get_k8s_client
         reserved_cpu = sum(vm.cpu_cores for vm in db_vms)
         reserved_stopped_ram = sum(vm.memory_gb for vm in db_vms if vm.status != "Running")
 
-        available_cpu = max(0, host_cpu - reserved_cpu)
-        available_ram = max(0.0, round(host_ram_gb - current_ram_usage_gb - reserved_stopped_ram, 2))
+        available_cpu = max(0, total_cluster_cpu - reserved_cpu)
+        available_ram = max(0.0, round(total_cluster_ram - current_ram_usage_gb - reserved_stopped_ram, 2))
 
         if req.cpu_cores > available_cpu:
             db.close()
-            raise HTTPException(status_code=400, detail=f"Недостаточно свободных ядер CPU на хосте. Запрошено: {req.cpu_cores}, доступно для выделения: {available_cpu} (всего на хосте: {host_cpu}).")
+            raise HTTPException(status_code=400, detail=f"Недостаточно свободных ядер CPU на хосте. Запрошено: {req.cpu_cores}, доступно для выделения: {available_cpu} (всего на хосте: {total_cluster_cpu}).")
         if req.memory_gb > available_ram:
             db.close()
-            raise HTTPException(status_code=400, detail=f"Недостаточно свободной оперативной памяти на хосте. Запрошено: {req.memory_gb} ГБ, доступно для выделения: {available_ram} ГБ (всего на хосте: {host_ram_gb} ГБ).")
+            raise HTTPException(status_code=400, detail=f"Недостаточно свободной оперативной памяти на хосте. Запрошено: {req.memory_gb} ГБ, доступно для выделения: {available_ram} ГБ (всего на хосте: {total_cluster_ram} ГБ).")
         # Диски ВМ, бэкапы, сетевые диски и приватные БД делят один
-        # STORAGE_CLASS. Общая проверка учитывает реальный LVM backend,
-        # backing filesystem sparse-образа и все backup DataVolume.
-        ensure_storage_capacity(db, extra_gb=req.disk_gb, k8s=client)
+        # STORAGE_CLASS (либо выбранный режим Longhorn).
+        req_sc, _req_am, _req_vm = resolve_vm_storage_spec(req.storage_mode, settings.STORAGE_CLASS)
+        ensure_storage_capacity(db, extra_gb=req.disk_gb, k8s=client, storage_class=req_sc)
 
         # Проверяем лимиты квот для обычных пользователей (студентов)
         # Квота проверяется под блокировкой строки пользователя и в той же
@@ -1595,7 +1691,13 @@ def create_vm(req: VMCreationRequest, client: K8sClient = Depends(get_k8s_client
         # закоммичена — помечаем её как Error, чтобы она не висела в Pending
         # и не занимала квоту.
         from app.queue_client import publish_task_or_fail_task
-        if not publish_task_or_fail_task("vm_tasks", {"task_id": task.id, "action": "create_vm"}, db, task):
+        queue_payload = {
+            "task_id": task.id,
+            "action": "create_vm",
+            "target_node": req.target_node,
+            "storage_mode": req.storage_mode or "auto",
+        }
+        if not publish_task_or_fail_task("vm_tasks", queue_payload, db, task):
             db.close()
             raise HTTPException(status_code=503, detail="Сервис очередей недоступен, попробуйте позже.")
 
@@ -2390,6 +2492,46 @@ def execute_vm_ssh_command(name: str, req: VMCommandExecuteRequest, client: K8sC
             "stderr": f"Не удалось выполнить команду по SSH на ВМ: {str(e)}",
             "cwd": req.cwd if req.cwd else "~"
         }
+
+class VMRelocateRequest(BaseModel):
+    target_node: str = Field(..., description="Имя целевой ноды кластера K3s")
+    convert_to_shared: bool = Field(True, description="Перевести локальный диск в общий пул Longhorn при переносе")
+    ha_mode: bool = Field(False, description="Использовать зеркало longhorn-ha (2 реплики) при конвертации диска")
+
+
+@router.post("/{name}/relocate")
+def relocate_vm_between_nodes(
+    name: str,
+    req: VMRelocateRequest,
+    client: K8sClient = Depends(get_k8s_client),
+    current_user: User = Depends(get_current_user),
+):
+    """Перемещает ВМ между нодами кластера (живой миграцией LiveMigration или с безопасным переносом диска)."""
+    check_vm_ownership(name, current_user, need="editor")
+    try:
+        client.ensure_no_backup_operation(name)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    from app.services.vm_relocate import relocate_vm_to_node
+
+    try:
+        return relocate_vm_to_node(
+            client,
+            name,
+            req.target_node.strip(),
+            convert_to_shared=req.convert_to_shared,
+            ha_mode=req.ha_mode,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except ApiException as ae:
+        if ae.status == 404:
+            raise HTTPException(status_code=404, detail=f"ВМ «{name}» не найдена в кластере.")
+        raise HTTPException(status_code=500, detail=f"Ошибка Kubernetes при перемещении ВМ: {ae.reason}")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Не удалось переместить ВМ «{name}»: {exc}")
+
 
 @router.post("/{name}/migrate")
 async def migrate_vm(name: str, target_server_id: str = Query(...), k8s: K8sClient = Depends(get_k8s_client), db: AsyncSession = Depends(get_db), current_user: User = Depends(check_admin)):

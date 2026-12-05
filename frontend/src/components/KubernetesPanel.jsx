@@ -34,6 +34,15 @@ export default function KubernetesPanel() {
   const [nsFilter, setNsFilter] = useState('all');
   const [copied, setCopied] = useState(null);
   const [togglingNode, setTogglingNode] = useState('');
+  const [drainingNode, setDrainingNode] = useState('');
+  const [drainSummary, setDrainSummary] = useState('');
+
+  // Управление общим пулом Longhorn + S3
+  const [lhDefaultClass, setLhDefaultClass] = useState('longhorn');
+  const [lhEnableS3, setLhEnableS3] = useState(true);
+  const [lhS3SizeGb, setLhS3SizeGb] = useState(60);
+  const [lhBusy, setLhBusy] = useState(false);
+  const [lhNotice, setLhNotice] = useState('');
 
   // Параметры мастера подключения 2-й ноды
   const [lvmGb, setLvmGb] = useState(40);
@@ -103,6 +112,84 @@ export default function KubernetesPanel() {
       setError(e.message);
     } finally {
       setTogglingNode('');
+    }
+  };
+
+  const handleDrainNode = async (node) => {
+    if (!window.confirm(`Освободить ноду «${node.name}»? Нода встанет на паузу (Cordon), а все запущенные на ней ВМ и общие БД автоматически переедут на соседние ноды.`)) {
+      return;
+    }
+    setDrainingNode(node.name);
+    setError('');
+    setDrainSummary('');
+    try {
+      const resp = await fetch(`/api/kubernetes/nodes/${encodeURIComponent(node.name)}/drain`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({}),
+      });
+      const resData = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(resData.detail || 'Не удалось освободить ноду');
+      }
+      const vmsMoved = (resData.relocated_vms || []).length;
+      const dbsMoved = (resData.relocated_dbs || []).length;
+      setDrainSummary(`Нода «${node.name}» поставлена на паузу: запущен перенос ${vmsMoved} ВМ и ${dbsMoved} БД на ${(resData.target_nodes || []).join(', ')}.`);
+      await fetchAll();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setDrainingNode('');
+    }
+  };
+
+  const handleInstallLonghorn = async () => {
+    setLhBusy(true);
+    setError('');
+    setLhNotice('');
+    try {
+      const resp = await fetch('/api/kubernetes/longhorn/install', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          default_class: lhDefaultClass,
+          enable_shared_s3: lhEnableS3,
+          s3_size_gb: Number(lhS3SizeGb) || 60,
+        }),
+      });
+      const resData = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(resData.detail || 'Не удалось запустить установку общего пула Longhorn');
+      }
+      setLhNotice('Запущена установка пула Longhorn и настройка KubeVirt LiveMigration на Master-ноде.');
+      await fetchAll();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLhBusy(false);
+    }
+  };
+
+  const handleSwitchStorageClass = async (scName) => {
+    setLhBusy(true);
+    setError('');
+    setLhNotice('');
+    try {
+      const resp = await fetch('/api/kubernetes/longhorn/storage-class', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ storage_class: scName }),
+      });
+      const resData = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(resData.detail || 'Не удалось переключить класс хранения');
+      }
+      setLhNotice(`Активный класс хранения для новых ВМ и БД переключён на «${scName}».`);
+      await fetchAll();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLhBusy(false);
     }
   };
 
@@ -269,6 +356,153 @@ export default function KubernetesPanel() {
           )}
 
           <div className="glass-card accent-top">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
+              <div>
+                <div className="section-title" style={{ marginBottom: '4px' }}>
+                  <HardDrive size={18} /> Единый пул дисков, БД и S3 (Longhorn + LiveMigration)
+                </div>
+                <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                  Объединяет диски всех нод кластера, позволяет перемещать работающие ВМ за 0 сек без выключения и хранит БД и S3 в общем пуле.
+                </div>
+              </div>
+              <span className={`badge ${data?.longhorn?.ready ? 'badge-success' : data?.longhorn?.installer?.running ? 'badge-warning' : 'badge-info'}`}>
+                {data?.longhorn?.ready
+                  ? `Активен (${data.storage_class})`
+                  : data?.longhorn?.installer?.running
+                  ? 'Установка пула...'
+                  : 'Локальный режим (local-path)'}
+              </span>
+            </div>
+
+            {lhNotice && (
+              <div className="alert alert-success" style={{ marginBottom: '12px', fontSize: '0.85rem' }}>
+                {lhNotice}
+              </div>
+            )}
+
+            {data?.longhorn?.installed ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div className="grid-cols-4">
+                  <div className="connect-tile">
+                    <div className="text-muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase', fontWeight: 700 }}>
+                      Общий пул (1 копия · сумма нод)
+                    </div>
+                    <div style={{ fontWeight: 800, fontSize: '1.08rem', color: 'var(--text-heading)', marginTop: '4px' }}>
+                      свободно {data.longhorn.effective_shared_free_gb} из {data.longhorn.effective_shared_total_gb} ГБ
+                    </div>
+                  </div>
+                  <div className="connect-tile">
+                    <div className="text-muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase', fontWeight: 700 }}>
+                      Зеркало HA (2 копии на 2 ноды)
+                    </div>
+                    <div style={{ fontWeight: 800, fontSize: '1.08rem', color: 'var(--text-heading)', marginTop: '4px' }}>
+                      свободно {data.longhorn.effective_ha_free_gb} из {data.longhorn.effective_ha_total_gb} ГБ
+                    </div>
+                  </div>
+                  <div className="connect-tile">
+                    <div className="text-muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase', fontWeight: 700 }}>
+                      Живая миграция ВМ (br-vms)
+                    </div>
+                    <div style={{ fontWeight: 700, color: data.longhorn.bridge_migration_permitted ? 'var(--status-success)' : 'var(--status-warning)', marginTop: '4px' }}>
+                      {data.longhorn.bridge_migration_permitted ? 'Готова (0 сек простоя)' : 'Требуется настройка KubeVirt'}
+                    </div>
+                  </div>
+                  <div className="connect-tile">
+                    <div className="text-muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase', fontWeight: 700 }}>
+                      Кластерный S3 (MinIO)
+                    </div>
+                    <div style={{ fontWeight: 700, color: data.longhorn.shared_s3?.enabled ? 'var(--status-success)' : 'var(--text-secondary)', marginTop: '4px' }}>
+                      {data.longhorn.shared_s3?.enabled
+                        ? `В общем пуле (${data.longhorn.shared_s3.size_gb} ГБ · ${data.longhorn.shared_s3.node || 'готовится'})`
+                        : 'Локальный Docker-том'}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Режим по умолчанию для новых ВМ и БД:</span>
+                  {[
+                    { id: 'longhorn', label: 'Общий пул (суммарный объём 1x)' },
+                    { id: 'longhorn-ha', label: 'Зеркало HA (2 копии на 2 ноды)' },
+                    { id: 'local-path', label: 'Локальный диск ноды' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`btn btn-sm ${data.storage_class === opt.id ? 'btn-primary' : 'btn-secondary'}`}
+                      disabled={lhBusy}
+                      onClick={() => handleSwitchStorageClass(opt.id)}
+                    >
+                      {data.storage_class === opt.id && <Check size={14} />} {opt.label}
+                    </button>
+                  ))}
+                  {!data.longhorn.shared_s3?.enabled && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={lhBusy || data.longhorn.installer?.running}
+                      onClick={handleInstallLonghorn}
+                    >
+                      Перевести S3 в общий пул
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <select
+                    className="form-control"
+                    style={{ maxWidth: '340px' }}
+                    value={lhDefaultClass}
+                    onChange={(e) => setLhDefaultClass(e.target.value)}
+                  >
+                    <option value="longhorn">Общий пул — сложить диски всех нод (1 копия + LiveMigration)</option>
+                    <option value="longhorn-ha">Отказоустойчивый HA — зеркало на 2 ноды (2 копии + автофейловер)</option>
+                  </select>
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={lhEnableS3}
+                      onChange={(e) => setLhEnableS3(e.target.checked)}
+                    />
+                    Включить общий кластерный S3 ({lhS3SizeGb} ГБ)
+                  </label>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={lhBusy || data?.longhorn?.installer?.running}
+                    onClick={handleInstallLonghorn}
+                  >
+                    {data?.longhorn?.installer?.running ? <span className="spinner" /> : <Plus size={14} />} Включить общий пул Longhorn
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '10px 14px', borderRadius: 'var(--radius-md)', background: 'var(--bg-surface)', fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>
+                  <span style={{ overflowX: 'auto' }}>
+                    {`sudo ./scripts/install-longhorn-storage.sh --set-default --default-class ${lhDefaultClass}${lhEnableS3 ? ` --enable-shared-s3 --s3-size-gb ${lhS3SizeGb}` : ''}`}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => copy(`sudo ./scripts/install-longhorn-storage.sh --set-default --default-class ${lhDefaultClass}${lhEnableS3 ? ` --enable-shared-s3 --s3-size-gb ${lhS3SizeGb}` : ''}`, 'lh-cmd')}
+                  >
+                    {copied === 'lh-cmd' ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {data?.longhorn?.installer?.log_tail && (data?.longhorn?.installer?.running || data?.longhorn?.installer?.status === 'failed') && (
+              <pre style={{ marginTop: '12px', padding: '12px', borderRadius: 'var(--radius-md)', background: '#0f172a', color: '#e2e8f0', fontSize: '0.76rem', maxHeight: '180px', overflowY: 'auto' }}>
+                {data.longhorn.installer.log_tail}
+              </pre>
+            )}
+          </div>
+
+          <div className="glass-card accent-top">
             <div className="section-title">
               <ShieldCheck size={18} /> Версии компонентов
             </div>
@@ -312,6 +546,7 @@ export default function KubernetesPanel() {
 
       {tab === 'nodes' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {drainSummary && <div className="alert alert-success">{drainSummary}</div>}
           <div className="grid-cols-3 stagger">
             {(data.nodes || []).map((n) => (
               <div key={n.name} className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -370,14 +605,27 @@ export default function KubernetesPanel() {
                   <span className={`badge ${n.schedulable ? 'badge-success' : 'badge-warning'}`}>
                     {n.schedulable ? 'Принимает ВМ' : 'На паузе (Cordon)'}
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={togglingNode === n.name}
-                    onClick={() => handleToggleNodeSchedule(n)}
-                  >
-                    {n.schedulable ? 'Пауза ВМ' : 'Разрешить ВМ'}
-                  </button>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {(data.nodes || []).length > 1 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={drainingNode === n.name || togglingNode === n.name}
+                        onClick={() => handleDrainNode(n)}
+                        title="Поставить ноду на паузу и автоматически перенести все ВМ и БД на соседние ноды"
+                      >
+                        {drainingNode === n.name ? 'Эвакуация...' : 'Освободить ноду'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={togglingNode === n.name || drainingNode === n.name}
+                      onClick={() => handleToggleNodeSchedule(n)}
+                    >
+                      {n.schedulable ? 'Пауза ВМ' : 'Разрешить ВМ'}
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}

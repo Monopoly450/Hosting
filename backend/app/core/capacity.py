@@ -254,6 +254,12 @@ def is_lvm_storage_class(name: str) -> bool:
     return "lvm" in name or "vg-" in name
 
 
+def is_longhorn_storage_class(name: str | None) -> bool:
+    """True для распределённого пула Longhorn (`longhorn`, `longhorn-ha`)."""
+    cleaned = (name or "").strip().lower()
+    return cleaned == "longhorn" or cleaned.startswith("longhorn-")
+
+
 def system_storage_class(storage_class: str | None = None) -> str:
     """Класс хранения для системных дисков ВМ, приватных БД и архивов.
     LVM используется только для подключаемых сетевых дисков, поэтому
@@ -444,8 +450,9 @@ def _read_worker_lvm_nodes_gb(k8s) -> tuple[float, float]:
 def storage_backend_totals(storage_class=None, *, k8s=None) -> dict:
     """{'backend', 'total_gb', 'free_gb'} — куда РЕАЛЬНО уйдёт новый PVC.
     LVM используется только для подключаемых сетевых дисков (когда явно
-    передан LVM storage_class). Системные диски ВМ, БД и копии всегда
-    проверяются по локальному диску хоста (или сумме Ready-нод кластера).
+    передан LVM storage_class). Если активен распределённый пул Longhorn,
+    берём суммарную ёмкость Ready-нод Longhorn (или половину для HA 2x).
+    Иначе — локальный диск хоста / сумму Ready-нод кластера.
     """
     if storage_class is not None and is_lvm_storage_class(storage_class):
         lvm = read_lvm_pool_gb()
@@ -460,6 +467,27 @@ def storage_backend_totals(storage_class=None, *, k8s=None) -> dict:
             f"STORAGE_CLASS={storage_class!r} указывает на LVM, но "
             f"группа томов {LVM_VG_NAME} не отвечает — запрещаю новые PVC")
         return {"backend": "lvm", "total_gb": 0.0, "free_gb": 0.0}
+
+    eff_sc = system_storage_class(storage_class)
+    if is_longhorn_storage_class(eff_sc) and k8s is not None:
+        try:
+            from app.services.longhorn_pool import is_ha_longhorn_class, read_longhorn_pool_status
+
+            lh = read_longhorn_pool_status(k8s)
+            if lh.get("ready") and lh.get("raw_total_gb", 0) > 0:
+                if is_ha_longhorn_class(eff_sc):
+                    return {
+                        "backend": "longhorn-ha",
+                        "total_gb": lh["effective_ha_total_gb"],
+                        "free_gb": lh["effective_ha_free_gb"],
+                    }
+                return {
+                    "backend": "longhorn",
+                    "total_gb": lh["effective_shared_total_gb"],
+                    "free_gb": lh["effective_shared_free_gb"],
+                }
+        except Exception as exc:
+            logger.debug(f"storage_backend_totals longhorn fallback: {exc}")
 
     host = cluster_compute_totals(host_totals(), k8s=k8s)
     return {"backend": "local", "total_gb": host["disk_gb"], "free_gb": host["disk_free_gb"]}
@@ -613,7 +641,13 @@ def ensure_storage_capacity(db, *, extra_gb: float, k8s=None, storage_class=None
     free = available_disk_gb(backend["total_gb"], backend["free_gb"], reserved)
 
     if extra_gb > free:
-        where = "LVM-пуле" if backend["backend"] == "lvm" else "локальном диске хоста"
+        where = (
+            "LVM-пуле"
+            if backend["backend"] == "lvm"
+            else "распределённом пуле Longhorn"
+            if str(backend["backend"]).startswith("longhorn")
+            else "локальном диске хоста"
+        )
         raise HTTPException(
             status_code=400,
             detail=f"Недостаточно места на {where}. Запрошено: {extra_gb} ГБ, "

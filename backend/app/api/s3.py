@@ -27,9 +27,13 @@ class BucketResponse(BaseModel):
     owner_username: str
     purpose: str = "user"
 
+def get_minio_endpoint() -> str:
+    return (os.getenv("MINIO_ENDPOINT") or "127.0.0.1:9000").strip().replace("http://", "").replace("https://", "")
+
+
 def get_minio_client():
     return Minio(
-        "127.0.0.1:9000",
+        get_minio_endpoint(),
         access_key=os.getenv("MINIO_ROOT_USER", "minioadmin"),
         secret_key=os.getenv("MINIO_ROOT_PASSWORD", "minioadmin-secret-2026"),
         secure=False
@@ -112,7 +116,7 @@ def create_bucket(req: BucketCreateRequest, current_user: User = Depends(get_cur
 
                 # Настраиваем алиас для mc
                 subprocess.run([
-                    "mc", "alias", "set", "myminio", "http://127.0.0.1:9000",
+                    "mc", "alias", "set", "myminio", f"http://{get_minio_endpoint()}",
                     root_user, root_password
                 ], capture_output=True, check=True, timeout=10)
 

@@ -2349,6 +2349,18 @@ class K8sClient:
                     except ValueError:
                         pass
 
+        mig_info = {
+            "storage_class": disks[0]["storage_class"] if disks and disks[0].get("storage_class") else system_storage_class(settings.STORAGE_CLASS),
+            "live_migratable": False,
+            "preferred_node": "",
+            "migration_state": None,
+        }
+        try:
+            from app.services.vm_relocate import read_vm_migration_info
+            mig_info = read_vm_migration_info(self, name, vm, vmi, namespace=namespace)
+        except Exception as mig_err:
+            logger.debug(f"read_vm_migration_info({name}): {mig_err}")
+
         return {
             "name": name,
             "namespace": namespace,
@@ -2367,7 +2379,11 @@ class K8sClient:
             "https_port": https_port,
             "app_port": app_port,
             "app_int_port": app_int_port,
-            "node": node_name,
+            "node": node_name or mig_info.get("preferred_node") or "",
+            "storage_class": mig_info["storage_class"],
+            "live_migratable": mig_info["live_migratable"],
+            "preferred_node": mig_info["preferred_node"],
+            "migration_state": mig_info["migration_state"],
             "created_at": creation_timestamp,
             "credentials": credentials,
             "backup_operation": (vm.get("metadata", {}).get("annotations") or {}).get(self.S3_OPERATION) or (
@@ -3337,9 +3353,10 @@ class K8sClient:
             {"metadata": {"annotations": {self.RESTART_AFTER_RESTORE: None}}},
         )
 
-    def create_private_db(self, db_name: str, engine: str, db_user: str, db_password: str, vm_name: str = None, namespace: str = "default"):
+    def create_private_db(self, db_name: str, engine: str, db_user: str, db_password: str, vm_name: str = None, namespace: str = "default", storage_class: str = None, target_node: str = None):
         """Создает выделенный приватный под базы данных с диском на СХД и сетевой политикой в K8s"""
         from app.core.capacity import system_storage_class
+        resolved_sc = system_storage_class(storage_class if storage_class else settings.STORAGE_CLASS)
         # 1. Создаем PVC под хранилище
         pvc_body = {
             "apiVersion": "v1",
@@ -3349,7 +3366,7 @@ class K8sClient:
             },
             "spec": {
                 "accessModes": ["ReadWriteOnce"],
-                "storageClassName": system_storage_class(settings.STORAGE_CLASS),
+                "storageClassName": resolved_sc,
                 "resources": {
                     "requests": {
                         "storage": f"{DB_PVC_SIZE_GB}Gi"
@@ -3406,6 +3423,7 @@ class K8sClient:
             },
             "spec": {
                 "replicas": 1,
+                "strategy": {"type": "Recreate"},
                 "selector": {
                     "matchLabels": {
                         "app": f"db-{db_name}"
@@ -3418,6 +3436,7 @@ class K8sClient:
                         }
                     },
                     "spec": {
+                        **({"nodeSelector": {"kubernetes.io/hostname": target_node}} if target_node else {}),
                         "containers": [
                             {
                                 "name": "db",
@@ -3764,13 +3783,13 @@ class K8sClient:
         """Гарантирует, что CDI использует local-path для scratchSpaceStorageClass,
         и автоматически исправляет зависшие в импорте DataVolume/PVC со старым
         классом openebs-lvm, малым объёмом ISO (6Gi -> 10Gi) или устаревшими URL."""
-        from app.core.capacity import is_lvm_storage_class, system_storage_class
+        from app.core.capacity import is_longhorn_storage_class, is_lvm_storage_class, system_storage_class
         from app.api.vms import normalize_image_url
 
         target_sc = system_storage_class(settings.STORAGE_CLASS)
         changed = False
 
-        # 1. Патчим глобальный конфиг CDI (scratchSpaceStorageClass -> local-path)
+        # 1. Патчим глобальный конфиг CDI (scratchSpaceStorageClass -> активный системный класс)
         try:
             self.custom_api.patch_cluster_custom_object(
                 "cdi.kubevirt.io", "v1beta1", "cdis", "cdi",
@@ -3779,17 +3798,21 @@ class K8sClient:
         except Exception as e:
             logger.debug(f"reconcile_cdi_storage (cdi patch): {e}")
 
-        # 2. Патчим StorageProfile local-path для корректного режима ReadWriteOnce/Filesystem
+        # 2. Патчим StorageProfile: для Longhorn нужны и RWX Block (живая миграция ВМ),
+        #    и RWO Filesystem (БД и scratch); для local-path — RWO Filesystem.
         try:
+            if is_longhorn_storage_class(target_sc):
+                claim_sets = [
+                    {"accessModes": ["ReadWriteMany"], "volumeMode": "Block"},
+                    {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"},
+                ]
+            else:
+                claim_sets = [
+                    {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}
+                ]
             self.custom_api.patch_cluster_custom_object(
                 "cdi.kubevirt.io", "v1beta1", "storageprofiles", target_sc,
-                {
-                    "spec": {
-                        "claimPropertySets": [
-                            {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}
-                        ]
-                    }
-                },
+                {"spec": {"claimPropertySets": claim_sets}},
             )
         except Exception as e:
             logger.debug(f"reconcile_cdi_storage (storageprofile patch): {e}")

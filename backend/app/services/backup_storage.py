@@ -59,8 +59,9 @@ def ensure_backup_bucket(db, owner_id: int, s3) -> str:
         with open(policy_path, "w", encoding="utf-8") as stream:
             json.dump(policy, stream)
         base = ["mc", "--config-dir", config]
+        minio_ep = (os.getenv("MINIO_ENDPOINT") or "127.0.0.1:9000").strip().replace("http://", "").replace("https://", "")
         _run_mc(base + [
-            "alias", "set", "backup", "http://127.0.0.1:9000",
+            "alias", "set", "backup", f"http://{minio_ep}",
             os.environ["MINIO_ROOT_USER"], os.environ["MINIO_ROOT_PASSWORD"],
         ])
         _run_mc(base + [

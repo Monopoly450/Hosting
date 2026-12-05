@@ -48,7 +48,7 @@ except Exception as e:
     write_crash_log(e)
     sys.exit(1)
 
-def process_vm_task(db: Session, task_id: int):
+def process_vm_task(db: Session, task_id: int, target_node: str = None, storage_mode: str = None):
     task = db.query(VMTask).filter(VMTask.id == task_id).first()
     if not task:
         logger.error(f"Task {task_id} not found")
@@ -85,6 +85,10 @@ def process_vm_task(db: Session, task_id: int):
             # Сеть кластера прокидываем в манифест — для Linux интерфейс со
             # статическим IP добавит generate_linux_manifest.
             cluster_network = multus_network
+            pass
+
+        FakeReq.target_node = target_node
+        FakeReq.storage_mode = storage_mode or "auto"
 
         # Вызываем логику создания ВМ
         from .api.vms import generate_linux_manifest, generate_windows_manifest, generate_random_password, default_user_for, generate_mac_address
@@ -362,7 +366,12 @@ def callback(ch, method, properties, body):
         db = SessionLocal()
         try:
             if action == "create_vm":
-                process_vm_task(db, task_id)
+                process_vm_task(
+                    db,
+                    task_id,
+                    target_node=data.get("target_node"),
+                    storage_mode=data.get("storage_mode"),
+                )
             elif action == "clone_vm":
                 process_clone_task(db, task_id, data.get("source_name"))
             elif action == "attach_network":
