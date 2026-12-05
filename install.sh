@@ -14,9 +14,10 @@
 # вопросы, а с флагом --yes (или -y) не спрашивает вообще ничего — все пароли
 # генерируются автоматически, подходит для автоматизированного разворачивания.
 #
-# Скрипт делает всё за один прогон: ставит K3s, Multus, KubeVirt, CDI,
-# сетевой мост br-vms, Prometheus, LVM-хранилище, создаёт .env, регистрирует
-# автозапуск и поднимает панель через docker compose.
+# Скрипт делает всё за один прогон: навсегда фиксирует статический IP хоста,
+# ставит K3s, Multus, KubeVirt, CDI, сетевой мост br-vms, Prometheus,
+# LVM-хранилище, создаёт .env, регистрирует автозапуск и поднимает панель.
+# Для быстрой фиксации IP на уже установленном сервере: sudo ./install.sh --lock-ip
 # Безопасно запускать повторно — уже выполненные шаги пропускаются.
 
 set -e
@@ -44,9 +45,11 @@ step() {
 }
 
 AUTO_YES=false
+LOCK_IP_ONLY=false
 for arg in "$@"; do
     case "$arg" in
         -y|--yes) AUTO_YES=true ;;
+        --lock-ip|--fix-ip) LOCK_IP_ONLY=true ;;
     esac
 done
 
@@ -65,6 +68,7 @@ echo -e "${NC}"
 
 # ============================== 1. Виртуализация ==============================
 
+if [ "$LOCK_IP_ONLY" != true ]; then
 step "Проверка аппаратной виртуализации (KVM)"
 KVM_SUPPORTED=true
 if [ ! -e /dev/kvm ]; then
@@ -110,6 +114,7 @@ if [ "$KVM_SUPPORTED" = true ]; then
             warn "Модуль ${NESTED_MOD} занят, вложенность применится только после: sudo reboot"
         fi
     fi
+fi
 fi
 
 step "Определение активного сетевого интерфейса"
@@ -182,35 +187,42 @@ EOF
 
 step "Установка системных пакетов"
 prepare_host_dns_resilience
-# Если предыдущий запуск прервался на полунастроенном пакете dnsmasq — лечим его
-# конфиг ДО первого вызова apt-get, иначе dpkg повторит старт со старым конфигом.
-if [ -f /etc/default/dnsmasq ] || dpkg -s dnsmasq &>/dev/null; then
-    prepare_dnsmasq_dhcp_config
-    dpkg --configure -a || true
-fi
-apt-get update
-apt-get install -y curl iptables bridge-utils jq net-tools openssl nginx fail2ban whiptail lvm2 thin-provisioning-tools
-
-# Nginx нужен только как балансировщик (aegis_balancer_*.conf). Его дефолтный
-# сайт занимает порт 80, а он нужен Caddy для HTTP-01 проверки доменов.
-if [ -e /etc/nginx/sites-enabled/default ]; then
-    log "Отключение дефолтного сайта nginx (порт 80 нужен Caddy для TLS)..."
-    rm -f /etc/nginx/sites-enabled/default
-    nginx -t &>/dev/null && systemctl reload nginx || true
-fi
-
-log "Проверка и установка Docker & Docker Compose..."
-if ! command -v docker &> /dev/null; then
-    apt-get install -y docker.io docker-compose-v2
-    systemctl enable --now docker
-    log "Docker установлен."
+if [ "$LOCK_IP_ONLY" = true ]; then
+    if ! command -v python3 &>/dev/null || ! python3 -c "import yaml" &>/dev/null; then
+        apt-get update
+        apt-get install -y python3 python3-yaml iproute2
+    fi
 else
-    log "Docker уже установлен."
-fi
+    # Если предыдущий запуск прервался на полунастроенном пакете dnsmasq — лечим его
+    # конфиг ДО первого вызова apt-get, иначе dpkg повторит старт со старым конфигом.
+    if [ -f /etc/default/dnsmasq ] || dpkg -s dnsmasq &>/dev/null; then
+        prepare_dnsmasq_dhcp_config
+        dpkg --configure -a || true
+    fi
+    apt-get update
+    apt-get install -y curl iptables bridge-utils jq net-tools openssl nginx fail2ban whiptail lvm2 thin-provisioning-tools python3 python3-yaml
 
-# mc используется только backend и worker. Их Dockerfile устанавливает
-# проверенный клиент; отдельная загрузка на хосте не нужна.
-log "MinIO Client (mc) будет установлен при сборке контейнеров backend и worker."
+    # Nginx нужен только как балансировщик (aegis_balancer_*.conf). Его дефолтный
+    # сайт занимает порт 80, а он нужен Caddy для HTTP-01 проверки доменов.
+    if [ -e /etc/nginx/sites-enabled/default ]; then
+        log "Отключение дефолтного сайта nginx (порт 80 нужен Caddy для TLS)..."
+        rm -f /etc/nginx/sites-enabled/default
+        nginx -t &>/dev/null && systemctl reload nginx || true
+    fi
+
+    log "Проверка и установка Docker & Docker Compose..."
+    if ! command -v docker &> /dev/null; then
+        apt-get install -y docker.io docker-compose-v2
+        systemctl enable --now docker
+        log "Docker установлен."
+    else
+        log "Docker уже установлен."
+    fi
+
+    # mc используется только backend и worker. Их Dockerfile устанавливает
+    # проверенный клиент; отдельная загрузка на хосте не нужна.
+    log "MinIO Client (mc) будет установлен при сборке контейнеров backend и worker."
+fi
 
 # ============================== Пароли (.env) ==============================
 #
@@ -235,10 +247,10 @@ if [ "$AUTO_YES" != true ] && [ -t 0 ] && [ -t 1 ] && command -v whiptail &>/dev
     USE_WHIPTAIL=true
 fi
 
-if [ "$USE_WHIPTAIL" = true ]; then
+if [ "$USE_WHIPTAIL" = true ] && [ "$LOCK_IP_ONLY" != true ]; then
     whiptail --title "$WT_TITLE" --msgbox \
-"Сейчас потребуется задать несколько паролей.\n\nДля любого поля можно просто нажать OK не вводя ничего — тогда будет использовано надёжное случайно сгенерированное значение. Дальше установка пойдёт без вопросов." \
-        13 70
+"Сейчас потребуется задать несколько паролей и подтвердить постоянный IP сервера.\n\nДля любого поля можно просто нажать OK не вводя ничего — тогда текущий IP сервера зафиксируется навсегда, а для паролей подставятся надёжные случайные значения. Дальше установка пойдёт без вопросов." \
+        14 72
 fi
 
 ask_secret() {
@@ -295,6 +307,454 @@ ask_value() {
 
 detect_host_ip() {
     ip route get 8.8.8.8 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="src") print $(i+1)}' | head -n1
+}
+
+# ============================== Постоянная фиксация статического IP ==============================
+#
+# По умолчанию свежая Ubuntu Server получает адрес по DHCP. При истечении аренды
+# или перезагрузке роутера/сервера адрес может смениться, что ломает сертификат и
+# ноду K3s (--node-ip), проброс портов роутера и подключение внешних агентов.
+# Функции ниже переводят активный сетевой интерфейс на постоянный статический IP
+# (Netplan / NetworkManager / ifupdown / systemd-networkd), отключают перезапись
+# сети со стороны cloud-init, страхуют адрес при загрузке в aegis-network.service
+# и закрепляют IP в /etc/rancher/k3s/config.yaml.
+
+PINNED_HOST_IP=""
+PINNED_HOST_CIDR=""
+PINNED_HOST_GW=""
+
+write_netplan_static_ip() {
+    local np_dir="$1" iface="$2" mac="$3" cidr="$4" gw="$5" dns_csv="$6" all_if_csv="$7" onlink_flag="${8:-false}"
+    python3 - "$np_dir" "$iface" "$mac" "$cidr" "$gw" "$dns_csv" "$all_if_csv" "$onlink_flag" <<'PYEOF'
+import fnmatch
+import glob
+import ipaddress
+import os
+import sys
+import yaml
+
+np_dir, iface, mac, cidr_s, gw_s, dns_csv, all_if_csv, onlink_s = sys.argv[1:9]
+mac = (mac or "").strip().lower()
+iface_ip = ipaddress.ip_interface(cidr_s.strip())
+if iface_ip.version != 4:
+    raise ValueError("Поддерживается только IPv4 CIDR")
+cidr_norm = str(iface_ip)
+
+gw_norm = ""
+need_onlink = (onlink_s == "true")
+if gw_s.strip():
+    gw_obj = ipaddress.ip_address(gw_s.strip())
+    gw_norm = str(gw_obj)
+    if gw_obj not in iface_ip.network:
+        need_onlink = True
+
+dns_list = []
+for raw_d in (dns_csv or "").replace(" ", ",").split(","):
+    raw_d = raw_d.strip()
+    if not raw_d:
+        continue
+    try:
+        ip_d = ipaddress.ip_address(raw_d)
+        if ip_d.version == 4 and not ip_d.is_loopback and str(ip_d) not in dns_list:
+            dns_list.append(str(ip_d))
+    except ValueError:
+        pass
+for pub_dns in ("8.8.8.8", "1.1.1.1"):
+    if pub_dns not in dns_list:
+        dns_list.append(pub_dns)
+
+all_ifaces = [x.strip() for x in (all_if_csv or "").split(",") if x.strip()]
+files = sorted(set(glob.glob(os.path.join(np_dir, "*.yaml")) + glob.glob(os.path.join(np_dir, "*.yml"))))
+
+docs = []
+renderer = None
+exact_matches = []
+glob_matches = []
+
+for idx, fp in enumerate(files):
+    with open(fp, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        data = {}
+    net = data.get("network")
+    if isinstance(net, dict):
+        if net.get("renderer") and not renderer:
+            renderer = net["renderer"]
+        for sec in ("ethernets", "bridges", "bonds", "vlans"):
+            sec_map = net.get(sec)
+            if not isinstance(sec_map, dict):
+                continue
+            for skey, sval in list(sec_map.items()):
+                if not isinstance(sval, dict):
+                    sval = {}
+                    sec_map[skey] = sval
+                m_obj = sval.get("match") if isinstance(sval.get("match"), dict) else {}
+                m_mac = str(m_obj.get("macaddress") or "").strip().lower()
+                m_name = str(m_obj.get("name") or "").strip()
+                set_name = str(sval.get("set-name") or "").strip()
+                if skey == iface or set_name == iface or (mac and m_mac == mac):
+                    exact_matches.append((idx, sec, skey))
+                elif m_name and any(ch in m_name for ch in "*?[") and fnmatch.fnmatch(iface, m_name):
+                    glob_matches.append((idx, sec, skey, m_name))
+    docs.append([fp, data])
+
+
+def configure_stanza(stanza: dict) -> dict:
+    st = dict(stanza)
+    old_addrs = st.get("addresses") if isinstance(st.get("addresses"), list) else []
+    v6_addrs = [str(a) for a in old_addrs if ":" in str(a)]
+    st["dhcp4"] = False
+    st.pop("gateway4", None)
+    st.pop("dhcp4-overrides", None)
+    st["addresses"] = [cidr_norm] + v6_addrs
+    old_routes = st.get("routes") if isinstance(st.get("routes"), list) else []
+    kept_routes = [
+        r for r in old_routes
+        if isinstance(r, dict) and str(r.get("to") or "") not in ("default", "0.0.0.0/0")
+    ]
+    if gw_norm:
+        def_route = {"to": "default", "via": gw_norm}
+        if need_onlink:
+            def_route["on-link"] = True
+        st["routes"] = [def_route] + kept_routes
+    elif kept_routes:
+        st["routes"] = kept_routes
+    ns = dict(st.get("nameservers")) if isinstance(st.get("nameservers"), dict) else {}
+    ns["addresses"] = dns_list
+    st["nameservers"] = ns
+    return st
+
+
+def write_yaml(path: str, payload: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as wf:
+        yaml.safe_dump(payload, wf, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    os.chmod(path, 0o600)
+
+
+if exact_matches:
+    p_idx, p_sec, p_key = exact_matches[0]
+    old_stanza = docs[p_idx][1]["network"][p_sec][p_key]
+    new_stanza = configure_stanza(old_stanza)
+    removed_dups = False
+    for d_idx, d_sec, d_key in exact_matches[1:]:
+        if (d_idx, d_sec, d_key) != (p_idx, p_sec, p_key):
+            docs[d_idx][1]["network"][d_sec].pop(d_key, None)
+            removed_dups = True
+            net_d = docs[d_idx][1]["network"]
+            if not net_d.get(d_sec):
+                net_d.pop(d_sec, None)
+            has_any = any(net_d.get(k) for k in ("ethernets", "bridges", "bonds", "vlans", "wifis"))
+            if has_any:
+                write_yaml(docs[d_idx][0], docs[d_idx][1])
+            elif os.path.exists(docs[d_idx][0]):
+                os.remove(docs[d_idx][0])
+    for fp, _ in docs:
+        if os.path.exists(fp):
+            os.chmod(fp, 0o600)
+    if old_stanza == new_stanza and not removed_dups:
+        print("UNCHANGED")
+        sys.exit(0)
+    docs[p_idx][1]["network"].setdefault("version", 2)
+    docs[p_idx][1]["network"][p_sec][p_key] = new_stanza
+    write_yaml(docs[p_idx][0], docs[p_idx][1])
+    print("UPDATED:" + docs[p_idx][0])
+elif glob_matches:
+    g_idx, g_sec, g_key, g_pat = glob_matches[0]
+    other_nics = [n for n in all_ifaces if n != iface and fnmatch.fnmatch(n, g_pat)]
+    for fp, _ in docs:
+        if os.path.exists(fp):
+            os.chmod(fp, 0o600)
+    if not other_nics:
+        st = dict(docs[g_idx][1]["network"][g_sec][g_key])
+        if isinstance(st.get("match"), dict):
+            st["match"] = dict(st["match"])
+            st["match"]["name"] = iface
+        docs[g_idx][1]["network"].setdefault("version", 2)
+        docs[g_idx][1]["network"][g_sec][g_key] = configure_stanza(st)
+        write_yaml(docs[g_idx][0], docs[g_idx][1])
+        print("UPDATED:" + docs[g_idx][0])
+    else:
+        net_dict = {"version": 2}
+        if renderer:
+            net_dict["renderer"] = renderer
+        st_multi = configure_stanza({"match": {"name": iface}})
+        net_dict["ethernets"] = {f"00-aegis-{iface}": st_multi}
+        target_p = os.path.join(np_dir, "01-aegis-static-ip.yaml")
+        write_yaml(target_p, {"network": net_dict})
+        print("CREATED:" + target_p)
+else:
+    for fp, _ in docs:
+        if os.path.exists(fp):
+            os.chmod(fp, 0o600)
+    net_dict = {"version": 2}
+    if renderer:
+        net_dict["renderer"] = renderer
+    net_dict["ethernets"] = {iface: configure_stanza({})}
+    target_p = os.path.join(np_dir, "90-aegis-static-ip.yaml")
+    write_yaml(target_p, {"network": net_dict})
+    print("CREATED:" + target_p)
+PYEOF
+}
+
+ensure_k3s_ip_pin() {
+    local cfg_path="${1:-/etc/rancher/k3s/config.yaml}"
+    local pinned_ip="$2"
+    local fresh_k3s="${3:-false}"
+    [ -n "$pinned_ip" ] || return 0
+    python3 - "$cfg_path" "$pinned_ip" "$fresh_k3s" <<'PYEOF'
+import os
+import sys
+import yaml
+
+cfg_path, pinned_ip, fresh_k3s = sys.argv[1:4]
+data = {}
+if os.path.isfile(cfg_path):
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        loaded = yaml.safe_load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+
+tls_san = data.get("tls-san")
+if isinstance(tls_san, str):
+    tls_san = [tls_san]
+elif not isinstance(tls_san, list):
+    tls_san = []
+if pinned_ip not in tls_san:
+    tls_san.append(pinned_ip)
+data["tls-san"] = tls_san
+
+if fresh_k3s == "true" and not data.get("node-ip"):
+    data["node-ip"] = pinned_ip
+
+os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+with open(cfg_path, "w", encoding="utf-8") as wf:
+    yaml.safe_dump(data, wf, default_flow_style=False, sort_keys=False, allow_unicode=True)
+os.chmod(cfg_path, 0o600)
+PYEOF
+}
+
+write_aegis_network_setup_script() {
+    local script_path="${1:-/usr/local/bin/aegis-network-setup.sh}"
+    local static_conf="${2:-/etc/aegis/static-ip.conf}"
+    mkdir -p "$(dirname "$script_path")"
+    cat <<EOF > "$script_path"
+#!/usr/bin/env bash
+set -e
+
+# Страховка постоянного статического IP хоста до старта K3s и Docker
+if [ -f "${static_conf}" ]; then
+    . "${static_conf}"
+    if [ -n "\${STATIC_IFACE:-}" ] && [ -n "\${STATIC_CIDR:-}" ] && /sbin/ip link show "\$STATIC_IFACE" &>/dev/null; then
+        /sbin/ip link set "\$STATIC_IFACE" up || true
+        if ! /sbin/ip -4 -o addr show dev "\$STATIC_IFACE" | grep -qF "\${STATIC_IP}/"; then
+            /sbin/ip addr add "\$STATIC_CIDR" dev "\$STATIC_IFACE" || true
+        fi
+        if [ -n "\${STATIC_GW:-}" ] && ! /sbin/ip -4 route show default | grep -q .; then
+            if [ "\${STATIC_ONLINK:-false}" = "true" ]; then
+                /sbin/ip route replace default via "\$STATIC_GW" dev "\$STATIC_IFACE" onlink || true
+            else
+                /sbin/ip route replace default via "\$STATIC_GW" dev "\$STATIC_IFACE" || true
+            fi
+        fi
+    fi
+fi
+
+/sbin/ip link show br-vms &>/dev/null || /sbin/ip link add br-vms type bridge
+/sbin/ip addr show dev br-vms | grep -q "172.20.0.1/24" || /sbin/ip addr add 172.20.0.1/24 dev br-vms
+/sbin/ip link set br-vms up
+
+/sbin/sysctl -w net.ipv4.ip_forward=1
+
+ACTIVE_IFACE=\$(/sbin/ip route | grep default | awk '{print \$5}' | head -n1)
+if [ -n "\$ACTIVE_IFACE" ]; then
+    /sbin/iptables -t nat -C POSTROUTING -s 172.20.0.0/24 -o "\$ACTIVE_IFACE" -j MASQUERADE &>/dev/null || \\
+        /sbin/iptables -t nat -A POSTROUTING -s 172.20.0.0/24 -o "\$ACTIVE_IFACE" -j MASQUERADE
+    /sbin/iptables -C FORWARD -i br-vms -j ACCEPT &>/dev/null || \\
+        /sbin/iptables -A FORWARD -i br-vms -j ACCEPT
+    /sbin/iptables -C FORWARD -o br-vms -m state --state RELATED,ESTABLISHED -j ACCEPT &>/dev/null || \\
+        /sbin/iptables -A FORWARD -o br-vms -m state --state RELATED,ESTABLISHED -j ACCEPT
+fi
+EOF
+    chmod +x "$script_path"
+}
+
+lock_host_static_ip() {
+    if [ "${AEGIS_SKIP_STATIC_IP:-false}" = "true" ] || [ "${AEGIS_SKIP_STATIC_IP:-0}" = "1" ]; then
+        warn "AEGIS_SKIP_STATIC_IP задан — постоянная фиксация статического IP пропущена."
+        return 0
+    fi
+
+    local cur_ip cur_cidr cur_prefix def_route cur_gw onlink_flag active_mac
+    local dns_servers all_ifaces chosen_cidr chosen_gw valid_cidr backup_dir np_res conn_uuid
+
+    cur_ip=$(detect_host_ip)
+    if [ -n "$cur_ip" ]; then
+        cur_cidr=$(ip -4 -o addr show dev "$ACTIVE_IFACE" scope global 2>/dev/null | awk -v t="$cur_ip" '$4 ~ "^"t"/" {print $4; exit}')
+    fi
+    if [ -z "$cur_cidr" ]; then
+        cur_cidr=$(ip -4 -o addr show dev "$ACTIVE_IFACE" scope global 2>/dev/null | awk '{print $4; exit}')
+    fi
+    if [ -z "$cur_cidr" ]; then
+        warn "Не удалось определить IPv4/маску на интерфейсе ${ACTIVE_IFACE} — фиксация статического IP пропущена."
+        return 0
+    fi
+    cur_ip="${cur_cidr%/*}"
+    cur_prefix="${cur_cidr#*/}"
+
+    def_route=$(ip -4 route show default dev "$ACTIVE_IFACE" 2>/dev/null | head -n1)
+    [ -z "$def_route" ] && def_route=$(ip -4 route show default 2>/dev/null | head -n1)
+    cur_gw=$(echo "$def_route" | awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}')
+    onlink_flag="false"
+    if echo "$def_route" | grep -qw "onlink"; then
+        onlink_flag="true"
+    fi
+    active_mac=$(cat "/sys/class/net/${ACTIVE_IFACE}/address" 2>/dev/null || echo "")
+
+    # Собираем текущие не-loopback DNS-серверы (сохраняя локальный DNS домена/роутера)
+    dns_servers=$(
+        {
+            resolvectl dns "$ACTIVE_IFACE" 2>/dev/null | sed 's/^[^:]*://'
+            awk '/^nameserver[[:space:]]+/ {print $2}' /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null
+        } | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -vE '^127\.' | awk '!seen[$0]++' | paste -sd, - || true
+    )
+    [ -z "$dns_servers" ] && dns_servers="8.8.8.8,1.1.1.1"
+
+    all_ifaces=$(ls /sys/class/net 2>/dev/null | grep -vE '^(lo|br-vms|docker0|cni0|flannel\.|veth|virbr|cali|tunl)' | paste -sd, - || true)
+
+    # Если адрес уже был зафиксирован ранее или передан через AEGIS_STATIC_IP — используем его без лишних вопросов
+    if [ -n "${AEGIS_STATIC_IP:-}" ]; then
+        chosen_cidr="$AEGIS_STATIC_IP"
+        chosen_gw="${AEGIS_STATIC_GW:-$cur_gw}"
+    elif [ -f /etc/aegis/static-ip.conf ] && [ "$LOCK_IP_ONLY" != true ]; then
+        chosen_cidr=$(grep -E '^STATIC_CIDR=' /etc/aegis/static-ip.conf 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"'\''')
+        chosen_gw=$(grep -E '^STATIC_GW=' /etc/aegis/static-ip.conf 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"'\''')
+        [ -z "$chosen_cidr" ] && chosen_cidr="$cur_cidr"
+        [ -z "$chosen_gw" ] && chosen_gw="$cur_gw"
+    else
+        while true; do
+            chosen_cidr=$(ask_value "Постоянный статический IP сервера на ${ACTIVE_IFACE} (шлюз ${cur_gw:-авто}). Нажмите OK/Enter, чтобы навсегда закрепить текущий IP и отключить смену по DHCP" "$cur_cidr")
+            chosen_cidr=$(printf '%s' "$chosen_cidr" | tr -d '[:space:]')
+            [[ "$chosen_cidr" != */* ]] && chosen_cidr="${chosen_cidr}/${cur_prefix}"
+            valid_cidr=$(python3 -c 'import ipaddress,sys; ip=ipaddress.ip_interface(sys.argv[1]); assert ip.version==4 and not ip.ip.is_loopback and 8<=ip.network.prefixlen<=32; print(ip)' "$chosen_cidr" 2>/dev/null || true)
+            if [ -n "$valid_cidr" ]; then
+                chosen_cidr="$valid_cidr"
+                break
+            fi
+            warn "Некорректный формат IPv4/маски: ${chosen_cidr} (пример: ${cur_cidr})."
+            if [ "$AUTO_YES" = true ]; then
+                chosen_cidr="$cur_cidr"
+                break
+            fi
+        done
+        chosen_gw="${AEGIS_STATIC_GW:-$cur_gw}"
+    fi
+
+    PINNED_HOST_CIDR="$chosen_cidr"
+    PINNED_HOST_IP="${chosen_cidr%/*}"
+    PINNED_HOST_GW="$chosen_gw"
+
+    # Проверяем необходимость флага onlink (для облачных VPS с маской /32 или внешним шлюзом)
+    if [ -n "$PINNED_HOST_GW" ] && [ "$onlink_flag" != "true" ]; then
+        onlink_flag=$(python3 -c 'import ipaddress,sys; ifc=ipaddress.ip_interface(sys.argv[1]); gw=ipaddress.ip_address(sys.argv[2]); print("true" if gw not in ifc.network else "false")' "$PINNED_HOST_CIDR" "$PINNED_HOST_GW" 2>/dev/null || echo "false")
+    fi
+
+    # 1. Запрещаем cloud-init перетирать сетевые настройки обратно на DHCP после перезагрузки
+    if [ -d /etc/cloud ]; then
+        mkdir -p /etc/cloud/cloud.cfg.d
+        echo "network: {config: disabled}" > /etc/cloud/cloud.cfg.d/99-aegis-disable-network-config.cfg
+        log "Отключена перезапись сети со стороны cloud-init (99-aegis-disable-network-config.cfg)."
+    fi
+
+    # 2. Сохраняем паспорт фиксированного IP для ранней загрузочной страховки aegis-network.service
+    mkdir -p /etc/aegis
+    cat <<EOF > /etc/aegis/static-ip.conf
+STATIC_IFACE="${ACTIVE_IFACE}"
+STATIC_IP="${PINNED_HOST_IP}"
+STATIC_CIDR="${PINNED_HOST_CIDR}"
+STATIC_GW="${PINNED_HOST_GW}"
+STATIC_ONLINK="${onlink_flag}"
+EOF
+    chmod 600 /etc/aegis/static-ip.conf
+
+    # 3. Прописываем постоянную статику в активный сетевой менеджер ОС
+    if command -v netplan &>/dev/null && [ -d /etc/netplan ]; then
+        backup_dir="/var/backups/aegis-netplan/$(date +'%Y%m%d-%H%M%S')"
+        mkdir -p "$backup_dir"
+        cp -a /etc/netplan/*.yaml /etc/netplan/*.yml "$backup_dir/" 2>/dev/null || true
+
+        if np_res=$(write_netplan_static_ip "/etc/netplan" "$ACTIVE_IFACE" "$active_mac" "$PINNED_HOST_CIDR" "$PINNED_HOST_GW" "$dns_servers" "$all_ifaces" "$onlink_flag"); then
+            if [ "$np_res" = "UNCHANGED" ]; then
+                log "Статический IP ${PINNED_HOST_CIDR} (шлюз ${PINNED_HOST_GW:-нет}) уже закреплён в Netplan."
+            elif netplan generate; then
+                netplan apply || warn "netplan apply вернул предупреждение — адрес дополнительно удерживается службой aegis-network."
+                log "Статический IP ${PINNED_HOST_CIDR} навсегда закреплён в Netplan (${np_res#*:}, DHCP отключён)."
+            else
+                warn "Проверка netplan generate не прошла — откатываю бэкап из ${backup_dir}."
+                rm -f /etc/netplan/01-aegis-static-ip.yaml /etc/netplan/90-aegis-static-ip.yaml
+                cp -a "$backup_dir"/. /etc/netplan/ 2>/dev/null || true
+            fi
+        else
+            warn "Не удалось обновить YAML Netplan — откатываю бэкап из ${backup_dir}."
+            cp -a "$backup_dir"/. /etc/netplan/ 2>/dev/null || true
+        fi
+    elif systemctl is-active --quiet NetworkManager 2>/dev/null && command -v nmcli &>/dev/null; then
+        conn_uuid=$(nmcli -g UUID,DEVICE connection show --active 2>/dev/null | awk -F: -v d="$ACTIVE_IFACE" '$2==d {print $1; exit}')
+        if [ -n "$conn_uuid" ]; then
+            nmcli connection modify "$conn_uuid" \
+                ipv4.method manual \
+                ipv4.addresses "$PINNED_HOST_CIDR" \
+                ipv4.gateway "$PINNED_HOST_GW" \
+                ipv4.dns "${dns_servers//,/ }" \
+                ipv4.ignore-auto-dns yes \
+                connection.autoconnect yes
+            nmcli connection up "$conn_uuid" || true
+            log "Статический IP ${PINNED_HOST_CIDR} навсегда закреплён в NetworkManager (${conn_uuid})."
+        fi
+    elif [ -f /etc/network/interfaces ] && grep -qE "^[[:space:]]*iface[[:space:]]+${ACTIVE_IFACE}[[:space:]]+inet[[:space:]]+dhcp" /etc/network/interfaces; then
+        cp -a /etc/network/interfaces "/var/backups/interfaces.aegis.$(date +'%Y%m%d-%H%M%S').bak" 2>/dev/null || true
+        python3 - "/etc/network/interfaces" "$ACTIVE_IFACE" "$PINNED_HOST_CIDR" "$PINNED_HOST_GW" "${dns_servers//,/ }" <<'PYEOF'
+import re, sys
+path, iface, cidr, gw, dns_s = sys.argv[1:6]
+txt = open(path, "r", encoding="utf-8").read()
+block = f"iface {iface} inet static\n    address {cidr}\n"
+if gw:
+    block += f"    gateway {gw}\n"
+if dns_s:
+    block += f"    dns-nameservers {dns_s}\n"
+new_txt = re.sub(rf"(?m)^[ \t]*iface[ \t]+{re.escape(iface)}[ \t]+inet[ \t]+dhcp\b.*$", block.rstrip(), txt, count=1)
+open(path, "w", encoding="utf-8").write(new_txt)
+PYEOF
+        log "Статический IP ${PINNED_HOST_CIDR} закреплён в /etc/network/interfaces."
+    elif systemctl is-active --quiet systemd-networkd 2>/dev/null; then
+        mkdir -p /etc/systemd/network
+        {
+            echo "[Match]"
+            echo "Name=${ACTIVE_IFACE}"
+            echo
+            echo "[Network]"
+            echo "DHCP=no"
+            echo "Address=${PINNED_HOST_CIDR}"
+            [ -n "$PINNED_HOST_GW" ] && echo "Gateway=${PINNED_HOST_GW}"
+            for d_ip in ${dns_servers//,/ }; do
+                echo "DNS=${d_ip}"
+            done
+        } > "/etc/systemd/network/10-aegis-static-${ACTIVE_IFACE}.network"
+        networkctl reload 2>/dev/null || systemctl restart systemd-networkd || true
+        log "Статический IP ${PINNED_HOST_CIDR} закреплён в systemd-networkd."
+    fi
+
+    # Гарантируем, что адрес и маршрут по умолчанию активны прямо сейчас в ядре
+    if ! ip -4 -o addr show dev "$ACTIVE_IFACE" | grep -qF "${PINNED_HOST_IP}/"; then
+        ip addr add "$PINNED_HOST_CIDR" dev "$ACTIVE_IFACE" 2>/dev/null || true
+    fi
+    if [ -n "$PINNED_HOST_GW" ] && ! ip -4 route show default | grep -q .; then
+        if [ "$onlink_flag" = "true" ]; then
+            ip route replace default via "$PINNED_HOST_GW" dev "$ACTIVE_IFACE" onlink 2>/dev/null || true
+        else
+            ip route replace default via "$PINNED_HOST_GW" dev "$ACTIVE_IFACE" 2>/dev/null || true
+        fi
+    fi
 }
 
 # Задаётся в generate_env_file, читается шагом 8. Значение по умолчанию нужно
@@ -574,6 +1034,29 @@ generate_env_file() {
     fi
 }
 
+step "Постоянная фиксация статического IP-адреса сервера"
+lock_host_static_ip
+if [ "$LOCK_IP_ONLY" = true ]; then
+    write_aegis_network_setup_script "/usr/local/bin/aegis-network-setup.sh" "/etc/aegis/static-ip.conf"
+    if [ -s /etc/systemd/system/k3s.service ]; then
+        ensure_k3s_ip_pin "/etc/rancher/k3s/config.yaml" "$PINNED_HOST_IP" "false"
+    fi
+    if [ -f /etc/systemd/system/aegis-network.service ]; then
+        systemctl daemon-reload
+        systemctl enable aegis-network.service || true
+        systemctl restart aegis-network.service || true
+    fi
+    echo
+    echo -e "${GREEN}=========================================================="
+    echo " Статический IP сервера навсегда зафиксирован!"
+    echo -e "==========================================================${NC}"
+    echo " Интерфейс:  ${ACTIVE_IFACE}"
+    echo " Адрес:      ${PINNED_HOST_CIDR}"
+    echo " Шлюз:       ${PINNED_HOST_GW:-не задан}"
+    echo -e "${GREEN}==========================================================${NC}"
+    exit 0
+fi
+
 step "Настройка паролей и переменных окружения"
 generate_env_file
 if [ "$USE_WHIPTAIL" = true ]; then
@@ -676,9 +1159,11 @@ install_k3s() (
 )
 
 if ! command -v k3s &> /dev/null || [ ! -s /etc/systemd/system/k3s.service ] || [ ! -s /etc/rancher/k3s/k3s.yaml ]; then
+    ensure_k3s_ip_pin "/etc/rancher/k3s/config.yaml" "$PINNED_HOST_IP" "true"
     install_k3s
     log "K3s установлен."
 else
+    ensure_k3s_ip_pin "/etc/rancher/k3s/config.yaml" "$PINNED_HOST_IP" "false"
     log "K3s уже установлен."
     timeout --kill-after=10s 180s systemctl enable --now k3s || error "Не удалось запустить K3s. Проверьте: journalctl -u k3s -n 100 --no-pager"
 fi
@@ -797,9 +1282,9 @@ done
 # раньше — единая проверка "линк уже есть" находила бы мост БЕЗ адреса и
 # пропускала бы и адрес, и up. Каждый повторный запуск install.sh чинит это
 # независимо от того, кто и когда создал мост.
-ip link show br-vms &>/dev/null || ip link add br-vms type bridge
-ip addr show dev br-vms | grep -q "172.20.0.1/24" || ip addr add 172.20.0.1/24 dev br-vms
-ip link set br-vms up
+/sbin/ip link show br-vms &>/dev/null || /sbin/ip link add br-vms type bridge
+/sbin/ip addr show dev br-vms | grep -q "172.20.0.1/24" || /sbin/ip addr add 172.20.0.1/24 dev br-vms
+/sbin/ip link set br-vms up
 
 sysctl -w net.ipv4.ip_forward=1
 echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-ip-forward.conf
@@ -1105,26 +1590,7 @@ log "Fail2Ban настроен и запущен."
 
 step "Регистрация автозапуска (systemd)"
 
-cat <<'EOF' > /usr/local/bin/aegis-network-setup.sh
-#!/usr/bin/env bash
-set -e
-ip link show br-vms &>/dev/null || ip link add br-vms type bridge
-ip addr show dev br-vms | grep -q "172.20.0.1/24" || ip addr add 172.20.0.1/24 dev br-vms
-ip link set br-vms up
-
-/sbin/sysctl -w net.ipv4.ip_forward=1
-
-ACTIVE_IFACE=$(/sbin/ip route | grep default | awk '{print $5}' | head -n1)
-if [ -n "$ACTIVE_IFACE" ]; then
-    /sbin/iptables -t nat -C POSTROUTING -s 172.20.0.0/24 -o "$ACTIVE_IFACE" -j MASQUERADE &>/dev/null || \
-        /sbin/iptables -t nat -A POSTROUTING -s 172.20.0.0/24 -o "$ACTIVE_IFACE" -j MASQUERADE
-    /sbin/iptables -C FORWARD -i br-vms -j ACCEPT &>/dev/null || \
-        /sbin/iptables -A FORWARD -i br-vms -j ACCEPT
-    /sbin/iptables -C FORWARD -o br-vms -m state --state RELATED,ESTABLISHED -j ACCEPT &>/dev/null || \
-        /sbin/iptables -A FORWARD -o br-vms -m state --state RELATED,ESTABLISHED -j ACCEPT
-fi
-EOF
-chmod +x /usr/local/bin/aegis-network-setup.sh
+write_aegis_network_setup_script "/usr/local/bin/aegis-network-setup.sh" "/etc/aegis/static-ip.conf"
 
 cat <<EOF > /etc/systemd/system/aegis-network.service
 [Unit]
@@ -1341,6 +1807,9 @@ echo -e "${GREEN}=========================================================="
 echo " Установка завершена!"
 echo -e "==========================================================${NC}"
 echo " Панель управления:  http://${FINAL_IP:-<IP_сервера>}:8080"
+if [ -n "$PINNED_HOST_CIDR" ]; then
+    echo " Статический IP:     ${PINNED_HOST_CIDR} (шлюз ${PINNED_HOST_GW:-авто}, ${ACTIVE_IFACE} — закреплён навсегда)"
+fi
 echo " Логин:               admin"
 echo " Пароль:               ${ADMIN_TOKEN:-<см. .env, поле ADMIN_TOKEN>}"
 echo
