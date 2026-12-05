@@ -99,6 +99,13 @@ def read_k3s_join_info(k8s=None) -> dict[str, Any]:
     }
 
 
+def _bash_set_default(var: str, value: str) -> str:
+    """Генерирует безопасное присвоение значения по умолчанию в bash БЕЗ вложения
+    одинарных кавычек shlex.quote внутрь двойных кавычек (иначе пустая строка ''
+    превращалась бы в литерал из двух символов кавычек)."""
+    return f'[ -z "${{{var}:-}}" ] && {var}={shlex.quote(value)} || true'
+
+
 def build_node2_join_script(
     *,
     master_ip: str,
@@ -114,13 +121,13 @@ def build_node2_join_script(
     raw_script = _find_node2_script_path().read_text(encoding="utf-8")
     env_inject = "\n".join([
         "# --- Автоматически подставленные параметры кластера с Master-ноды ---",
-        f": \"${{AEGIS_MASTER_IP:={shlex.quote(master_ip.strip())}}}\"",
-        f": \"${{AEGIS_JOIN_TOKEN:={shlex.quote(join_token.strip())}}}\"",
-        f": \"${{INSTALL_K3S_VERSION:={shlex.quote(k3s_version.strip())}}}\"",
-        f": \"${{AEGIS_LVM_POOL_GB:={int(max(10, min(4000, lvm_gb)))}}}\"",
-        f": \"${{AEGIS_LVM_DISK:={shlex.quote(disk.strip())}}}\"",
-        f": \"${{AEGIS_NODE_NAME:={shlex.quote(node_name.strip())}}}\"",
-        f": \"${{AEGIS_SKIP_STATIC_IP:={'true' if skip_static_ip else 'false'}}}\"",
+        _bash_set_default("AEGIS_MASTER_IP", master_ip.strip()),
+        _bash_set_default("AEGIS_JOIN_TOKEN", join_token.strip()),
+        _bash_set_default("INSTALL_K3S_VERSION", k3s_version.strip()),
+        _bash_set_default("AEGIS_LVM_POOL_GB", str(int(max(10, min(4000, lvm_gb))))),
+        _bash_set_default("AEGIS_LVM_DISK", disk.strip()),
+        _bash_set_default("AEGIS_NODE_NAME", node_name.strip()),
+        _bash_set_default("AEGIS_SKIP_STATIC_IP", "true" if skip_static_ip else "false"),
         'set -- --yes "$@"',
         "# --------------------------------------------------------------------",
     ])

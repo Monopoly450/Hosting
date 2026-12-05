@@ -136,13 +136,24 @@ def test_one_click_join_script_endpoint_and_node_cordon_guard(monkeypatch):
         join_token=fake_tok,
         k3s_version="v1.36.5+k3s1",
         lvm_gb=80,
-        node_name="node-2",
+        disk="",
+        node_name="",
     )
     assert "10.104.10.20" in generated
     assert fake_tok in generated
-    assert "AEGIS_LVM_POOL_GB:=80" in generated
+    assert "AEGIS_LVM_POOL_GB=80" in generated
     chk = subprocess.run(["bash", "-n"], input=generated, text=True, capture_output=True)
     assert chk.returncode == 0, chk.stderr
+
+    # Выполняем блок переменных в реальном bash: пустой disk='' НЕ должен превращаться в литерал "''",
+    # а токен и версия K3s НЕ должны получать лишние одинарные кавычки.
+    header_only = generated.split("# --------------------------------------------------------------------")[0]
+    eval_probe = (
+        header_only
+        + '\nprintf "%s|%s|%s|%s|%s" "$AEGIS_MASTER_IP" "$AEGIS_JOIN_TOKEN" "$INSTALL_K3S_VERSION" "$AEGIS_LVM_DISK" "$AEGIS_NODE_NAME"\n'
+    )
+    ev = subprocess.run(["bash"], input=eval_probe, text=True, capture_output=True, check=True)
+    assert ev.stdout == f"10.104.10.20|{fake_tok}|v1.36.5+k3s1||"
 
     monkeypatch.setattr(
         k8s_api,

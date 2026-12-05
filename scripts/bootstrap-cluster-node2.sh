@@ -80,6 +80,21 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+strip_outer_quotes() {
+    local v="${1:-}"
+    v="${v#\'}"
+    v="${v%\'}"
+    v="${v#\"}"
+    v="${v%\"}"
+    printf '%s' "$v"
+}
+
+MASTER_IP=$(strip_outer_quotes "$MASTER_IP")
+JOIN_TOKEN=$(strip_outer_quotes "$JOIN_TOKEN")
+K3S_VERSION=$(strip_outer_quotes "$K3S_VERSION")
+LVM_DISK_DEV=$(strip_outer_quotes "$LVM_DISK_DEV")
+NODE_LABEL_NAME=$(strip_outer_quotes "$NODE_LABEL_NAME")
+
 if [ "${EUID:-$(id -u)}" -ne 0 ]; then
     error "Этот скрипт должен запускаться от имени root (через sudo)."
 fi
@@ -892,13 +907,16 @@ install_k3s_worker_agent() (
 
     k3s_dl() {
         local timeout_s="${3:-300}"
-        curl -fL --connect-timeout 15 --max-time "$timeout_s" --retry 2 --retry-delay 2 "$1" -o "$2"
+        curl -fL --connect-timeout 15 --max-time "$timeout_s" --retry 2 --retry-delay 2 "${@:4}" "$1" -o "$2"
     }
 
     if ! k3s_dl "https://get.k3s.io" "$temp_dir/install.sh" 60; then
-        k3s_dl "https://api.github.com/repos/k3s-io/k3s/contents/install.sh?ref=${version/+/%2B}" "$temp_dir/install.sh" 60 || \
+        warn "get.k3s.io недоступен, загружаю установщик K3s напрямую через GitHub API..."
+        k3s_dl "https://api.github.com/repos/k3s-io/k3s/contents/install.sh?ref=${version/+/%2B}" \
+            "$temp_dir/install.sh" 60 -H 'Accept: application/vnd.github.raw+json' || \
             error "Не удалось скачать скрипт установщика K3s."
     fi
+    sh -n "$temp_dir/install.sh" || error "Скачанный установщик K3s повреждён (некорректный shell-синтаксис)."
 
     if [ -z "$expected_sha" ]; then
         if k3s_dl "$release_url/sha256sum-${arch}.txt" "$temp_dir/sha256sum.txt" 60; then
