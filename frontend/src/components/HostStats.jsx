@@ -208,59 +208,46 @@ const HostStats = ({ onMetricsLoaded }) => {
           </div>
         </div>
 
-        {/* Local / Cluster Node SSD */}
+        {/* Primary System / Cluster / Longhorn Storage Card */}
         {(() => {
-          const ssdSource = metrics.is_cluster && metrics.cluster_disk ? metrics.cluster_disk : (metrics.local_disk || metrics.disk || { used_percent: 0, used_gb: 0, total_gb: 0 });
-          const totalAllocatedGb = metrics.disk ? metrics.disk.reserved_gb : 0;
+          const lhActiveAsPrimary = Boolean(
+            metrics.longhorn_pool &&
+            metrics.longhorn_pool.ready &&
+            String(metrics.longhorn_pool.storage_class || '').toLowerCase().startsWith('longhorn')
+          );
+          const diskObj = metrics.disk || { total_gb: 0, used_gb: 0, used_percent: 0, reserved_gb: 0, available_gb: 0 };
+          const barPct = diskObj.committed_percent ?? diskObj.used_percent ?? 0;
+          const freeWithReserve = diskObj.free_after_reserved_gb ?? diskObj.available_gb ?? 0;
+          const title = lhActiveAsPrimary
+            ? (metrics.longhorn_pool.mode === 'ha' ? 'Пул Longhorn HA (2 копии)' : 'Общий пул дисков (Longhorn)')
+            : (metrics.is_cluster ? 'Диски узлов кластера (SSD)' : 'Локальный SSD (Панель)');
+
           return (
             <div className="stat-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span className="stat-box-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <HardDrive size={16}/> {metrics.is_cluster ? 'Диски узлов кластера (SSD)' : 'Локальный SSD (Панель)'}
+                  <HardDrive size={16}/> {title}
                 </span>
-                <span className="stat-box-value">{ssdSource.used_percent}%</span>
+                <span className="stat-box-value">{barPct}%</span>
               </div>
               <div className="progress-track">
                 <div
-                  className={`progress-fill ${getProgressClass(ssdSource.used_percent)}`}
-                  style={{ width: `${ssdSource.used_percent}%` }}
+                  className={`progress-fill ${getProgressClass(barPct)}`}
+                  style={{ width: `${barPct}%` }}
                 />
               </div>
               <div className="stat-box-meta">
-                <span>Использовано ОС и данными: {ssdSource.used_gb} из {ssdSource.total_gb} ГБ</span>
+                <span>Занято ОС и данными: {diskObj.used_gb} из {diskObj.total_gb} ГБ</span>
                 {metrics.is_cluster ? (
-                  <span>Выделено ВМ (всего): {metrics.cpu?.reserved_cores || 0} vCPU / {metrics.memory?.reserved_gb || 0} ГБ ОЗУ / {totalAllocatedGb} ГБ диск</span>
+                  <span>Выделено ВМ (резерв): {metrics.cpu?.reserved_cores || 0} vCPU / {metrics.memory?.reserved_gb || 0} ГБ ОЗУ / {diskObj.reserved_gb} ГБ диск</span>
                 ) : (
-                  <span>Занято ВМ (резерв): {totalAllocatedGb} ГБ</span>
+                  <span>Занято ВМ (резерв): {diskObj.reserved_gb} ГБ</span>
                 )}
-                <span>Доступно для новых ВМ: {metrics.disk ? metrics.disk.available_gb : 0} ГБ</span>
+                <span>Доступно для новых ВМ: {freeWithReserve} ГБ</span>
               </div>
             </div>
           );
         })()}
-
-        {/* Longhorn Distributed Storage Pool */}
-        {metrics.longhorn_pool && metrics.longhorn_pool.ready && (
-          <div className="stat-box">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="stat-box-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <HardDrive size={16}/> {metrics.longhorn_pool.mode === 'ha' ? 'Пул Longhorn HA (2 копии)' : 'Общий пул дисков (Longhorn)'}
-              </span>
-              <span className="stat-box-value">{metrics.longhorn_pool.used_percent}%</span>
-            </div>
-            <div className="progress-track">
-              <div
-                className={`progress-fill ${getProgressClass(metrics.longhorn_pool.used_percent)}`}
-                style={{ width: `${metrics.longhorn_pool.used_percent}%` }}
-              />
-            </div>
-            <div className="stat-box-meta">
-              <span>Занято в пуле: {metrics.longhorn_pool.used_gb} из {metrics.longhorn_pool.total_gb} ГБ</span>
-              <span>Выделено ВМ в пуле: {metrics.longhorn_reserved ? `${metrics.longhorn_reserved.cpu_cores} vCPU / ${metrics.longhorn_reserved.memory_gb} ГБ ОЗУ / ${metrics.longhorn_reserved.disk_gb} ГБ диск` : '0 ГБ'}</span>
-              <span>Свободно в пуле: {metrics.longhorn_pool.free_gb} ГБ</span>
-            </div>
-          </div>
-        )}
 
         {/* Network СХД / NFS */}
         {metrics.shared_disk && metrics.shared_disk.active && (

@@ -429,12 +429,26 @@ def _read_worker_lvm_nodes_gb(k8s) -> tuple[float, float]:
         if not ready_workers:
             return 0.0, 0.0
 
-        lvm_crs = k8s.custom_api.list_namespaced_custom_object(
-            "local.openebs.io", "v1alpha1", "openebs", "lvmnodes"
-        )
+        lvm_items = []
+        try:
+            lvm_crs = k8s.custom_api.list_cluster_custom_object(
+                "local.openebs.io", "v1alpha1", "lvmnodes"
+            )
+            lvm_items = (lvm_crs or {}).get("items", []) or []
+        except Exception:
+            for ns_cand in ("openebs-lvm", "openebs", "kube-system"):
+                try:
+                    lvm_crs = k8s.custom_api.list_namespaced_custom_object(
+                        "local.openebs.io", "v1alpha1", ns_cand, "lvmnodes"
+                    )
+                    lvm_items = (lvm_crs or {}).get("items", []) or []
+                    if lvm_items:
+                        break
+                except Exception:
+                    pass
         add_tot = 0.0
         add_free = 0.0
-        for item in lvm_crs.get("items", []):
+        for item in lvm_items:
             nname = (item.get("metadata") or {}).get("name")
             if nname not in ready_workers:
                 continue

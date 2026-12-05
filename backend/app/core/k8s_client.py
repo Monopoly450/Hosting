@@ -2112,10 +2112,16 @@ class K8sClient:
                 "source": list(dv_spec.get("source", {}).keys())[0] if dv_spec.get("source") else "unknown"
             })
             
-        # Дополнительно проверим диски, подключённые напрямую как persistentVolumeClaim / dataVolume
-        # (после переноса ВМ между нодами или отката из S3 dataVolumeTemplates очищается, а корневой том
-        # живёт в spec.template.spec.volumes) и ephemeral диски (containerDisk).
+        # Дополнительно проверим корневые диски, подключённые напрямую как persistentVolumeClaim / dataVolume
+        # (после переноса ВМ между нодами или отката из S3 dataVolumeTemplates очищается), НЕ смешивая их
+        # с подключаемыми сетевыми LVM-дисками (hotpluggable / net-pvc-*), которые учитываются отдельно.
+        hotplug_disk_names = {
+            d.get("name")
+            for d in (domain.get("devices", {}) or {}).get("disks", []) or []
+            if isinstance(d, dict) and d.get("hotpluggable")
+        }
         seen_disk_names = {d["name"] for d in disks}
+        has_system_disk = len(disks) > 0
         volumes = template_spec.get("volumes", [])
         for vol in volumes:
             if "containerDisk" in vol:
@@ -2125,6 +2131,12 @@ class K8sClient:
                     "source": "containerDisk"
                 })
                 continue
+            vname = str(vol.get("name", ""))
+            if vol.get("hotpluggable") or vname in hotplug_disk_names or vname.startswith("net-pvc-"):
+                continue
+            # Если системный диск уже прочитан из dataVolumeTemplates, пропускаем прочие дополнительные PVC
+            if has_system_disk and vname not in ("datavolume", "winhd", "rootdisk"):
+                continue
             claim_name = None
             vol_src = None
             if "persistentVolumeClaim" in vol:
@@ -2133,7 +2145,7 @@ class K8sClient:
             elif "dataVolume" in vol:
                 claim_name = (vol.get("dataVolume") or {}).get("name")
                 vol_src = "dataVolume"
-            if claim_name and claim_name not in seen_disk_names and not str(vol.get("name", "")).startswith("net-pvc-"):
+            if claim_name and claim_name not in seen_disk_names:
                 pvc_size = None
                 pvc_sc = system_storage_class(settings.STORAGE_CLASS)
                 try:
@@ -2153,6 +2165,7 @@ class K8sClient:
                     "source": vol_src,
                 })
                 seen_disk_names.add(claim_name)
+                has_system_disk = True
 
         # Проверяем статус DataVolume
         import_progress = "N/A"
@@ -2312,19 +2325,19 @@ class K8sClient:
                     https_port = 44300 + vm_id
                     rdp_port = 33000 + vm_id
 
-                    # Если размер диска из PVC был недоступен (или после миграции оставался 0Gi),
-                    # подставляем точный логический размер из БД VMTask.
+                    # Всегда используем логический размер системного диска из БД VMTask (без +5.5%
+                    # файлового overhead CDI на PVC, из-за которого 20 ГБ превращались в 22.5 ГБ).
                     if getattr(db_vm, "disk_gb", None):
                         non_ephem = [d for d in disks if d.get("size") != "Ephemeral"]
                         if not non_ephem:
                             disks.insert(0, {
                                 "name": f"{name}-disk",
-                                "size": f"{db_vm.disk_gb}Gi",
+                                "size": f"{int(db_vm.disk_gb)}Gi",
                                 "storage_class": system_storage_class(settings.STORAGE_CLASS),
                                 "source": "db",
                             })
-                        elif non_ephem[0].get("size") in (None, "", "0Gi", "0"):
-                            non_ephem[0]["size"] = f"{db_vm.disk_gb}Gi"
+                        else:
+                            non_ephem[0]["size"] = f"{int(db_vm.disk_gb)}Gi"
                     
                     if db_vm.ports_config:
                         try:

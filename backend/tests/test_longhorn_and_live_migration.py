@@ -411,6 +411,41 @@ def test_storage_relocation_converts_local_path_vm_into_shared_longhorn_pool(mon
     assert parsed_vm["live_migratable"] is True
 
 
+def test_hotplugged_lvm_volume_does_not_inflate_vm_system_disk_size():
+    """Подключаемый hotplug-диск (например vol-1-test на 10 ГБ) не должен плюсоваться
+    к системному диску 20 ГБ в карточке ВМ и таблице распределения дисков."""
+    k8s = FakeK8sForRelocation(longhorn_installed=False)
+    req = VMCreationRequest(name="uptime-kuma-csof", os_type="ubuntu", disk_gb=20)
+    vm_manifest = generate_linux_manifest(req, "Pass123456")
+    # Эмулируем hotplug-том KubeVirt (10Gi LVM)
+    vm_manifest["spec"]["template"]["spec"]["domain"]["devices"]["disks"].append({
+        "name": "vol-1-test",
+        "hotpluggable": True,
+        "disk": {"bus": "scsi"},
+    })
+    vm_manifest["spec"]["template"]["spec"]["volumes"].append({
+        "name": "vol-1-test",
+        "hotpluggable": True,
+        "persistentVolumeClaim": {"claimName": "vol-1-test", "hotpluggable": True},
+    })
+    k8s.pvcs["vol-1-test"] = SimpleNamespace(
+        spec=SimpleNamespace(
+            storage_class_name="openebs-lvm",
+            access_modes=["ReadWriteOnce"],
+            volume_mode="Block",
+            resources=SimpleNamespace(requests={"storage": "10Gi"}),
+        )
+    )
+    dummy_client = RealK8sCls.__new__(RealK8sCls)
+    dummy_client.core_api = k8s.core_api
+    dummy_client.custom_api = k8s.custom_api
+    parsed = dummy_client._parse_vm_object(vm_manifest, {"status": {"phase": "Running", "nodeName": "hosting"}})
+    non_ephem = [d for d in parsed["disks"] if d.get("size") != "Ephemeral"]
+    assert len(non_ephem) == 1
+    assert non_ephem[0]["size"] == "20Gi"
+    assert non_ephem[0]["storage_class"] == "local-path"
+
+
 def test_drain_node_cordons_and_evacuates_vms_and_shared_databases():
     k8s = FakeK8sForRelocation(longhorn_installed=True)
     req = VMCreationRequest(name="vm-on-n1", os_type="ubuntu", storage_mode="shared", target_node="node-1")

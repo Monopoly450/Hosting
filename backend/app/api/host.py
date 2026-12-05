@@ -75,17 +75,25 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
         # Парсинг CPU (например, '8')
         cpu_capacity = int(capacity.get("cpu", 1))
         
-        # Парсинг RAM (например, '74123456Ki')
+        # Парсинг RAM/Storage (например, '74123456Ki', '20Gi', '24174921849')
         def parse_k8s_mem(mem_str):
             if not mem_str:
                 return 0
-            if mem_str.endswith("Ki"):
-                return int(mem_str[:-2]) * 1024
-            elif mem_str.endswith("Mi"):
-                return int(mem_str[:-2]) * 1024 * 1024
-            elif mem_str.endswith("Gi"):
-                return int(mem_str[:-2]) * 1024 * 1024 * 1024
-            return int(mem_str)
+            try:
+                from kubernetes.utils.quantity import parse_quantity
+                return int(parse_quantity(str(mem_str)))
+            except Exception:
+                s = str(mem_str).strip()
+                if s.endswith("Ki"):
+                    return int(float(s[:-2]) * 1024)
+                if s.endswith("Mi"):
+                    return int(float(s[:-2]) * 1024 * 1024)
+                if s.endswith("Gi"):
+                    return int(float(s[:-2]) * 1024 * 1024 * 1024)
+                try:
+                    return int(float(s))
+                except Exception:
+                    return 0
             
         mem_capacity_bytes = parse_k8s_mem(capacity.get("memory"))
         mem_allocatable_bytes = parse_k8s_mem(allocatable.get("memory"))
@@ -270,12 +278,14 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                     d_size = d.get("size", "0Gi")
                     if d_size == "Ephemeral":
                         continue
+                    if d.get("storage_class") and d.get("storage_class") != "unknown" and vm_storage_class == "unknown":
+                        vm_storage_class = d.get("storage_class")
                     d_bytes = parse_k8s_mem(d_size)
                     vm_disk_gb += round(d_bytes / (1024**3), 1)
-                    if d.get("storage_class") and d.get("storage_class") != "unknown":
-                        vm_storage_class = d.get("storage_class")
+                    break  # учитываем только системный корневой диск ВМ (сетевые LVM считаются отдельно)
 
-                if vm_disk_gb <= 0 and vm_name in db_vm_disk_map:
+                # Логический размер системного диска из БД VMTask приоритетен (без +5.5% CDI filesystemOverhead)
+                if vm_name in db_vm_disk_map and db_vm_disk_map[vm_name] > 0:
                     vm_disk_gb = round(db_vm_disk_map[vm_name], 1)
                 
                 vm_node = kvm.get("node", "N/A")
@@ -758,6 +768,12 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                 "free_gb": primary_disk["free_gb"],
                 "used_percent": primary_disk["used_percent"],
                 "reserved_gb": reserved_disk_gb,
+                "committed_gb": round(min(primary_disk["total_gb"], primary_disk["used_gb"] + reserved_disk_gb), 1),
+                "committed_percent": (
+                    round(min(100.0, (primary_disk["used_gb"] + reserved_disk_gb) / primary_disk["total_gb"] * 100), 1)
+                    if primary_disk["total_gb"] > 0 else 0.0
+                ),
+                "free_after_reserved_gb": round(max(0.0, primary_disk["free_gb"] - reserved_disk_gb), 1),
                 "available_gb": _cap.available_disk_gb(
                     primary_disk["total_gb"],
                     primary_disk["free_gb"],

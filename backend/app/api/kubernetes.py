@@ -122,13 +122,27 @@ def kubernetes_overview():
     except Exception as e:
         logger.warning(f"list pods: {e}")
 
-    # Читаем состояние OpenEBS LVM пула vg-aegis по каждой ноде
+    # Читаем состояние OpenEBS LVM пула vg-aegis по каждой ноде (namespace openebs-lvm / cluster-wide)
     lvm_by_node: dict[str, dict[str, float]] = {}
     try:
-        lvm_crs = k8s.custom_api.list_namespaced_custom_object(
-            "local.openebs.io", "v1alpha1", "openebs", "lvmnodes"
-        )
-        for item in lvm_crs.get("items", []):
+        lvm_items = []
+        try:
+            lvm_crs = k8s.custom_api.list_cluster_custom_object(
+                "local.openebs.io", "v1alpha1", "lvmnodes"
+            )
+            lvm_items = (lvm_crs or {}).get("items", []) or []
+        except Exception:
+            for ns_cand in ("openebs-lvm", "openebs", "kube-system"):
+                try:
+                    lvm_crs = k8s.custom_api.list_namespaced_custom_object(
+                        "local.openebs.io", "v1alpha1", ns_cand, "lvmnodes"
+                    )
+                    lvm_items = (lvm_crs or {}).get("items", []) or []
+                    if lvm_items:
+                        break
+                except Exception:
+                    pass
+        for item in lvm_items:
             nname = (item.get("metadata") or {}).get("name")
             if not nname:
                 continue

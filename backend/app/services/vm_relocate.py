@@ -181,11 +181,30 @@ def _extract_vm_root_disk_info(k8s, vm_obj: dict, namespace: str = "default") ->
         or is_longhorn_storage_class(sc_final)
         or "nfs" in sc_final.lower()
     )
+    # Получаем чистый логический размер диска из БД VMTask (чтобы не накапливать +5.5% CDI overhead
+    # при повторных переносах между нодами).
+    logical_gb = None
+    vm_name_meta = (vm_obj.get("metadata") or {}).get("name")
+    if vm_name_meta:
+        try:
+            from app.db import SessionLocal
+            from app.models.models import VMTask
+            db = SessionLocal()
+            try:
+                row = db.query(VMTask).filter(VMTask.name == vm_name_meta).first()
+                if row and row.disk_gb:
+                    logical_gb = int(row.disk_gb)
+            finally:
+                db.close()
+        except Exception:
+            pass
+
     return {
         "volume_entry_name": vol_entry_name or "datavolume",
         "claim_name": claim_name,
         "storage_class": sc_final,
-        "size": size_str,
+        "size": f"{logical_gb}Gi" if logical_gb else size_str,
+        "raw_pvc_size": size_str,
         "access_modes": access_modes or (["ReadWriteMany"] if rwx else ["ReadWriteOnce"]),
         "volume_mode": volume_mode,
         "is_shared_rwx": rwx,
