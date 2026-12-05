@@ -1071,4 +1071,81 @@ def test_services_port_enrichment_failed_units_and_agent_live_refresh(explorer_d
     assert pw_node["agent_mode"] == "service"
 
 
+def test_panel_dynamic_agent_interval_control_and_short_script_urls(explorer_db, monkeypatch, tmp_path):
+    """Проверяет короткие ссылки /agent/win/{token}, /agent/linux/{token} и смену частоты 15/30/60 сек прямо из панели."""
+    from app.services import data_explorer as de_svc
+    from app.services.data_explorer import ensure_agent_token, ingest_agent_report
+
+    monkeypatch.setattr(explorer_db, "close", lambda: None)
+    monkeypatch.setattr(data_explorer_api, "SessionLocal", lambda: explorer_db)
+    monkeypatch.setattr(de_svc, "_AGENT_REFRESH_STATE_FILE", str(tmp_path / "agent-refresh-dyn.json"))
+    de_svc._agent_refresh_mem.clear()
+
+    admin = User(username="admin", password_hash="h", role="admin")
+    explorer_db.add(admin)
+    explorer_db.commit()
+
+    tok = ensure_agent_token(explorer_db, admin.id)
+    fake_req = Request({"type": "http", "method": "GET", "path": "/api/data-explorer", "headers": [(b"host", b"home.merch-tu.ru")]})
+
+    # 1. Короткие ссылки возвращают чистый ASCII .ps1 и .sh с динамическим чтением interval_seconds
+    win_short = data_explorer_api.download_windows_smart_agent_short(fake_req, token=tok).body.decode("utf-8")
+    assert all(ord(ch) < 128 for ch in win_short)
+    decoded_win = base64.b64decode("".join(re.findall(r"'([A-Za-z0-9+/=]+)'", win_short))).decode("utf-8")
+    assert "interval_seconds" in decoded_win
+    assert "ByteBurners-Hosting-Agent" in decoded_win
+    assert "$IsAdmin" in decoded_win
+
+    lin_short = data_explorer_api.download_linux_smart_agent_short(fake_req, token=tok).body.decode("utf-8")
+    assert "interval_seconds" in lin_short
+    assert "byteburners-agent.service" in lin_short
+
+    # 2. Подключаем внешний ПК (по умолчанию 30 сек)
+    snap = json.loads(json.dumps(SAMPLE_WINDOWS_HYPERV_JSON))
+    snap["machine_id"] = "OFFICE-PC-01"
+    snap["agent_meta"] = {"loop_seconds": 30, "mode": "service"}
+    ing = ingest_agent_report(explorer_db, token_str=tok, snapshot=snap, client_ip="10.10.1.50", label="Офисный ПК")
+    node_key = ing["node_key"]
+    assert ing["interval_seconds"] == 30
+
+    # 3. Меняем частоту отправки прямо в панели на 15 сек для этого ПК
+    upd15 = data_explorer_api.update_agent_interval_endpoint(
+        fake_req,
+        data_explorer_api.AgentIntervalRequest(node_key=node_key, interval_seconds=15),
+        current_user=admin,
+    )
+    assert upd15["interval_seconds"] == 15
+    assert node_key in upd15["flagged_nodes"]
+
+    # Агент на следующем тике /agent/poll сразу видит refresh_now=True и interval_seconds=15
+    poll15 = data_explorer_api.poll_agent_refresh_endpoint(fake_req, token=tok, machine_id="OFFICE-PC-01")
+    assert poll15["refresh_now"] is True
+    assert poll15["interval_seconds"] == 15
+
+    # И в обзоре панели сразу отображается 15 сек
+    node_in_ov = next(n for n in upd15["overview"]["nodes"] if n["node_key"] == node_key)
+    assert node_in_ov["agent_loop_seconds"] == 15
+
+    # 4. Переключаем глобально на 60 сек для всех подключённых компьютеров
+    upd60 = data_explorer_api.update_agent_interval_endpoint(
+        fake_req,
+        data_explorer_api.AgentIntervalRequest(node_key=None, interval_seconds=60),
+        current_user=admin,
+    )
+    assert upd60["overview"]["agent_default_interval"] == 60
+    poll60 = data_explorer_api.poll_agent_refresh_endpoint(fake_req, token=tok, machine_id="OFFICE-PC-01")
+    assert poll60["interval_seconds"] == 60
+
+    # 5. Ставим на паузу (0 сек)
+    upd0 = data_explorer_api.update_agent_interval_endpoint(
+        fake_req,
+        data_explorer_api.AgentIntervalRequest(node_key=node_key, interval_seconds=0),
+        current_user=admin,
+    )
+    assert upd0["interval_seconds"] == 0
+    poll0 = data_explorer_api.poll_agent_refresh_endpoint(fake_req, token=tok, machine_id="OFFICE-PC-01")
+    assert poll0["interval_seconds"] == 0
+
+
+
 

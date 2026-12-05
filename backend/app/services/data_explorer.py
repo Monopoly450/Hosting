@@ -291,7 +291,7 @@ try {
   }
   $result['services'] = $cleanSvcs
 } catch {}
-$result['agent_meta'] = @{ loop_seconds = [int]$LoopSeconds; mode = [string]$AgentMode }
+$result['agent_meta'] = @{ loop_seconds = [int]$script:LoopSeconds; mode = [string]$script:AgentMode }
 """
 
 
@@ -2508,6 +2508,7 @@ def build_data_explorer_overview(
             "os_type": ag.os_family or "linux",
             "os_family": ag.os_family or "linux",
             "owner": users_by_id.get(ag.owner_id, "admin"),
+            "_owner_id": ag.owner_id,
             "cluster_id": None,
             "cluster_name": None,
             "cluster_network": None,
@@ -2658,6 +2659,28 @@ def build_data_explorer_overview(
         ag_meta = (snap_data or {}).get("agent_meta") if isinstance(snap_data, dict) else None
         ag_loop = int((ag_meta or {}).get("loop_seconds") or 0)
         ag_mode = str((ag_meta or {}).get("mode") or ("loop" if ag_loop > 0 else "once"))
+        desired_interval = None
+        if n["source"] == "agent":
+            ag_owner_id = int(n.get("_owner_id") or getattr(current_user, "id", 1) or 1)
+            cfg_row = snap_rows.get(f"__agent_cfg__:{ag_owner_id}")
+            cfg_obj = {}
+            if cfg_row and cfg_row.data:
+                try:
+                    cfg_obj = json.loads(cfg_row.data) or {}
+                except Exception:
+                    cfg_obj = {}
+            node_overrides = cfg_obj.get("nodes") if isinstance(cfg_obj.get("nodes"), dict) else {}
+            if nk in node_overrides and node_overrides[nk] is not None:
+                desired_interval = int(node_overrides[nk])
+                ag_loop = desired_interval
+            elif cfg_obj.get("default_overridden") and cfg_obj.get("default_interval") is not None:
+                desired_interval = int(cfg_obj["default_interval"])
+                if ag_loop == 0 and ag_mode == "once":
+                    pass
+                else:
+                    ag_loop = desired_interval
+            else:
+                desired_interval = ag_loop if ag_loop > 0 else int(cfg_obj.get("default_interval", 30))
         node_age_sec = n.get("age_seconds")
         if node_age_sec is None and srow is not None and srow.collected_at:
             node_age_sec = max(0, int((datetime.datetime.utcnow() - srow.collected_at).total_seconds()))
@@ -2672,6 +2695,7 @@ def build_data_explorer_overview(
             "key_running": 0,
         }
         clean_node["agent_loop_seconds"] = ag_loop
+        clean_node["desired_interval_seconds"] = desired_interval
         clean_node["agent_mode"] = ag_mode
         clean_node["age_seconds"] = node_age_sec
         clean_node["next_expected_in_sec"] = (
@@ -2757,8 +2781,10 @@ def build_data_explorer_overview(
     inspected_total = sum(1 for x in public_nodes if x["guest_snapshot"] is not None)
     agent_nodes_total = sum(1 for x in public_nodes if x["source"] == "agent")
 
+    user_cfg = get_agent_interval_config(db, getattr(current_user, "id", 1) or 1)
     return {
         "generated_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "agent_default_interval": int(user_cfg.get("default_interval", 30)),
         "windows_openssh_snippet": WINDOWS_ENABLE_OPENSSH_SNIPPET,
         "summary": {
             "total_nodes": len(public_nodes),
@@ -3142,8 +3168,167 @@ def clear_agent_refresh(node_key: str) -> None:
         _save_agent_refresh_state(state)
 
 
+def get_agent_interval_config(db, owner_id: int) -> dict[str, Any]:
+    """Читает сохранённые в БД настройки интервала автоотправки для внешних компьютеров (15/30/60 сек или 0=пауза)."""
+    from app.models.models import NodeArchitectureSnapshot
+
+    cfg_key = f"__agent_cfg__:{int(owner_id)}"
+    row = db.query(NodeArchitectureSnapshot).filter(NodeArchitectureSnapshot.node_key == cfg_key).first()
+    base = {"default_interval": 30, "default_overridden": False, "nodes": {}}
+    if row and row.data:
+        try:
+            parsed = json.loads(row.data)
+            if isinstance(parsed, dict):
+                if parsed.get("default_interval") is not None:
+                    base["default_interval"] = max(0, min(3600, int(parsed["default_interval"])))
+                base["default_overridden"] = bool(parsed.get("default_overridden", False))
+                if isinstance(parsed.get("nodes"), dict):
+                    base["nodes"] = {
+                        str(k): max(0, min(3600, int(v)))
+                        for k, v in parsed["nodes"].items()
+                        if v is not None
+                    }
+        except Exception:
+            pass
+    return base
+
+
+def save_agent_interval_config(db, owner_id: int, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Сохраняет настройки интервала отправки данных агентов в БД."""
+    from app.models.models import NodeArchitectureSnapshot
+
+    cfg_key = f"__agent_cfg__:{int(owner_id)}"
+    now = datetime.datetime.utcnow()
+    payload_str = json.dumps(cfg, ensure_ascii=False)
+    row = db.query(NodeArchitectureSnapshot).filter(NodeArchitectureSnapshot.node_key == cfg_key).first()
+    if row is None:
+        row = NodeArchitectureSnapshot(
+            node_key=cfg_key,
+            os_family="config",
+            collector_method="panel-config",
+            status="config",
+            data=payload_str,
+            error=None,
+            collected_at=now,
+        )
+        db.add(row)
+    else:
+        row.data = payload_str
+        row.collected_at = now
+    db.commit()
+    return cfg
+
+
+def resolve_effective_agent_interval(db, owner_id: int, node_key: str, reported_loop: Optional[int] = None) -> int:
+    """Возвращает целевой интервал отправки (в секундах) для конкретного внешнего компьютера."""
+    cfg = get_agent_interval_config(db, owner_id)
+    nodes_map = cfg.get("nodes") or {}
+    if node_key in nodes_map and nodes_map[node_key] is not None:
+        return int(nodes_map[node_key])
+    if cfg.get("default_overridden"):
+        return int(cfg.get("default_interval", 30))
+    if reported_loop is not None:
+        return max(0, int(reported_loop))
+    return int(cfg.get("default_interval", 30))
+
+
+def set_agent_interval(
+    db,
+    current_user,
+    *,
+    interval_seconds: int,
+    node_key: Optional[str] = None,
+) -> dict[str, Any]:
+    """Меняет интервал автоотправки (15, 30, 60 сек или 0 = пауза) прямо из веб-панели
+    и мгновенно будит подключённые компьютеры для применения новой частоты."""
+    from app.models.models import ExternalAgentNode, NodeArchitectureSnapshot
+
+    clamped = max(0, min(3600, int(interval_seconds)))
+    target_key = (node_key or "").strip() or None
+
+    if target_key:
+        mid = target_key[6:] if target_key.startswith("agent:") else target_key
+        full_key = f"agent:{mid}"
+        ag = db.query(ExternalAgentNode).filter(ExternalAgentNode.machine_id == mid).first()
+        owner_id = ag.owner_id if ag else int(getattr(current_user, "id", 1) or 1)
+        cfg = get_agent_interval_config(db, owner_id)
+        cfg.setdefault("nodes", {})[full_key] = clamped
+        save_agent_interval_config(db, owner_id, cfg)
+
+        srow = db.query(NodeArchitectureSnapshot).filter(NodeArchitectureSnapshot.node_key == full_key).first()
+        if srow and srow.data:
+            try:
+                sdata = json.loads(srow.data)
+                if isinstance(sdata, dict):
+                    am = sdata.get("agent_meta") if isinstance(sdata.get("agent_meta"), dict) else {}
+                    am["loop_seconds"] = clamped
+                    if clamped > 0 and am.get("mode") in (None, "", "once"):
+                        am["mode"] = "loop"
+                    sdata["agent_meta"] = am
+                    srow.data = json.dumps(sdata, ensure_ascii=False)
+                    db.commit()
+            except Exception:
+                pass
+
+        flagged = request_agent_refresh(db, current_user, node_key=full_key) if clamped > 0 else []
+        return {
+            "status": "ok",
+            "node_key": full_key,
+            "interval_seconds": clamped,
+            "flagged_nodes": flagged,
+        }
+
+    owner_id = int(getattr(current_user, "id", 1) or 1)
+    cfg = get_agent_interval_config(db, owner_id)
+    cfg["default_interval"] = clamped
+    cfg["default_overridden"] = True
+
+    q = db.query(ExternalAgentNode)
+    if getattr(current_user, "role", "") != "admin":
+        q = q.filter(ExternalAgentNode.owner_id == owner_id)
+    updated_keys = []
+    owners_touched: dict[int, dict[str, Any]] = {owner_id: cfg}
+    for ag in q.all():
+        ak = f"agent:{ag.machine_id}"
+        ag_cfg = owners_touched.get(ag.owner_id)
+        if ag_cfg is None:
+            ag_cfg = get_agent_interval_config(db, ag.owner_id)
+            ag_cfg["default_interval"] = clamped
+            ag_cfg["default_overridden"] = True
+            owners_touched[ag.owner_id] = ag_cfg
+        ag_cfg.setdefault("nodes", {})[ak] = clamped
+        updated_keys.append(ak)
+        srow = db.query(NodeArchitectureSnapshot).filter(NodeArchitectureSnapshot.node_key == ak).first()
+        if srow and srow.data:
+            try:
+                sdata = json.loads(srow.data)
+                if isinstance(sdata, dict):
+                    am = sdata.get("agent_meta") if isinstance(sdata.get("agent_meta"), dict) else {}
+                    am["loop_seconds"] = clamped
+                    if clamped > 0 and am.get("mode") in (None, "", "once"):
+                        am["mode"] = "loop"
+                    sdata["agent_meta"] = am
+                    srow.data = json.dumps(sdata, ensure_ascii=False)
+            except Exception:
+                pass
+
+    for oid, ocfg in owners_touched.items():
+        save_agent_interval_config(db, oid, ocfg)
+    db.commit()
+
+    flagged = request_agent_refresh(db, current_user, node_key=None) if clamped > 0 else []
+    return {
+        "status": "ok",
+        "node_key": None,
+        "interval_seconds": clamped,
+        "updated_nodes": updated_keys,
+        "flagged_nodes": flagged,
+    }
+
+
 def poll_agent_refresh(db, *, token_str: str, machine_id: str) -> dict[str, Any]:
-    """Быстрый опрос со стороны запущенного скрипта: нужно ли собрать свежий слепок прямо сейчас."""
+    """Быстрый опрос со стороны запущенного скрипта: нужно ли собрать свежий слепок прямо сейчас
+    и какой интервал автоотправки установлен в веб-панели."""
     from app.models.models import ExternalAgentToken
 
     tok_row = db.query(ExternalAgentToken).filter(ExternalAgentToken.token == (token_str or "").strip()).first()
@@ -3153,14 +3338,19 @@ def poll_agent_refresh(db, *, token_str: str, machine_id: str) -> dict[str, Any]
     safe_mid = re.sub(r"[^a-zA-Z0-9_.-]+", "-", raw_mid)[:80] or "host"
     node_key = f"agent:{tok_row.owner_id}-{safe_mid}"
     state = _load_agent_refresh_state()
-    return {"refresh_now": bool(state.get(node_key)), "node_key": node_key}
+    eff_interval = resolve_effective_agent_interval(db, tok_row.owner_id, node_key, reported_loop=None)
+    return {
+        "refresh_now": bool(state.get(node_key)),
+        "node_key": node_key,
+        "interval_seconds": eff_interval,
+    }
 
 
 def build_windows_agent_script(
     panel_url: str,
     token: str,
     *,
-    loop_seconds: int = 0,
+    loop_seconds: int = 30,
     vm_name: str = "",
     node_label: str = "",
     install_service: bool = False,
@@ -3168,8 +3358,10 @@ def build_windows_agent_script(
     """Генерирует автономный 100% ASCII-безопасный PowerShell-скрипт (.ps1).
 
     Поддерживает:
-    - Постоянное автообновление с обратным отсчётом и мгновенным откликом на кнопку «Обновить сейчас» в панели;
-    - Установку в Планировщик заданий Windows (ByteBurners-Hosting-Agent) для работы в фоне после перезагрузки;
+    - Живое автообновление (15 / 30 / 60 сек) с динамическим управлением частотой прямо из веб-панели;
+    - Мгновенный отклик на кнопку «Обновить сейчас» в панели (через /agent/poll);
+    - Умную установку фоновой службы Планировщика заданий Windows (ByteBurners-Hosting-Agent) при наличии прав Администратора
+      с автоматическим переключением в оконный режим, если запущено без прав Администратора;
     - Разовый слепок (loop_seconds=0, install_service=False).
     """
     eff_loop = max(15, int(loop_seconds or 30)) if install_service else max(0, int(loop_seconds or 0))
@@ -3210,14 +3402,27 @@ try {{
 
 $ReportUrls = @({ps_urls_literal})
 $PollUrls = @({ps_poll_literal})
-$LoopSeconds = {eff_loop}
+$script:LoopSeconds = {eff_loop}
 $InstallService = {'$true' if install_service else '$false'}
-$AgentMode = '{agent_mode}'
-$LastMachineId = $env:COMPUTERNAME
+$script:AgentMode = '{agent_mode}'
+$script:LastMachineId = $env:COMPUTERNAME
+$IsAdmin = $false
+try {{
+  $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}} catch {{}}
+
+if (-not $BackgroundWorker) {{
+  Write-Host ""
+  Write-Host "============================================================" -ForegroundColor Cyan
+  Write-Host "  ByteBurners Hosting - Агент мониторинга внешнего сервера" -ForegroundColor Cyan
+  Write-Host "============================================================" -ForegroundColor Cyan
+}}
 
 function Send-ByteBurnersSnapshot {{
   $tsNow = (Get-Date).ToString('HH:mm:ss')
-  Write-Host "[$tsNow] [ByteBurners] Сбор схемы ОС, всех служб, дисков, сети, AD/DNS, Hyper-V и проверка ошибок..." -ForegroundColor Cyan
+  if (-not $BackgroundWorker) {{
+    Write-Host "[$tsNow] Сбор данных о процессоре, памяти, дисках, сети, службах и ошибках..." -ForegroundColor DarkCyan
+  }}
 {collector_body}
   $script:LastMachineId = [string]$result.machine_id
   $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
@@ -3237,16 +3442,25 @@ function Send-ByteBurnersSnapshot {{
         $irArgs['NoProxy'] = $true
       }}
       $resp = Invoke-RestMethod @irArgs
-      $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ @($result.hyperv.vms).Count }} else {{ 0 }}
-      $svcCnt = if ($result.services) {{ @($result.services).Count }} else {{ 0 }}
-      $prtCnt = if ($result.listening_ports) {{ @($result.listening_ports).Count }} else {{ 0 }}
-      $ramGb = [math]::Round(($result.os_info.ram_total_mb / 1024), 1)
-      $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ @($result.diagnostics).Count }}
-      $summaryLine = "Узел: $($result.os_info.hostname) ($($result.os_info.cpu_logical) vCPU, $ramGb ГБ RAM, служб: $svcCnt, портов: $prtCnt, Hyper-V ВМ: $hvCnt)"
-      if ($errCnt -gt 0) {{
-        Write-Host "[OK] Отправлено! $summaryLine | Найдено проблем: $errCnt" -ForegroundColor Yellow
-      }} else {{
-        Write-Host "[OK] Отправлено! $summaryLine | Все службы в норме, ошибок нет" -ForegroundColor Green
+      if ($resp -and $null -ne $resp.interval_seconds -and ($script:AgentMode -ne 'once')) {{
+        $srvInt = [int]$resp.interval_seconds
+        if ($srvInt -ne $script:LoopSeconds) {{
+          $script:LoopSeconds = $srvInt
+        }}
+      }}
+      if (-not $BackgroundWorker) {{
+        $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ @($result.hyperv.vms).Count }} else {{ 0 }}
+        $svcCnt = if ($result.services) {{ @($result.services).Count }} else {{ 0 }}
+        $prtCnt = if ($result.listening_ports) {{ @($result.listening_ports).Count }} else {{ 0 }}
+        $ramGb = [math]::Round(($result.os_info.ram_total_mb / 1024), 1)
+        $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ @($result.diagnostics).Count }}
+        $summaryLine = "$($result.os_info.hostname) ($($result.os_info.cpu_logical) CPU, $ramGb ГБ ОЗУ, служб: $svcCnt, портов: $prtCnt)"
+        if ($hvCnt -gt 0) {{ $summaryLine += ", Hyper-V ВМ: $hvCnt" }}
+        if ($errCnt -gt 0) {{
+          Write-Host "  [OK] Отправлено в панель: $summaryLine | Обнаружено проблем: $errCnt" -ForegroundColor Yellow
+        }} else {{
+          Write-Host "  [OK] Отправлено в панель: $summaryLine | Все службы в норме" -ForegroundColor Green
+        }}
       }}
       $sentOk = $true
       break
@@ -3254,8 +3468,8 @@ function Send-ByteBurnersSnapshot {{
       $errList += "$u -> $($_.Exception.Message)"
     }}
   }}
-  if (-not $sentOk) {{
-    Write-Host "[ОШИБКА ОТПРАВКИ] Не удалось передать отчёт:`n  $($errList -join "`n  ")" -ForegroundColor Red
+  if (-not $sentOk -and -not $BackgroundWorker) {{
+    Write-Host "  [ОШИБКА ОТПРАВКИ] Не удалось передать отчёт:`n    $($errList -join "`n    ")" -ForegroundColor Red
   }}
 }}
 
@@ -3266,43 +3480,97 @@ function Test-ByteBurnersRemoteRefresh {{
       $pArgs = @{{ Uri = "$pu&machine_id=$midEsc"; Method = 'Get'; TimeoutSec = 3 }}
       if ($PSVersionTable.PSVersion.Major -ge 6) {{ $pArgs['SkipCertificateCheck'] = $true; $pArgs['NoProxy'] = $true }}
       $pr = Invoke-RestMethod @pArgs
-      if ($pr -and $pr.refresh_now) {{ return $true }}
+      if ($pr) {{
+        if ($null -ne $pr.interval_seconds -and ($script:AgentMode -ne 'once')) {{
+          $newInt = [int]$pr.interval_seconds
+          if ($newInt -ne $script:LoopSeconds) {{
+            $oldInt = $script:LoopSeconds
+            $script:LoopSeconds = $newInt
+            if (-not $BackgroundWorker) {{
+              $txtInt = if ($newInt -gt 0) {{ "каждые $newInt сек" }} else {{ "пауза" }}
+              Write-Host "`r  [Панель] Интервал отправки изменён в веб-панели: $txtInt                    " -ForegroundColor Magenta
+            }}
+            if ($newInt -gt 0 -and ($oldInt -le 0 -or $newInt -lt $oldInt)) {{ return $true }}
+          }}
+        }}
+        if ($pr.refresh_now) {{ return $true }}
+      }}
       return $false
     }} catch {{}}
   }}
   return $false
 }}
 
-if ($InstallService -and -not $BackgroundWorker) {{
-  Send-ByteBurnersSnapshot
-  $agentDir = "$env:ProgramData\\ByteBurners"
-  New-Item -ItemType Directory -Path $agentDir -Force | Out-Null
-  $agentFile = "$agentDir\\byteburners-agent.ps1"
-  Set-Content -LiteralPath $agentFile -Value $bbSelfAscii -Encoding Ascii -Force
-  $taskName = 'ByteBurners-Hosting-Agent'
-  schtasks.exe /Create /TN $taskName /TR "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agentFile`" -BackgroundWorker" /SC ONSTART /RU SYSTEM /RL HIGHEST /F | Out-Null
-  schtasks.exe /Run /TN $taskName | Out-Null
-  Write-Host "[ByteBurners] Фоновая служба '$taskName' установлена и запущена (автообновление каждые $LoopSeconds сек, работает после перезагрузки)!" -ForegroundColor Green
-  Write-Host "Для удаления службы в будущем: schtasks /Delete /TN ByteBurners-Hosting-Agent /F" -ForegroundColor DarkGray
-}} elseif ($LoopSeconds -gt 0) {{
-  Write-Host "[ByteBurners] Включено живое автообновление каждые $LoopSeconds сек (плюс мгновенный сбор по кнопке в панели). Нажмите Ctrl+C для выхода." -ForegroundColor Magenta
+function Start-ByteBurnersLoop {{
   while ($true) {{
-    Send-ByteBurnersSnapshot
-    $rem = $LoopSeconds
+    if ($script:LoopSeconds -le 0) {{
+      if (-not $BackgroundWorker) {{
+        Write-Host "`r  [Пауза] Автоотправка приостановлена в веб-панели. Ожидание команды...   " -NoNewline -ForegroundColor DarkYellow
+      }}
+      Start-Sleep -Seconds 4
+      if (Test-ByteBurnersRemoteRefresh) {{
+        if (-not $BackgroundWorker) {{ Write-Host "" }}
+        Send-ByteBurnersSnapshot
+      }}
+      continue
+    }}
+    $rem = $script:LoopSeconds
     while ($rem -gt 0) {{
       if (-not $BackgroundWorker) {{
-        Write-Host "`r[Таймер] Следующее обновление через $rem сек...   " -NoNewline -ForegroundColor DarkCyan
+        Write-Host "`r  [Автообновление каждые $($script:LoopSeconds) сек] Следующая отправка через $rem сек...   " -NoNewline -ForegroundColor DarkCyan
       }}
       $step = [math]::Min(3, $rem)
       Start-Sleep -Seconds $step
       $rem -= $step
-      if ($rem -gt 0 -and (Test-ByteBurnersRemoteRefresh)) {{
-        if (-not $BackgroundWorker) {{ Write-Host "`r[ByteBurners] Получен запрос «Обновить сейчас» из веб-панели!          " -ForegroundColor Cyan }}
+      if (Test-ByteBurnersRemoteRefresh) {{
+        if (-not $BackgroundWorker) {{ Write-Host "`r  [Панель] Запрошено внеочередное обновление данных!                          " -ForegroundColor Cyan }}
         break
       }}
+      if ($script:LoopSeconds -le 0) {{ break }}
+      if ($rem -gt $script:LoopSeconds) {{ $rem = $script:LoopSeconds }}
     }}
     if (-not $BackgroundWorker) {{ Write-Host "" }}
+    if ($script:LoopSeconds -gt 0) {{
+      Send-ByteBurnersSnapshot
+    }}
   }}
+}}
+
+if ($BackgroundWorker) {{
+  $script:AgentMode = 'service'
+  Send-ByteBurnersSnapshot
+  Start-ByteBurnersLoop
+}} elseif ($InstallService) {{
+  if ($IsAdmin) {{
+    Send-ByteBurnersSnapshot
+    $agentDir = "$env:ProgramData\\ByteBurners"
+    New-Item -ItemType Directory -Path $agentDir -Force | Out-Null
+    $agentFile = "$agentDir\\byteburners-agent.ps1"
+    $taskName = 'ByteBurners-Hosting-Agent'
+    schtasks.exe /End /TN $taskName 2>$null | Out-Null
+    try {{
+      Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object {{ $_.CommandLine -like '*byteburners-agent.ps1*' -and $_.ProcessId -ne $PID }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
+    }} catch {{}}
+    Set-Content -LiteralPath $agentFile -Value $bbSelfAscii -Encoding Ascii -Force
+    schtasks.exe /Create /TN $taskName /TR "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agentFile`" -BackgroundWorker" /SC ONSTART /RU SYSTEM /RL HIGHEST /F | Out-Null
+    schtasks.exe /Run /TN $taskName | Out-Null
+    Write-Host ""
+    Write-Host "  [ГОТОВО] Фоновый агент '$taskName' установлен и запущен!" -ForegroundColor Green
+    Write-Host "   - Компьютер сам отправляет данные каждые $($script:LoopSeconds) сек (работает в фоне и после перезагрузки)" -ForegroundColor Gray
+    Write-Host "   - Менять интервал (15 / 30 / 60 сек или пауза) можно прямо в веб-панели!" -ForegroundColor Gray
+    Write-Host "   - Это окно PowerShell теперь можно спокойно закрыть." -ForegroundColor Cyan
+    Write-Host ""
+  }} else {{
+    $script:AgentMode = 'loop'
+    Write-Host "  [Внимание] Запущено без прав Администратора — автоотправка работает в этом окне." -ForegroundColor Yellow
+    Write-Host "  (Чтобы агент работал скрыто в фоне после закрытия окна, запустите PowerShell от имени Администратора)" -ForegroundColor DarkGray
+    Send-ByteBurnersSnapshot
+    Start-ByteBurnersLoop
+  }}
+}} elseif ($script:LoopSeconds -gt 0) {{
+  Write-Host "  [Авторежим] Живая отправка данных каждые $($script:LoopSeconds) сек (интервал управляется из веб-панели). Ctrl+C для выхода." -ForegroundColor Cyan
+  Send-ByteBurnersSnapshot
+  Start-ByteBurnersLoop
 }} else {{
   Send-ByteBurnersSnapshot
 }}
@@ -3326,7 +3594,7 @@ def build_linux_agent_script(
     panel_url: str,
     token: str,
     *,
-    loop_seconds: int = 0,
+    loop_seconds: int = 30,
     vm_name: str = "",
     node_label: str = "",
     install_service: bool = False,
@@ -3353,6 +3621,17 @@ INSTALL_SVC={'1' if install_service else '0'}
 AGENT_MODE='{agent_mode}'
 BG_WORKER="${{1:-}}"
 
+if [ "$BG_WORKER" != "--worker" ]; then
+  echo ""
+  echo "============================================================"
+  echo "  ByteBurners Hosting — Агент мониторинга внешнего сервера"
+  echo "============================================================"
+fi
+
+parse_json_int() {{
+  printf '%s' "$1" | sed -n 's/.*"interval_seconds"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' | head -n 1
+}}
+
 collect_once() {{
   TMP_OUT="/tmp/bb_agent_$$.txt"
   (
@@ -3360,7 +3639,7 @@ collect_once() {{
     echo "AGENT_META|${{LOOP_SEC}}|${{AGENT_MODE}}"
   ) > "$TMP_OUT" 2>/dev/null
 
-  echo "[ByteBurners] Отправка структуры системы, всех служб и диагностики ошибок на хостинг..."
+  [ "$BG_WORKER" != "--worker" ] && echo "[ByteBurners] Сбор данных о системе, всех службах и отправка в панель..."
   SENT=0
   for U in {sh_urls}; do
     if command -v curl >/dev/null 2>&1; then
@@ -3373,13 +3652,19 @@ collect_once() {{
       return 1
     fi
     if [ "$SENT" -eq 1 ]; then
-      echo "[OK] Схема и службы успешно переданы в панель ($U): $RESP"
+      if [ "$AGENT_MODE" != "once" ]; then
+        SRV_INT=$(parse_json_int "$RESP")
+        if [ -n "$SRV_INT" ] && [ "$SRV_INT" != "$LOOP_SEC" ]; then
+          LOOP_SEC="$SRV_INT"
+        fi
+      fi
+      [ "$BG_WORKER" != "--worker" ] && echo "  [OK] Данные успешно переданы в панель!"
       break
     fi
   done
   rm -f "$TMP_OUT"
-  if [ "$SENT" -eq 0 ]; then
-    echo "[ОШИБКА ОТПРАВКИ] $RESP"
+  if [ "$SENT" -eq 0 ] && [ "$BG_WORKER" != "--worker" ]; then
+    echo "  [ОШИБКА ОТПРАВКИ] $RESP"
   fi
 }}
 
@@ -3393,6 +3678,17 @@ check_remote_refresh() {{
     else
       return 1
     fi
+    if [ "$AGENT_MODE" != "once" ]; then
+      NEW_INT=$(parse_json_int "$P_OUT")
+      if [ -n "$NEW_INT" ] && [ "$NEW_INT" != "$LOOP_SEC" ]; then
+        OLD_INT="$LOOP_SEC"
+        LOOP_SEC="$NEW_INT"
+        [ "$BG_WORKER" != "--worker" ] && echo "  [Панель] Новый интервал отправки из веб-панели: ${{LOOP_SEC}} сек"
+        if [ "$NEW_INT" -gt 0 ] && {{ [ "$OLD_INT" -le 0 ] || [ "$NEW_INT" -lt "$OLD_INT" ]; }}; then
+          return 0
+        fi
+      fi
+    fi
     case "$P_OUT" in
       *'"refresh_now":true'*|*'"refresh_now": true'*) return 0 ;;
     esac
@@ -3401,10 +3697,42 @@ check_remote_refresh() {{
   return 1
 }}
 
-if [ "$INSTALL_SVC" = "1" ] && [ "$BG_WORKER" != "--worker" ] && command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
+run_loop() {{
+  while true; do
+    if [ "$LOOP_SEC" -le 0 ]; then
+      sleep 4
+      if check_remote_refresh; then
+        collect_once
+      fi
+      continue
+    fi
+    REM=$LOOP_SEC
+    while [ "$REM" -gt 0 ]; do
+      STEP=3
+      [ "$REM" -lt 3 ] && STEP=$REM
+      sleep "$STEP"
+      REM=$((REM - STEP))
+      if check_remote_refresh; then
+        [ "$BG_WORKER" != "--worker" ] && echo "  [Панель] Запрошено внеочередное обновление!"
+        break
+      fi
+      [ "$LOOP_SEC" -le 0 ] && break
+      [ "$REM" -gt "$LOOP_SEC" ] && REM=$LOOP_SEC
+    done
+    if [ "$LOOP_SEC" -gt 0 ]; then
+      collect_once
+    fi
+  done
+}}
+
+if [ "$BG_WORKER" = "--worker" ]; then
+  AGENT_MODE="service"
+  collect_once
+  run_loop
+elif [ "$INSTALL_SVC" = "1" ] && command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
   collect_once
   cat "$0" > /usr/local/bin/byteburners-agent.sh 2>/dev/null || true
-  if [ ! -s /usr/local/bin/byteburners-agent.sh ]; then
+  if [ ! -s /usr/local/bin/byteburners-agent.sh ] || ! grep -q "parse_json_int" /usr/local/bin/byteburners-agent.sh 2>/dev/null; then
     curl -fsSLk "{base_candidates[0]}/api/data-explorer/agent/install.sh?{qs}&loop={eff_loop}&service=1" > /usr/local/bin/byteburners-agent.sh
   fi
   chmod +x /usr/local/bin/byteburners-agent.sh
@@ -3424,24 +3752,22 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now byteburners-agent.service
-  echo "[ByteBurners] Служба byteburners-agent.service установлена и запущена (автообновление каждые ${{LOOP_SEC}} сек)!"
+  systemctl enable byteburners-agent.service >/dev/null 2>&1 || true
+  systemctl restart byteburners-agent.service
+  echo ""
+  echo "  [ГОТОВО] Фоновая служба byteburners-agent.service установлена и запущена!"
+  echo "   - Сервер сам отправляет данные каждые ${{LOOP_SEC}} сек (работает в фоне и после перезагрузки)"
+  echo "   - Менять интервал (15 / 30 / 60 сек или пауза) можно прямо в веб-панели!"
+  echo ""
+elif [ "$INSTALL_SVC" = "1" ]; then
+  AGENT_MODE="loop"
+  echo "  [Авторежим] Запуск без root/systemd — автоотправка работает в текущем сеансе (каждые ${{LOOP_SEC}} сек)."
+  collect_once
+  run_loop
 elif [ "$LOOP_SEC" -gt 0 ]; then
-  echo "[ByteBurners] Включено живое автообновление каждые ${{LOOP_SEC}} сек (Ctrl+C для выхода)..."
-  while true; do
-    collect_once
-    REM=$LOOP_SEC
-    while [ "$REM" -gt 0 ]; do
-      STEP=3
-      [ "$REM" -lt 3 ] && STEP=$REM
-      sleep "$STEP"
-      REM=$((REM - STEP))
-      if [ "$REM" -gt 0 ] && check_remote_refresh; then
-        echo "[ByteBurners] Получен запрос «Обновить сейчас» из веб-панели!"
-        break
-      fi
-    done
-  done
+  echo "  [Авторежим] Живая отправка каждые ${{LOOP_SEC}} сек (интервал управляется из веб-панели). Ctrl+C для выхода."
+  collect_once
+  run_loop
 else
   collect_once
 fi
@@ -3554,6 +3880,12 @@ def ingest_agent_report(
 
     node_key = f"agent:{machine_key}"
     clear_agent_refresh(node_key)
+    rep_meta = norm_snap.get("agent_meta") if isinstance(norm_snap.get("agent_meta"), dict) else {}
+    rep_loop = int(rep_meta.get("loop_seconds") or 0) if "loop_seconds" in rep_meta else None
+    eff_interval = resolve_effective_agent_interval(db, tok_row.owner_id, node_key, reported_loop=rep_loop)
+    if isinstance(rep_meta, dict) and rep_meta.get("mode") != "once":
+        rep_meta["loop_seconds"] = eff_interval
+        norm_snap["agent_meta"] = rep_meta
     save_node_snapshot(
         db,
         node_key,
@@ -3569,5 +3901,6 @@ def ingest_agent_report(
         "hostname": hostname,
         "os_name": os_name,
         "issues_count": len(issues),
+        "interval_seconds": eff_interval,
     }
 

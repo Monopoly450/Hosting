@@ -9,6 +9,7 @@ from app.core.auth import get_current_user
 from app.db import SessionLocal
 from app.models.models import (
     ExternalAgentNode,
+    ExternalAgentToken,
     ExternalServer,
     NodeArchitectureSnapshot,
     User,
@@ -20,12 +21,14 @@ from app.services.data_explorer import (
     build_linux_agent_script,
     build_windows_agent_script,
     ensure_agent_token,
+    get_agent_interval_config,
     ingest_agent_report,
     parse_linux_collector_output,
     poll_agent_refresh,
     request_agent_refresh,
     rotate_agent_token,
     save_inspection_credential,
+    set_agent_interval,
 )
 
 router = APIRouter()
@@ -34,6 +37,11 @@ router = APIRouter()
 class CollectRequest(BaseModel):
     node_key: Optional[str] = Field(None, description="Ключ узла (vm:<name> или ext:<id>); пусто — опросить все узлы")
     silent: bool = Field(False, description="Не создавать всплывающее уведомление при фоновом автоопросе")
+
+
+class AgentIntervalRequest(BaseModel):
+    node_key: Optional[str] = Field(None, description="Ключ узла agent:<id>; пусто — применить ко всем внешним серверам и по умолчанию")
+    interval_seconds: int = Field(30, ge=0, le=3600, description="Интервал отправки данных с удалённого ПК в секундах (15, 30, 60 или 0 = пауза)")
 
 
 class CredentialUpdateRequest(BaseModel):
@@ -214,13 +222,45 @@ def get_agent_config(
     db = SessionLocal()
     try:
         tok = ensure_agent_token(db, current_user.id)
+        cfg = get_agent_interval_config(db, current_user.id)
         panel_url = _resolve_public_panel_url(request)
         return {
             "token": tok,
             "panel_url": panel_url,
-            "windows_ps1_url": f"{panel_url}/api/data-explorer/agent/install.ps1?token={tok}",
-            "linux_sh_url": f"{panel_url}/api/data-explorer/agent/install.sh?token={tok}",
+            "default_interval": cfg.get("default_interval", 30),
+            "windows_ps1_url": f"{panel_url}/api/data-explorer/agent/win/{tok}",
+            "linux_sh_url": f"{panel_url}/api/data-explorer/agent/linux/{tok}",
         }
+    finally:
+        db.close()
+
+
+@router.post("/agent/interval")
+def update_agent_interval_endpoint(
+    request: Request,
+    req: AgentIntervalRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Меняет частоту автоотправки данных с удалённых компьютеров (15 / 30 / 60 сек или 0 = пауза) прямо из веб-панели."""
+    request.state.skip_auto_notification = True
+    target_key = (req.node_key or "").strip() or None
+    if target_key and not target_key.startswith("agent:"):
+        target_key = f"agent:{target_key}"
+    db = SessionLocal()
+    try:
+        if target_key:
+            _verify_node_access(db, current_user, target_key)
+        res = set_agent_interval(
+            db,
+            current_user,
+            interval_seconds=req.interval_seconds,
+            node_key=target_key,
+        )
+        tok = ensure_agent_token(db, current_user.id)
+        overview = build_data_explorer_overview(db, current_user, live_collect=False)
+        overview["agent_token"] = tok
+        overview["panel_url"] = _resolve_public_panel_url(request)
+        return {**res, "overview": overview}
     finally:
         db.close()
 
@@ -242,27 +282,103 @@ def rotate_user_agent_token(
         db.close()
 
 
+@router.get("/agent/win/{token}", response_class=PlainTextResponse)
+def download_windows_smart_agent_short(
+    request: Request,
+    token: str,
+    loop: Optional[int] = Query(None, ge=0, le=3600),
+    label: str = Query(""),
+    base_url: str = Query(""),
+    download: int = Query(0),
+):
+    """Короткая ссылка на умный автоагент Windows (сам ставит фоновую задачу и слушает интервал 15/30/60с из панели)."""
+    db = SessionLocal()
+    try:
+        tok_row = db.query(ExternalAgentToken).filter(ExternalAgentToken.token == (token or "").strip()).first()
+        default_int = 30
+        if tok_row is not None:
+            cfg = get_agent_interval_config(db, tok_row.owner_id)
+            default_int = int(cfg.get("default_interval") or 30) or 30
+    finally:
+        db.close()
+
+    eff_loop = int(loop) if isinstance(loop, int) else default_int
+    eff_label = label if isinstance(label, str) else ""
+    eff_base = base_url if isinstance(base_url, str) else ""
+    panel_url = eff_base.strip() or _resolve_public_panel_url(request)
+    script = build_windows_agent_script(
+        panel_url=panel_url,
+        token=token,
+        loop_seconds=eff_loop,
+        node_label=eff_label,
+        install_service=True,
+    )
+    is_dl = bool(download) if isinstance(download, (int, bool)) else False
+    headers = {"Content-Disposition": 'attachment; filename="install.ps1"'} if is_dl else {}
+    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
+
+
+@router.get("/agent/linux/{token}", response_class=PlainTextResponse)
+def download_linux_smart_agent_short(
+    request: Request,
+    token: str,
+    loop: Optional[int] = Query(None, ge=0, le=3600),
+    label: str = Query(""),
+    base_url: str = Query(""),
+    download: int = Query(0),
+):
+    """Короткая ссылка на умный автоагент Linux (сам ставит systemd-службу и слушает интервал 15/30/60с из панели)."""
+    db = SessionLocal()
+    try:
+        tok_row = db.query(ExternalAgentToken).filter(ExternalAgentToken.token == (token or "").strip()).first()
+        default_int = 30
+        if tok_row is not None:
+            cfg = get_agent_interval_config(db, tok_row.owner_id)
+            default_int = int(cfg.get("default_interval") or 30) or 30
+    finally:
+        db.close()
+
+    eff_loop = int(loop) if isinstance(loop, int) else default_int
+    eff_label = label if isinstance(label, str) else ""
+    eff_base = base_url if isinstance(base_url, str) else ""
+    panel_url = eff_base.strip() or _resolve_public_panel_url(request)
+    script = build_linux_agent_script(
+        panel_url=panel_url,
+        token=token,
+        loop_seconds=eff_loop,
+        node_label=eff_label,
+        install_service=True,
+    )
+    is_dl = bool(download) if isinstance(download, (int, bool)) else False
+    headers = {"Content-Disposition": 'attachment; filename="install.sh"'} if is_dl else {}
+    return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
+
+
 @router.get("/agent/install.ps1", response_class=PlainTextResponse)
 def download_windows_agent_script(
     request: Request,
     token: str = Query(..., description="Ключ агента agk_..."),
-    loop: int = Query(0, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
-    service: int = Query(0, description="1 — установить как фоновую службу Планировщика заданий Windows"),
+    loop: int = Query(30, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
+    service: int = Query(1, description="1 — установить как фоновую службу Планировщика заданий Windows"),
     vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
     label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
     base_url: str = Query("", description="Переопределённый базовый URL панели"),
     download: int = Query(0, description="1 — отдать заголовки скачивания файла install.ps1"),
 ):
-    panel_url = (base_url or "").strip() or _resolve_public_panel_url(request)
+    eff_base = base_url if isinstance(base_url, str) else ""
+    panel_url = eff_base.strip() or _resolve_public_panel_url(request)
+    eff_loop = int(loop) if isinstance(loop, int) else 30
+    svc_flag = bool(service) if isinstance(service, (int, bool)) else False
     script = build_windows_agent_script(
         panel_url=panel_url,
         token=token,
-        loop_seconds=loop,
-        vm_name=vm_name,
-        node_label=label,
-        install_service=bool(service),
+        loop_seconds=eff_loop,
+        vm_name=vm_name if isinstance(vm_name, str) else "",
+        node_label=label if isinstance(label, str) else "",
+        install_service=svc_flag,
     )
-    headers = {"Content-Disposition": 'attachment; filename="install.ps1"'} if download else {}
+    is_dl = bool(download) if isinstance(download, (int, bool)) else False
+    headers = {"Content-Disposition": 'attachment; filename="install.ps1"'} if is_dl else {}
     return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
 
 
@@ -270,23 +386,27 @@ def download_windows_agent_script(
 def download_linux_agent_script(
     request: Request,
     token: str = Query(..., description="Ключ агента agk_..."),
-    loop: int = Query(0, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
-    service: int = Query(0, description="1 — установить как фоновую службу systemd"),
+    loop: int = Query(30, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
+    service: int = Query(1, description="1 — установить как фоновую службу systemd"),
     vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
     label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
     base_url: str = Query("", description="Переопределённый базовый URL панели"),
     download: int = Query(0, description="1 — отдать заголовки скачивания файла install.sh"),
 ):
-    panel_url = (base_url or "").strip() or _resolve_public_panel_url(request)
+    eff_base = base_url if isinstance(base_url, str) else ""
+    panel_url = eff_base.strip() or _resolve_public_panel_url(request)
+    eff_loop = int(loop) if isinstance(loop, int) else 30
+    svc_flag = bool(service) if isinstance(service, (int, bool)) else False
     script = build_linux_agent_script(
         panel_url=panel_url,
         token=token,
-        loop_seconds=loop,
-        vm_name=vm_name,
-        node_label=label,
-        install_service=bool(service),
+        loop_seconds=eff_loop,
+        vm_name=vm_name if isinstance(vm_name, str) else "",
+        node_label=label if isinstance(label, str) else "",
+        install_service=svc_flag,
     )
-    headers = {"Content-Disposition": 'attachment; filename="install.sh"'} if download else {}
+    is_dl = bool(download) if isinstance(download, (int, bool)) else False
+    headers = {"Content-Disposition": 'attachment; filename="install.sh"'} if is_dl else {}
     return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
 
 

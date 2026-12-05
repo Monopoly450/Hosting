@@ -133,6 +133,9 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
       }
       const json = await resp.json();
       setData(json);
+      if (typeof json.agent_default_interval === 'number') {
+        setPollIntervalSec(json.agent_default_interval);
+      }
       setLastSyncAt(new Date());
       setError('');
       return json;
@@ -162,6 +165,9 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
       }
       const json = await resp.json();
       setData(json);
+      if (typeof json.agent_default_interval === 'number') {
+        setPollIntervalSec(json.agent_default_interval);
+      }
       setLastSyncAt(new Date());
       setCountdownSec(pollIntervalSec || 30);
       setError('');
@@ -400,7 +406,19 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
                 <button
                   key={opt.v}
                   type="button"
-                  onClick={() => setPollIntervalSec(opt.v)}
+                  onClick={() => {
+                    setPollIntervalSec(opt.v);
+                    fetch('/api/data-explorer/agent/interval', {
+                      method: 'POST',
+                      headers: authHeaders(),
+                      body: JSON.stringify({ node_key: null, interval_seconds: opt.v }),
+                    })
+                      .then((r) => (r.ok ? r.json() : null))
+                      .then((res) => {
+                        if (res?.overview) setData(res.overview);
+                      })
+                      .catch(() => {});
+                  }}
                   style={{
                     padding: '3px 8px',
                     borderRadius: 'var(--radius-sm)',
