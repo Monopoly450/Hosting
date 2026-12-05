@@ -1266,7 +1266,7 @@ def _enrich_snapshot_services(snap: dict[str, Any]) -> None:
         if not sname:
             continue
         s_low = sname.lower()
-        st_raw = str(sv.get("status") or "running").strip().lower()
+        st_raw = str(sv.get("status") or sv.get("state") or "running").strip().lower()
         is_bad = st_raw in ("failed", "stopped", "dead", "crashed", "error", "inactive")
         norm_status = "failed" if st_raw in ("failed", "crashed", "dead", "error") else ("stopped" if is_bad else "running")
         sv["status"] = norm_status

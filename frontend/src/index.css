@@ -403,10 +403,11 @@ body.resizing-sidebar * { cursor: col-resize !important; }
 }
 
 .content-container {
-  padding: 24px var(--content-pad) 40px;
+  padding: 24px var(--content-pad) 48px;
   max-width: var(--content-max);
   margin: 0 auto;
   width: 100%;
+  flex-shrink: 0;
 }
 
 /* =========================== Cards =========================== */
@@ -2276,3 +2277,202 @@ input[type="radio"]:checked {
 /* Pulse animation for provisioning badges */
 .animate-pulse { animation: badgePulse 1.6s ease-in-out infinite; }
 @keyframes badgePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* =================== Clean Data & External Servers UI =================== */
+.explorer-seg-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.explorer-seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+  white-space: nowrap;
+}
+
+.explorer-seg-tab:hover {
+  color: var(--text-heading);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.explorer-seg-tab.active {
+  background: var(--bg-surface);
+  color: var(--text-heading);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-sm);
+}
+
+.explorer-seg-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  background: var(--bg-surface-active);
+  color: var(--text-secondary);
+}
+
+.explorer-seg-tab.active .explorer-seg-count {
+  background: var(--accent-primary-light);
+  color: var(--accent-primary);
+}
+
+.explorer-seg-count.danger {
+  background: var(--status-danger) !important;
+  color: #fff !important;
+}
+
+.explorer-timer-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  font-size: 0.84rem;
+}
+
+.explorer-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.explorer-kpi-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: var(--shadow-sm);
+}
+
+.explorer-kpi-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.explorer-kpi-value {
+  font-size: 1.65rem;
+  font-weight: 800;
+  color: var(--text-heading);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.explorer-kpi-sub {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.explorer-node-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+}
+
+.explorer-node-card.has-issues {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.explorer-node-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.explorer-node-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.explorer-gauges-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.explorer-gauge-box {
+  padding: 12px 14px;
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.explorer-section-box {
+  padding: 14px 16px;
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.explorer-service-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.explorer-service-item {
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--status-success);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.explorer-service-item.failed {
+  border-color: rgba(239, 68, 68, 0.45);
+  border-left: 4px solid var(--status-danger);
+  background: var(--status-danger-bg);
+}
+

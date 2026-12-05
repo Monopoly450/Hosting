@@ -17,8 +17,6 @@ import {
   Activity,
   HardDrive,
   Globe,
-  ChevronDown,
-  ChevronUp,
   Plus,
 } from 'lucide-react';
 import { SingleNodeSchematicCard, NodeServicesHealthSection } from './ArchitectureSchemaDiagram';
@@ -29,31 +27,30 @@ function formatAgo(sec) {
   if (s < 5) return 'только что';
   if (s < 60) return `${s} сек назад`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m} мин ${s % 60} сек назад`;
+  if (m < 60) return `${m} мин назад`;
   const h = Math.floor(m / 60);
   return `${h} ч ${m % 60} мин назад`;
 }
 
 const SCRIPT_MODES = [
-  { id: 'loop30', label: 'Авто каждые 30 сек (рекомендуется)', loop: 30, service: 0 },
-  { id: 'loop15', label: 'Быстро (15 сек)', loop: 15, service: 0 },
+  { id: 'loop30', label: 'Каждые 30 сек (рекомендуется)', loop: 30, service: 0 },
+  { id: 'loop15', label: 'Каждые 15 сек', loop: 15, service: 0 },
   { id: 'loop60', label: 'Каждые 60 сек', loop: 60, service: 0 },
-  { id: 'service', label: 'Фоновая автослужба (работает после перезагрузки)', loop: 30, service: 1 },
-  { id: 'once', label: 'Один раз (без таймера)', loop: 0, service: 0 },
+  { id: 'service', label: 'Фоновая автослужба (постоянно)', loop: 30, service: 1 },
+  { id: 'once', label: 'Один раз', loop: 0, service: 0 },
 ];
 
 const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastUiSyncAt, setLastUiSyncAt] = useState(null);
 
-  // Живой таймер автообновления интерфейса
-  const [pollIntervalSec, setPollIntervalSec] = useState(15); // 10 | 15 | 30 | 60 | 0 (пауза)
+  // Живой таймер автообновления экрана
+  const [pollIntervalSec, setPollIntervalSec] = useState(15); // 15 | 30 | 60 | 0
   const [countdownSec, setCountdownSec] = useState(15);
   const [tickCounter, setTickCounter] = useState(0);
 
-  // Настройки генератора скрипта (по умолчанию — живое автообновление 30 сек!)
+  // Настройки скрипта подключения
   const [scriptOs, setScriptOs] = useState('windows'); // 'windows' | 'linux'
   const [loopMode, setLoopMode] = useState('loop30');
   const [customLabel, setCustomLabel] = useState('');
@@ -63,9 +60,9 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
   const [showGenerator, setShowGenerator] = useState(true);
   const autoCollapsedRef = useRef(false);
 
-  // Выбранный внешний сервер и активная вкладка его обзора
+  // Выбранный сервер и вкладка просмотра
   const [selectedNodeKey, setSelectedNodeKey] = useState(null);
-  const [activeDetailTab, setActiveDetailTab] = useState('schema'); // 'schema' | 'services' | 'network' | 'storage' | 'errors'
+  const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'services' | 'storage_net' | 'errors'
   const [requestingFreshKey, setRequestingFreshKey] = useState('');
 
   const authHeaders = () => ({
@@ -80,7 +77,6 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
       if (resp.ok) {
         const json = await resp.json();
         setData(json);
-        setLastUiSyncAt(new Date());
         if (!customBaseUrl) {
           setCustomBaseUrl(window.location.origin || json.panel_url || '');
         }
@@ -97,7 +93,6 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
     fetchAgentOverview(false);
   }, []);
 
-  // Ежесекундный тик живого таймера обновления
   useEffect(() => {
     setCountdownSec(pollIntervalSec || 0);
   }, [pollIntervalSec]);
@@ -122,8 +117,6 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
     return (data?.nodes || []).filter((n) => n.source === 'agent' || n.source === 'external');
   }, [data]);
 
-  // Автоматически сворачиваем громоздкий генератор скрипта, когда серверы уже подключены,
-  // чтобы сразу было видно сам сервер, его сервисы и ошибки
   useEffect(() => {
     if (externalNodes.length > 0 && !autoCollapsedRef.current) {
       autoCollapsedRef.current = true;
@@ -183,7 +176,7 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
   };
 
   const handleRotateToken = async () => {
-    if (!window.confirm('Перевыпустить ключ агента? Старые скопированные команды перестанут принимать отчёты.')) return;
+    if (!window.confirm('Перевыпустить ключ агента? Ранее скопированные скрипты перестанут отправлять отчёты.')) return;
     setRotatingToken(true);
     try {
       const resp = await fetch('/api/data-explorer/agent/token/rotate', { method: 'POST', headers: authHeaders() });
@@ -196,7 +189,7 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
   };
 
   const handleDeleteNode = async (node) => {
-    if (!window.confirm(`Удалить внешний узел «${node.name}» из панели?`)) return;
+    if (!window.confirm(`Удалить сервер «${node.name}» из списка?`)) return;
     if (node.source === 'agent') {
       await fetch(`/api/data-explorer/agent/nodes/${encodeURIComponent(node.node_key)}`, {
         method: 'DELETE',
@@ -211,7 +204,6 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
     fetchAgentOverview(false);
   };
 
-  // Запрашивает немедленный свежий слепок (пробуждает запущенный агент на другом ПК или опрашивает по SSH)
   const handleTriggerFreshCollect = async (nodeKey = null) => {
     setRequestingFreshKey(nodeKey || '__all__');
     setRefreshing(true);
@@ -232,13 +224,11 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
         });
         if (resp.ok) {
           setData(await resp.json());
-          setLastUiSyncAt(new Date());
         }
       } else {
         await fetchAgentOverview(false);
       }
       setCountdownSec(pollIntervalSec || 15);
-      // Подхватываем свежий отчёт от удалённого агента через 2.5 и 5 секунд
       setTimeout(() => fetchAgentOverview(true), 2500);
       setTimeout(() => {
         fetchAgentOverview(true);
@@ -251,12 +241,8 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
     }
   };
 
-  const totalExternalIssues = externalNodes.reduce((acc, n) => acc + (n.issues_count || 0), 0);
-  const totalFailedServices = externalNodes.reduce((acc, n) => acc + (n.services_summary?.failed || 0), 0);
-
-  // Живой пересчёт возраста отчёта и оставшихся секунд у выбранного сервера
   const liveNodeTiming = useMemo(() => {
-    if (!activeNode) return { ageSec: 0, nextSec: null };
+    if (!activeNode) return { ageSec: 0, nextSec: null, loopSec: 0 };
     const collectedMs = activeNode.collected_at ? new Date(activeNode.collected_at).getTime() : 0;
     const ageSec = collectedMs > 0 ? Math.max(0, Math.floor((Date.now() - collectedMs) / 1000)) : (activeNode.age_seconds || 0);
     const loopSec = Number(activeNode.agent_loop_seconds || 0);
@@ -267,8 +253,8 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
   if (loading && !data) {
     return (
       <div className="panel-container">
-        <div style={{ display: 'flex', justifyContent: 'center', padding: '90px 0' }}>
-          <div className="spinner" />
+        <div className="panel-loading">
+          <div className="spinner spinner-lg" />
         </div>
       </div>
     );
@@ -280,168 +266,139 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
   const activeIssues = Array.isArray(activeNode?.issues) ? activeNode.issues : [];
 
   return (
-    <div className="panel-container" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* Шапка раздела */}
-      <div className="panel-header" style={{ flexWrap: 'wrap', gap: '12px' }}>
+    <div className="panel-container" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      {/* ШАПКА РАЗДЕЛА С ЖИВЫМ ТАЙМЕРОМ */}
+      <div className="panel-header" style={{ flexWrap: 'wrap', gap: '14px' }}>
         <div>
-          <p className="panel-subtitle">
-            Мониторинг внешних серверов и ПК в реальном времени: как устроена система, какие сервисы запущены внутри и есть ли сбои
+          <p className="panel-subtitle" style={{ fontSize: '0.92rem' }}>
+            Подключите любой компьютер или сервер за 1 минуту — смотрите его ресурсы, запущенные сервисы и ошибки в реальном времени
           </p>
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-          <button
-            type="button"
-            className={showGenerator ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm'}
-            onClick={() => setShowGenerator((v) => !v)}
-          >
-            <Plus size={14} /> {showGenerator ? 'Скрыть скрипт подключения' : 'Подключить сервер / Скрипт'}
-          </button>
-          {onOpenConnectSSH && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenConnectSSH}>
-              <Link2 size={14} /> Подключить по SSH
-            </button>
-          )}
-          {onNavigateToDataExplorer && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onNavigateToDataExplorer}>
-              <Layers size={14} /> Общая схема хостинга
-            </button>
-          )}
-        </div>
-      </div>
 
-      {/* ПАНЕЛЬ ЖИВОГО ТАЙМЕРА ОБНОВЛЕНИЯ */}
-      <div
-        className="glass-card"
-        style={{
-          padding: '10px 16px',
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '12px',
-          fontSize: '0.8rem',
-        }}
-      >
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: 'var(--text-heading)' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
+          <div className="explorer-timer-pill">
             <Clock size={16} style={{ color: 'var(--accent-primary)' }} />
-            {pollIntervalSec > 0 ? (
-              <>
-                Таймер обновления: <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)' }}>{countdownSec} сек</span>
-              </>
-            ) : (
-              <span className="text-muted">Автообновление на паузе</span>
-            )}
-          </span>
-          {pollIntervalSec > 0 && (
-            <div style={{ width: '90px', height: '5px', background: 'var(--bg-surface-active)', borderRadius: '999px', overflow: 'hidden' }}>
-              <div
-                style={{
-                  height: '100%',
-                  width: `${Math.max(5, Math.round(((pollIntervalSec - countdownSec) / pollIntervalSec) * 100))}%`,
-                  background: 'var(--accent-primary)',
-                  transition: 'width 0.9s linear',
-                }}
-              />
-            </div>
-          )}
-          {lastUiSyncAt && (
-            <span className="text-muted" style={{ fontSize: '0.75rem' }}>
-              Синхронизировано в {lastUiSyncAt.toLocaleTimeString('ru-RU')}
+            <span style={{ fontWeight: 600, color: 'var(--text-heading)' }}>
+              {pollIntervalSec > 0 ? `${countdownSec}с` : 'Пауза'}
             </span>
-          )}
-        </div>
+            <div style={{ display: 'inline-flex', gap: '4px', marginLeft: '2px' }}>
+              {[
+                { v: 15, l: '15с' },
+                { v: 30, l: '30с' },
+                { v: 60, l: '60с' },
+                { v: 0, l: 'Выкл' },
+              ].map((opt) => (
+                <button
+                  key={opt.v}
+                  type="button"
+                  onClick={() => setPollIntervalSec(opt.v)}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    background: pollIntervalSec === opt.v ? 'var(--accent-primary)' : 'var(--bg-surface-hover)',
+                    color: pollIntervalSec === opt.v ? '#fff' : 'var(--text-secondary)',
+                  }}
+                >
+                  {opt.l}
+                </button>
+              ))}
+            </div>
+          </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
-          <span className="text-muted" style={{ fontSize: '0.75rem' }}>Интервал:</span>
-          {[
-            { v: 10, l: '10с' },
-            { v: 15, l: '15с' },
-            { v: 30, l: '30с' },
-            { v: 60, l: '60с' },
-            { v: 0, l: 'Пауза' },
-          ].map((opt) => (
-            <button
-              key={opt.v}
-              type="button"
-              className={pollIntervalSec === opt.v ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
-              style={{ padding: '3px 9px', fontSize: '0.74rem' }}
-              onClick={() => setPollIntervalSec(opt.v)}
-            >
-              {opt.l}
-            </button>
-          ))}
           <button
             type="button"
-            className="btn btn-primary btn-sm"
+            className="btn btn-primary"
             onClick={() => handleTriggerFreshCollect(null)}
             disabled={refreshing}
-            title="Немедленно запросить свежий слепок со всех подключённых компьютеров и обновить панель"
           >
-            <RefreshCw size={14} className={refreshing || requestingFreshKey ? 'spin' : ''} />
+            <RefreshCw size={16} className={refreshing || requestingFreshKey ? 'spin' : ''} />
             Обновить сейчас
           </button>
+
+          <button
+            type="button"
+            className={showGenerator ? 'btn btn-secondary' : 'btn btn-secondary'}
+            onClick={() => setShowGenerator((v) => !v)}
+          >
+            <Plus size={16} /> {showGenerator ? 'Скрыть подключение' : 'Подключить сервер'}
+          </button>
+
+          {onOpenConnectSSH && (
+            <button type="button" className="btn btn-secondary" onClick={onOpenConnectSSH}>
+              <Link2 size={16} /> По SSH
+            </button>
+          )}
         </div>
       </div>
 
-      {/* БЛОК 1: СКРИПТ ПОДКЛЮЧЕНИЯ С АВТООБНОВЛЕНИЕМ ИЛИ ФОНОВОЙ СЛУЖБОЙ */}
+      {/* КАРТОЧКА ПОДКЛЮЧЕНИЯ НОВОГО СЕРВЕРА (ЧИСТАЯ И ПОНЯТНАЯ) */}
       {showGenerator && (
         <div
           className="glass-card"
           style={{
-            padding: '18px 20px',
-            borderTop: '3px solid var(--accent-primary)',
+            borderTop: '4px solid var(--accent-primary)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '14px',
+            gap: '18px',
           }}
         >
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Terminal size={20} style={{ color: 'var(--accent-primary)' }} />
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div
+                style={{
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--accent-primary-light)',
+                  color: 'var(--accent-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Terminal size={20} />
+              </div>
               <div>
-                <div style={{ fontWeight: 800, fontSize: '0.98rem', color: 'var(--text-heading)' }}>
-                  Подключение внешнего компьютера или сервера (3 простых шага)
+                <div style={{ fontWeight: 800, fontSize: '1.05rem', color: 'var(--text-heading)' }}>
+                  Подключить другой компьютер или сервер скриптом
                 </div>
-                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                  1) Выберите ОС и интервал таймера → 2) Скопируйте команду или скачайте файл → 3) Запустите на нужном сервере. Данные начнут обновляться сами!
+                <div style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  Скрипт собирает данные о системе, всех службах и ошибках и автоматически присылает обновления по таймеру
                 </div>
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+            <div className="explorer-seg-tabs">
               <button
                 type="button"
-                className={scriptOs === 'windows' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                className={`explorer-seg-tab ${scriptOs === 'windows' ? 'active' : ''}`}
                 onClick={() => setScriptOs('windows')}
               >
-                Windows / Server / Hyper-V (PowerShell)
+                Windows / Hyper-V (PowerShell)
               </button>
               <button
                 type="button"
-                className={scriptOs === 'linux' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                className={`explorer-seg-tab ${scriptOs === 'linux' ? 'active' : ''}`}
                 onClick={() => setScriptOs('linux')}
               >
                 Ubuntu / Linux / Proxmox (Bash)
               </button>
-              {externalNodes.length > 0 && (
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowGenerator(false)}>
-                  <ChevronUp size={14} /> Свернуть
-                </button>
-              )}
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
             <div className="input-group" style={{ marginBottom: 0 }}>
-              <label className="input-label">Режим обновления данных со стороны скрипта</label>
+              <label className="input-label">Как часто сервер должен обновлять данные</label>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                 {SCRIPT_MODES.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     className={loopMode === m.id ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
-                    style={{ fontSize: '0.74rem' }}
                     onClick={() => setLoopMode(m.id)}
                   >
                     {m.label}
@@ -451,11 +408,11 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
             </div>
 
             <div className="input-group" style={{ marginBottom: 0 }}>
-              <label className="input-label">Понятное имя сервера в панели (необязательно)</label>
+              <label className="input-label">Имя компьютера в панели (необязательно)</label>
               <input
                 type="text"
                 className="form-control"
-                placeholder="Например: Контроллер домена AD / Hyper-V офис"
+                placeholder="Например: Сервер 1С / Офисный контроллер домена"
                 value={customLabel}
                 onChange={(e) => setCustomLabel(e.target.value)}
               />
@@ -475,55 +432,57 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
 
           <div
             style={{
-              padding: '12px 14px',
+              padding: '16px 18px',
               background: 'var(--terminal-bg)',
               color: 'var(--terminal-fg)',
               border: '1px solid var(--terminal-border)',
-              borderRadius: 'var(--radius-sm)',
+              borderRadius: 'var(--radius-md)',
               display: 'flex',
               flexDirection: 'column',
-              gap: '8px',
+              gap: '10px',
             }}
           >
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#38bdf8' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+              <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#38bdf8' }}>
                 {scriptOs === 'windows'
-                  ? 'Выполните в PowerShell от имени Администратора на другом компьютере:'
-                  : 'Выполните в терминале на другом Linux / Ubuntu / Proxmox сервере:'}
+                  ? 'Откройте PowerShell от имени Администратора на другом ПК и вставьте эту команду:'
+                  : 'Откройте терминал на другом Linux-сервере и выполните эту команду:'}
               </span>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                 <button type="button" className="btn btn-primary btn-sm" onClick={handleCopyCommand}>
                   {copiedCmd ? <><Check size={14} /> Скопировано!</> : <><Copy size={14} /> Скопировать команду</>}
                 </button>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={handleDownloadScript}>
-                  <Download size={14} /> Скачать {scriptOs === 'windows' ? 'install.ps1' : 'install.sh'}
+                  <Download size={14} /> Скачать файл {scriptOs === 'windows' ? 'install.ps1' : 'install.sh'}
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={handleRotateToken}
                   disabled={rotatingToken}
-                  title="Перевыпустить секретный токен агента"
+                  title="Сменить ключ агента"
                 >
                   <Key size={14} /> Сменить ключ
                 </button>
               </div>
             </div>
+
             <pre
               style={{
                 margin: 0,
                 fontFamily: 'var(--font-mono)',
-                fontSize: '0.78rem',
+                fontSize: '0.85rem',
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-all',
-                lineHeight: 1.45,
+                lineHeight: 1.5,
               }}
             >
               {oneLineCommand}
             </pre>
+
             {scriptOs === 'windows' && (
-              <div style={{ fontSize: '0.73rem', color: '#94a3b8', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '6px' }}>
-                Если скачали файл <code>install.ps1</code> вручную, запустите его в PowerShell от Администратора:{' '}
+              <div style={{ fontSize: '0.8rem', color: '#94a3b8', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '8px' }}>
+                Или если вы скачали файл <code>install.ps1</code>, запустите его в PowerShell от Администратора:{' '}
                 <code style={{ color: '#38bdf8', fontFamily: 'var(--font-mono)' }}>powershell -ExecutionPolicy Bypass -File .\install.ps1</code>
               </div>
             )}
@@ -531,381 +490,300 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
         </div>
       )}
 
-      {/* БЛОК 2: ПОДКЛЮЧЁННЫЕ ВНЕШНИЕ СЕРВЕРЫ, СЛУЖБЫ, СХЕМА И ДИАГНОСТИКА */}
+      {/* СПИСОК ПОДКЛЮЧЁННЫХ ВНЕШНИХ СЕРВЕРОВ */}
       {externalNodes.length === 0 ? (
-        <div className="glass-card" style={{ padding: '48px 20px', textAlign: 'center' }}>
-          <Server size={44} style={{ color: 'var(--text-muted)', marginBottom: '12px' }} />
-          <h3 className="section-title" style={{ justifyContent: 'center' }}>
-            Пока не подключён ни один внешний сервер
+        <div className="glass-card" style={{ padding: '52px 24px', textAlign: 'center' }}>
+          <Server size={44} style={{ color: 'var(--text-muted)', marginBottom: '14px' }} />
+          <h3 className="section-title" style={{ justifyContent: 'center', fontSize: '1.15rem' }}>
+            Внешние серверы ещё не подключены
           </h3>
-          <p className="text-muted" style={{ maxWidth: '580px', margin: '0 auto', fontSize: '0.86rem' }}>
-            Скопируйте команду выше и запустите её на другом компьютере или сервере. Здесь сразу появятся все его внутренние сервисы, порты, диски, схема работы и таймер живого автообновления.
+          <p className="text-muted" style={{ maxWidth: '560px', margin: '0 auto', fontSize: '0.92rem', lineHeight: 1.5 }}>
+            Скопируйте команду выше и запустите её на нужном компьютере или сервере. Сразу после запуска здесь появятся его ресурсы, все запущенные сервисы и автоматический таймер обновления.
           </p>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          {/* Карточки переключения между внешними серверами */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-              {externalNodes.map((node) => {
-                const isSel = activeNode?.node_key === node.node_key;
-                const hasErr = (node.issues_count || 0) > 0 || (node.services_summary?.failed || 0) > 0;
-                return (
-                  <button
-                    key={node.node_key}
-                    type="button"
-                    onClick={() => setSelectedNodeKey(node.node_key)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      padding: '8px 14px',
-                      borderRadius: 'var(--radius-sm)',
-                      border: `2px solid ${isSel ? 'var(--accent-primary)' : hasErr ? 'var(--status-danger)' : 'var(--border-default)'}`,
-                      background: isSel ? 'var(--accent-primary-light)' : 'var(--bg-surface)',
-                      color: 'var(--text-heading)',
-                      cursor: 'pointer',
-                      fontWeight: 700,
-                      fontSize: '0.84rem',
-                    }}
-                  >
-                    <Monitor size={16} style={{ color: hasErr ? 'var(--status-danger)' : 'var(--accent-primary)' }} />
-                    <span>{node.name}</span>
-                    {node.primary_ip && (
-                      <span style={{ fontSize: '0.73rem', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', fontWeight: 500 }}>
-                        ({node.primary_ip})
-                      </span>
-                    )}
-                    {hasErr ? (
-                      <span
-                        style={{
-                          padding: '1px 6px',
-                          borderRadius: 'var(--radius-sm)',
-                          background: 'var(--status-danger)',
-                          color: '#fff',
-                          fontSize: '0.7rem',
-                        }}
-                      >
-                        ⚠ {node.issues_count || node.services_summary?.failed || 1}
-                      </span>
-                    ) : (
-                      <span style={{ color: 'var(--status-success)', fontSize: '0.75rem' }}>● ОК</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div style={{ fontSize: '0.79rem', color: 'var(--text-secondary)' }}>
-              Серверов: <strong>{externalNodes.length}</strong> · Сбоев служб:{' '}
-              <strong style={{ color: totalFailedServices > 0 ? 'var(--status-danger)' : 'var(--status-success)' }}>
-                {totalFailedServices}
-              </strong>{' '}
-              · Всего проблем:{' '}
-              <strong style={{ color: totalExternalIssues > 0 ? 'var(--status-danger)' : 'var(--status-success)' }}>
-                {totalExternalIssues}
-              </strong>
-            </div>
-          </div>
-
-          {/* Выбранный внешний сервер */}
-          {activeNode && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              {/* Паспорт состояния выбранного сервера + его персональный таймер агента */}
-              <div
-                className="glass-card"
-                style={{
-                  padding: '14px 18px',
-                  borderLeft: `4px solid ${(activeNode.issues_count || 0) > 0 || activeFailedSvcs.length > 0 ? 'var(--status-danger)' : 'var(--status-success)'}`,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px',
-                }}
-              >
-                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    {(activeNode.issues_count || 0) > 0 || activeFailedSvcs.length > 0 ? (
-                      <AlertTriangle size={20} style={{ color: 'var(--status-danger)', flexShrink: 0 }} />
-                    ) : (
-                      <CheckCircle2 size={20} style={{ color: 'var(--status-success)', flexShrink: 0 }} />
-                    )}
-                    <div>
-                      <div style={{ fontWeight: 800, fontSize: '0.96rem', color: 'var(--text-heading)' }}>
-                        {activeNode.name}{' '}
-                        <span style={{ fontWeight: 500, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                          ({snap.os_info?.os_name || activeNode.os_type} · IP {activeNode.primary_ip || '—'})
-                        </span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          {/* Крупные понятные карточки выбора подключённого сервера */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
+            {externalNodes.map((node) => {
+              const isSel = activeNode?.node_key === node.node_key;
+              const hasErr = (node.issues_count || 0) > 0 || (node.services_summary?.failed || 0) > 0;
+              return (
+                <div
+                  key={node.node_key}
+                  onClick={() => setSelectedNodeKey(node.node_key)}
+                  style={{
+                    padding: '14px 18px',
+                    borderRadius: 'var(--radius-md)',
+                    background: isSel ? 'var(--accent-primary-light)' : 'var(--bg-surface)',
+                    border: `2px solid ${isSel ? 'var(--accent-primary)' : hasErr ? 'var(--status-danger)' : 'var(--border-default)'}`,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    boxShadow: 'var(--shadow-sm)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                    <Monitor size={20} style={{ color: hasErr ? 'var(--status-danger)' : 'var(--accent-primary)', flexShrink: 0 }} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-heading)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {node.name}
                       </div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-                        <span>
-                          Обновлено: <strong>{formatAgo(liveNodeTiming.ageSec)}</strong>
-                        </span>
-                        <span>·</span>
-                        {activeNode.source === 'agent' ? (
-                          liveNodeTiming.loopSec > 0 ? (
-                            <span style={{ color: 'var(--status-success)', fontWeight: 600 }}>
-                              {activeNode.agent_mode === 'service' ? 'Фоновая автослужба' : 'Живой цикл агента'} ({liveNodeTiming.loopSec}с) · следующий отчёт ~{liveNodeTiming.nextSec} сек
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--status-warning)', fontWeight: 600 }}>
-                              Был запущен разово (таймер на самом ПК выключен)
-                            </span>
-                          )
-                        ) : (
-                          <span>Опрос по SSH</span>
-                        )}
-                        <span>·</span>
-                        <span>
-                          Служб работает: <strong style={{ color: 'var(--status-success)' }}>{activeServices.length - activeFailedSvcs.length}</strong>
-                          {activeFailedSvcs.length > 0 ? (
-                            <strong style={{ color: 'var(--status-danger)' }}> (сбой служб: {activeFailedSvcs.length})</strong>
-                          ) : (
-                            <span> (ошибок служб: 0)</span>
-                          )}
-                        </span>
+                      <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                        {node.primary_ip || 'без IP'}
                       </div>
                     </div>
                   </div>
-
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => handleTriggerFreshCollect(activeNode.node_key)}
-                      disabled={refreshing || requestingFreshKey === activeNode.node_key}
-                    >
-                      <RefreshCw size={14} className={requestingFreshKey === activeNode.node_key ? 'spin' : ''} />
-                      {requestingFreshKey === activeNode.node_key ? 'Запрос свежего отчёта...' : 'Собрать заново сейчас'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      style={{ color: 'var(--status-danger)' }}
-                      onClick={() => handleDeleteNode(activeNode)}
-                    >
-                      <Trash2 size={14} /> Удалить
-                    </button>
-                  </div>
+                  {hasErr ? (
+                    <span className="badge badge-danger">Проблем: {node.issues_count || node.services_summary?.failed || 1}</span>
+                  ) : (
+                    <span className="badge badge-success">Исправен</span>
+                  )}
                 </div>
+              );
+            })}
+          </div>
 
-                {/* Подсказка, если старый скрипт на ПК был запущен разово без цикла */}
-                {activeNode.source === 'agent' && !liveNodeTiming.loopSec && (
-                  <div
-                    style={{
-                      padding: '8px 12px',
-                      background: 'var(--status-warning-bg)',
-                      border: '1px solid rgba(245, 158, 11, 0.35)',
-                      borderRadius: 'var(--radius-sm)',
-                      fontSize: '0.77rem',
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '8px',
-                    }}
-                  >
-                    <span>
-                      На компьютере «{activeNode.name}» ранее был выполнен разовый скрипт. Чтобы он сам обновлял данные по таймеру и мгновенно откликался на кнопку «Собрать заново сейчас», запустите обновлённый скрипт в режиме «Авто 30 сек» или «Фоновая автослужба».
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setLoopMode('service');
-                        setShowGenerator(true);
-                      }}
-                    >
-                      <ChevronDown size={14} /> Показать команду автослужбы
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Понятные вкладки разделов выбранного сервера прямо на странице */}
+          {/* ДЕТАЛЬНЫЙ ОБЗОР ВЫБРАННОГО ВНЕШНЕГО СЕРВЕРА */}
+          {activeNode && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Информационная полоса статуса обновления и быстрых кнопок */}
               <div
                 className="glass-card"
                 style={{
-                  padding: '8px 12px',
+                  padding: '14px 20px',
                   display: 'flex',
                   flexWrap: 'wrap',
-                  gap: '6px',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
                 }}
               >
-                {[
-                  { id: 'schema', label: 'Как всё работает (Наглядная схема)', icon: Layers },
-                  {
-                    id: 'services',
-                    label: `Сервисы внутри и ошибки служб (${activeServices.length}${activeFailedSvcs.length > 0 ? ` · ⚠ ${activeFailedSvcs.length}` : ''})`,
-                    icon: Activity,
-                  },
-                  { id: 'network', label: `Сеть и открытые порты (${(snap.listening_ports || []).length})`, icon: Globe },
-                  { id: 'storage', label: `Диски и сетевые папки (${(snap.filesystems || []).length})`, icon: HardDrive },
-                  { id: 'errors', label: `Все ошибки и диагностика (${activeIssues.length})`, icon: AlertTriangle },
-                ].map((tb) => {
-                  const IconComp = tb.icon;
-                  return (
-                    <button
-                      key={tb.id}
-                      type="button"
-                      className={activeDetailTab === tb.id ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
-                      onClick={() => setActiveDetailTab(tb.id)}
-                    >
-                      <IconComp size={14} /> {tb.label}
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '14px', fontSize: '0.88rem' }}>
+                  <span>
+                    Последний отчёт: <strong>{formatAgo(liveNodeTiming.ageSec)}</strong>
+                  </span>
+                  {activeNode.source === 'agent' && (
+                    liveNodeTiming.loopSec > 0 ? (
+                      <span className="badge badge-success" style={{ fontSize: '0.8rem' }}>
+                        <Clock size={14} /> Автообновление каждые {liveNodeTiming.loopSec}с (следующее ~{liveNodeTiming.nextSec}с)
+                      </span>
+                    ) : (
+                      <span className="badge badge-warning" style={{ fontSize: '0.8rem' }}>
+                        Разовый слепок · запустите скрипт с таймером для автообновления
+                      </span>
+                    )
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => handleTriggerFreshCollect(activeNode.node_key)}
+                    disabled={refreshing || requestingFreshKey === activeNode.node_key}
+                  >
+                    <RefreshCw size={14} className={requestingFreshKey === activeNode.node_key ? 'spin' : ''} />
+                    {requestingFreshKey === activeNode.node_key ? 'Ждём свежий отчёт...' : 'Собрать заново сейчас'}
+                  </button>
+                  {onNavigateToDataExplorer && (
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={onNavigateToDataExplorer}>
+                      <Layers size={14} /> На общей схеме
                     </button>
-                  );
-                })}
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ color: 'var(--status-danger)' }}
+                    onClick={() => handleDeleteNode(activeNode)}
+                  >
+                    <Trash2 size={14} /> Удалить
+                  </button>
+                </div>
               </div>
 
-              {/* Содержимое выбранной вкладки */}
-              {activeDetailTab === 'schema' && (
+              {/* 4 ЧИСТЫЕ И КРУПНЫЕ ВКЛАДКИ ВЫБРАННОГО СЕРВЕРА */}
+              <div className="explorer-seg-tabs" style={{ width: 'fit-content' }}>
+                <button
+                  type="button"
+                  className={`explorer-seg-tab ${activeTab === 'overview' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('overview')}
+                >
+                  <Layers size={16} /> Обзор и как работает
+                </button>
+                <button
+                  type="button"
+                  className={`explorer-seg-tab ${activeTab === 'services' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('services')}
+                >
+                  <Activity size={16} /> Сервисы и порты
+                  <span className={`explorer-seg-count ${activeFailedSvcs.length > 0 ? 'danger' : ''}`}>
+                    {activeFailedSvcs.length > 0 ? `⚠ ${activeFailedSvcs.length}` : activeServices.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={`explorer-seg-tab ${activeTab === 'storage_net' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('storage_net')}
+                >
+                  <HardDrive size={16} /> Диски и сеть
+                </button>
+                <button
+                  type="button"
+                  className={`explorer-seg-tab ${activeTab === 'errors' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('errors')}
+                >
+                  <AlertTriangle size={16} /> Ошибки
+                  <span className={`explorer-seg-count ${activeIssues.length > 0 ? 'danger' : ''}`}>
+                    {activeIssues.length}
+                  </span>
+                </button>
+              </div>
+
+              {activeTab === 'overview' && (
                 <SingleNodeSchematicCard
                   node={activeNode}
-                  onSelectNode={() => setActiveDetailTab('services')}
+                  onSelectNode={() => setActiveTab('services')}
                   onProbeNode={handleTriggerFreshCollect}
                   probing={refreshing || requestingFreshKey === activeNode.node_key}
                   expanded
                 />
               )}
 
-              {activeDetailTab === 'services' && (
-                <div className="glass-card" style={{ padding: '16px' }}>
-                  <NodeServicesHealthSection node={activeNode} onRequestProbe={handleTriggerFreshCollect} />
+              {activeTab === 'services' && (
+                <div className="glass-card">
+                  <NodeServicesHealthSection
+                    node={activeNode}
+                    onRequestProbe={handleTriggerFreshCollect}
+                  />
                 </div>
               )}
 
-              {activeDetailTab === 'network' && (
-                <div className="glass-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-heading)' }}>
-                    Сетевые адаптеры, маршрутизация и какие программы слушают порты
+              {activeTab === 'storage_net' && (
+                <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                  <div className="explorer-section-box">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-heading)' }}>
+                      <HardDrive size={18} style={{ color: 'var(--accent-primary)' }} /> Диски, разделы и сетевые папки
+                    </div>
+                    {(snap.filesystems || []).map((fs, fi) => (
+                      <div
+                        key={fi}
+                        style={{
+                          padding: '12px 14px',
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-subtle)',
+                          borderRadius: 'var(--radius-sm)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '0.9rem' }}>
+                          <strong>{fs.mount || fs.device} ({fs.fstype}{fs.label ? ` · ${fs.label}` : ''})</strong>
+                          <strong style={{ fontFamily: 'var(--font-mono)' }}>{fs.used_gb} / {fs.total_gb} ГБ ({fs.used_pct}%)</strong>
+                        </div>
+                        <div className="progress-track" style={{ height: '7px' }}>
+                          <div className="progress-fill primary" style={{ width: `${Math.min(100, Math.max(2, fs.used_pct || 0))}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                    {(snap.smb_shares || []).length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                        {snap.smb_shares.map((sh, si) => (
+                          <span key={si} className="badge" style={{ fontSize: '0.82rem', padding: '5px 10px', fontFamily: 'var(--font-mono)' }}>
+                            \\{activeNode.name}\{sh.name} → {sh.path}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>
+
+                  <div className="explorer-section-box">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-heading)' }}>
+                      <Globe size={18} style={{ color: 'var(--status-success)' }} /> Сетевые адаптеры и открытые порты
+                    </div>
                     {(snap.guest_interfaces || []).map((ifc, ii) => (
                       <div
                         key={ii}
                         style={{
-                          padding: '10px 12px',
-                          background: 'var(--bg-surface-hover)',
-                          border: '1px solid var(--border-default)',
+                          padding: '10px 14px',
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-subtle)',
                           borderRadius: 'var(--radius-sm)',
                           display: 'flex',
                           flexWrap: 'wrap',
                           gap: '10px',
                           alignItems: 'center',
+                          fontSize: '0.88rem',
                         }}
                       >
-                        <strong>🔌 {ifc.name}</strong>
-                        {ifc.description && <span className="text-muted">({ifc.description})</span>}
+                        <strong>{ifc.name}</strong>
                         {(ifc.ips || []).map((ip, ipi) => (
-                          <span key={ipi} style={{ padding: '1px 7px', background: 'var(--accent-primary-light)', color: 'var(--accent-primary)', borderRadius: 'var(--radius-sm)', fontWeight: 700 }}>
+                          <code key={ipi} style={{ padding: '2px 8px', background: 'var(--accent-primary-light)', color: 'var(--accent-primary)', borderRadius: 'var(--radius-sm)', fontWeight: 700 }}>
                             {ip}
-                          </span>
+                          </code>
                         ))}
                         {(ifc.gateways || []).length > 0 && <span>Шлюз: <strong>{ifc.gateways.join(', ')}</strong></span>}
                         {(ifc.dns_servers || []).length > 0 && <span>DNS: <strong>{ifc.dns_servers.join(', ')}</strong></span>}
-                        {ifc.mac && <span style={{ marginLeft: 'auto', color: 'var(--text-muted)' }}>MAC {ifc.mac}</span>}
                       </div>
                     ))}
-                  </div>
-
-                  <div style={{ fontWeight: 700, fontSize: '0.84rem', color: 'var(--text-heading)', marginTop: '4px' }}>
-                    Открытые сетевые порты ({(snap.listening_ports || []).length})
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '6px', fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
-                    {(snap.listening_ports || []).map((p, pi) => (
-                      <div
-                        key={pi}
-                        style={{
-                          padding: '7px 10px',
-                          background: 'var(--bg-surface-hover)',
-                          border: '1px solid var(--border-subtle)',
-                          borderRadius: 'var(--radius-sm)',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          gap: '8px',
-                        }}
-                      >
-                        <span>{String(p.proto || 'tcp').toUpperCase()} {p.address}:<strong>{p.port}</strong></span>
-                        <span style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>{p.process || `PID ${p.pid}`}</span>
-                      </div>
-                    ))}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
+                      {(snap.listening_ports || []).map((p, pi) => (
+                        <div
+                          key={pi}
+                          style={{
+                            padding: '8px 12px',
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-subtle)',
+                            borderRadius: 'var(--radius-sm)',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            fontSize: '0.85rem',
+                            fontFamily: 'var(--font-mono)',
+                          }}
+                        >
+                          <span>{String(p.proto || 'tcp').toUpperCase()} :{p.port}</span>
+                          <strong style={{ color: 'var(--accent-primary)' }}>{p.process || `PID ${p.pid}`}</strong>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}
 
-              {activeDetailTab === 'storage' && (
-                <div className="glass-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '0.8rem' }}>
-                  <div style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-heading)' }}>
-                    Физические диски, разделы и общие сетевые папки
-                  </div>
-                  {(snap.block_devices || []).map((bd, bi) => (
-                    <div key={bi} style={{ padding: '9px 12px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)' }}>
-                      <strong>💽 {bd.name}</strong> · {bd.model || 'Диск'} · {bd.size_gb} ГБ {bd.bus ? `· ${bd.bus}` : ''}{' '}
-                      {bd.health && (
-                        <span style={{ color: /healthy|ok/i.test(bd.health) ? 'var(--status-success)' : 'var(--status-danger)', fontWeight: 700 }}>
-                          [{bd.health}]
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                  {(snap.filesystems || []).map((fs, fi) => (
-                    <div key={fi} style={{ padding: '10px 12px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '5px' }}>
-                        <strong>{fs.mount || fs.device} ({fs.fstype}{fs.label ? ` · ${fs.label}` : ''})</strong>
-                        <span>{fs.used_gb} / {fs.total_gb} ГБ ({fs.used_pct}%)</span>
-                      </div>
-                      <div className="progress-track" style={{ height: '6px' }}>
-                        <div className="progress-fill primary" style={{ width: `${Math.min(100, Math.max(2, fs.used_pct || 0))}%` }} />
-                      </div>
-                    </div>
-                  ))}
-                  {(snap.smb_shares || []).length > 0 && (
-                    <div>
-                      <div style={{ fontWeight: 700, marginBottom: '6px' }}>Сетевые папки SMB:</div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
-                        {snap.smb_shares.map((sh, si) => (
-                          <span key={si} style={{ padding: '4px 9px', background: 'var(--bg-surface-hover)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)' }}>
-                            📂 \\{activeNode.name}\{sh.name} → {sh.path}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {activeDetailTab === 'errors' && (
-                <div className="glass-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {activeTab === 'errors' && (
+                <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   {activeIssues.length === 0 ? (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--status-success)', fontWeight: 700 }}>
-                      <CheckCircle2 size={20} /> Ошибок служб, дисков, сети и журналов событий на «{activeNode.name}» не обнаружено!
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--status-success)', fontWeight: 700, fontSize: '0.96rem' }}>
+                      <CheckCircle2 size={24} /> На сервере «{activeNode.name}» ошибок служб, дисков и журналов ОС не обнаружено.
                     </div>
                   ) : (
                     activeIssues.map((iss, ii) => (
                       <div
                         key={ii}
                         style={{
-                          padding: '10px 12px',
+                          padding: '14px 16px',
                           background: 'var(--bg-surface-hover)',
                           border: '1px solid var(--border-default)',
                           borderLeft: `4px solid ${iss.severity === 'critical' ? 'var(--status-danger)' : 'var(--status-warning)'}`,
-                          borderRadius: 'var(--radius-sm)',
-                          fontSize: '0.8rem',
+                          borderRadius: 'var(--radius-md)',
+                          fontSize: '0.88rem',
+                          lineHeight: 1.45,
                         }}
                       >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                          <strong style={{ color: 'var(--text-heading)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                          <strong style={{ color: 'var(--text-heading)', fontSize: '0.94rem' }}>
                             {iss.component}: {iss.title}
                           </strong>
                           {iss.timestamp && (
-                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                               {iss.timestamp}
                             </span>
                           )}
                         </div>
                         {iss.message && <div style={{ color: 'var(--text-secondary)', marginTop: '4px' }}>{iss.message}</div>}
                         {iss.fix_hint && (
-                          <div style={{ marginTop: '5px', fontSize: '0.76rem', color: 'var(--accent-primary)', fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
-                            Как исправить: {iss.fix_hint}
+                          <div style={{ marginTop: '6px', color: 'var(--accent-primary)', fontWeight: 600 }}>
+                            Решение: {iss.fix_hint}
                           </div>
                         )}
                       </div>
