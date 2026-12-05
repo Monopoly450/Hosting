@@ -1496,35 +1496,55 @@ const App = () => {
                               {placementOptions.multi_node && (
                                 <div className="input-group" style={{ marginBottom: 0 }}>
                                   <label className="input-label">Целевая нода кластера</label>
-                                  <select
-                                    className="form-control"
+                                  <CustomSelect
                                     value={targetNode}
                                     onChange={(e) => setTargetNode(e.target.value)}
-                                  >
-                                    <option value="auto">Автоматически (свободная нода K3s)</option>
-                                    {(placementOptions.nodes || [])
-                                      .filter((n) => n.ready && n.schedulable)
-                                      .map((n) => (
-                                        <option key={n.name} value={n.name}>
-                                          {n.name} ({n.internal_ip} · {n.cpu} CPU)
-                                        </option>
-                                      ))}
-                                  </select>
+                                    options={[
+                                      {
+                                        value: 'auto',
+                                        label: 'Автоматически (свободная нода K3s)',
+                                        sublabel: 'Планировщик сам выберет узел с достаточным запасом ОЗУ и CPU',
+                                      },
+                                      ...(placementOptions.nodes || [])
+                                        .filter((n) => n.ready && n.schedulable)
+                                        .map((n) => ({
+                                          value: n.name,
+                                          label: `${n.name} (${n.internal_ip})`,
+                                          sublabel: `${n.cpu} ядер CPU · готова к размещению`,
+                                        })),
+                                    ]}
+                                  />
                                 </div>
                               )}
                               {placementOptions.longhorn?.installed && (
                                 <div className="input-group" style={{ marginBottom: 0 }}>
                                   <label className="input-label">Режим хранилища диска</label>
-                                  <select
-                                    className="form-control"
+                                  <CustomSelect
                                     value={storageMode}
                                     onChange={(e) => setStorageMode(e.target.value)}
-                                  >
-                                    <option value="auto">По умолчанию ({placementOptions.default_storage_class || 'longhorn'})</option>
-                                    <option value="shared">Общий пул Longhorn — макс. объём всех нод + LiveMigration</option>
-                                    <option value="ha">Отказоустойчивый HA — зеркало на 2 ноды + LiveMigration</option>
-                                    <option value="local">Локальный диск одной ноды (local-path)</option>
-                                  </select>
+                                    options={[
+                                      {
+                                        value: 'auto',
+                                        label: `По умолчанию (${placementOptions.default_storage_class || 'longhorn'})`,
+                                        sublabel: 'Текущий глобальный режим хранилища кластера',
+                                      },
+                                      {
+                                        value: 'shared',
+                                        label: 'Общий пул Longhorn (1 копия · сумма нод)',
+                                        sublabel: 'Максимальный объём + живая миграция без выключения',
+                                      },
+                                      {
+                                        value: 'ha',
+                                        label: 'Отказоустойчивый HA (2 копии · зеркало на 2 ноды)',
+                                        sublabel: 'Синхронная репликация + автоподъём при сбое ноды',
+                                      },
+                                      {
+                                        value: 'local',
+                                        label: 'Локальный диск одной ноды (local-path)',
+                                        sublabel: 'Без сетевой репликации, привязка к выбранному узлу',
+                                      },
+                                    ]}
+                                  />
                                 </div>
                               )}
                             </div>

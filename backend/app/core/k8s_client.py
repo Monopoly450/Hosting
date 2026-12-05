@@ -2112,7 +2112,10 @@ class K8sClient:
                 "source": list(dv_spec.get("source", {}).keys())[0] if dv_spec.get("source") else "unknown"
             })
             
-        # Дополнительно проверим ephemeral диски (containerDisk)
+        # Дополнительно проверим диски, подключённые напрямую как persistentVolumeClaim / dataVolume
+        # (после переноса ВМ между нодами или отката из S3 dataVolumeTemplates очищается, а корневой том
+        # живёт в spec.template.spec.volumes) и ephemeral диски (containerDisk).
+        seen_disk_names = {d["name"] for d in disks}
         volumes = template_spec.get("volumes", [])
         for vol in volumes:
             if "containerDisk" in vol:
@@ -2121,6 +2124,35 @@ class K8sClient:
                     "size": "Ephemeral",
                     "source": "containerDisk"
                 })
+                continue
+            claim_name = None
+            vol_src = None
+            if "persistentVolumeClaim" in vol:
+                claim_name = (vol.get("persistentVolumeClaim") or {}).get("claimName")
+                vol_src = "persistentVolumeClaim"
+            elif "dataVolume" in vol:
+                claim_name = (vol.get("dataVolume") or {}).get("name")
+                vol_src = "dataVolume"
+            if claim_name and claim_name not in seen_disk_names and not str(vol.get("name", "")).startswith("net-pvc-"):
+                pvc_size = None
+                pvc_sc = system_storage_class(settings.STORAGE_CLASS)
+                try:
+                    pvc_obj = self.core_api.read_namespaced_persistent_volume_claim(claim_name, namespace)
+                    p_spec = getattr(pvc_obj, "spec", None)
+                    if p_spec is not None:
+                        pvc_sc = getattr(p_spec, "storage_class_name", None) or pvc_sc
+                        reqs = getattr(getattr(p_spec, "resources", None), "requests", None) or {}
+                        if reqs.get("storage"):
+                            pvc_size = str(reqs["storage"])
+                except Exception:
+                    pass
+                disks.insert(0, {
+                    "name": claim_name,
+                    "size": pvc_size or "0Gi",
+                    "storage_class": pvc_sc,
+                    "source": vol_src,
+                })
+                seen_disk_names.add(claim_name)
 
         # Проверяем статус DataVolume
         import_progress = "N/A"
@@ -2279,6 +2311,20 @@ class K8sClient:
                     http_port = 28000 + vm_id
                     https_port = 44300 + vm_id
                     rdp_port = 33000 + vm_id
+
+                    # Если размер диска из PVC был недоступен (или после миграции оставался 0Gi),
+                    # подставляем точный логический размер из БД VMTask.
+                    if getattr(db_vm, "disk_gb", None):
+                        non_ephem = [d for d in disks if d.get("size") != "Ephemeral"]
+                        if not non_ephem:
+                            disks.insert(0, {
+                                "name": f"{name}-disk",
+                                "size": f"{db_vm.disk_gb}Gi",
+                                "storage_class": system_storage_class(settings.STORAGE_CLASS),
+                                "source": "db",
+                            })
+                        elif non_ephem[0].get("size") in (None, "", "0Gi", "0"):
+                            non_ephem[0]["size"] = f"{db_vm.disk_gb}Gi"
                     
                     if db_vm.ports_config:
                         try:

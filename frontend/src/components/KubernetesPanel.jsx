@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
+import CustomSelect from './CustomSelect';
 
 const LVM_PRESETS = [
   { value: 40, label: '40 ГБ' },
@@ -451,15 +452,23 @@ export default function KubernetesPanel() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <select
-                    className="form-control"
-                    style={{ maxWidth: '340px' }}
+                  <CustomSelect
+                    style={{ maxWidth: '380px', flex: '1 1 280px' }}
                     value={lhDefaultClass}
                     onChange={(e) => setLhDefaultClass(e.target.value)}
-                  >
-                    <option value="longhorn">Общий пул — сложить диски всех нод (1 копия + LiveMigration)</option>
-                    <option value="longhorn-ha">Отказоустойчивый HA — зеркало на 2 ноды (2 копии + автофейловер)</option>
-                  </select>
+                    options={[
+                      {
+                        value: 'longhorn',
+                        label: 'Общий пул — сложить диски всех нод (1 копия)',
+                        sublabel: 'Максимальный суммарный объём + живая миграция (0 сек)',
+                      },
+                      {
+                        value: 'longhorn-ha',
+                        label: 'Отказоустойчивый HA — зеркало на 2 ноды (2 копии)',
+                        sublabel: 'Автофейловер при отключении питания сервера + живая миграция',
+                      },
+                    ]}
+                  />
 
                   <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', cursor: 'pointer' }}>
                     <input

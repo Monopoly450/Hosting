@@ -64,7 +64,13 @@ const HostStats = ({ onMetricsLoaded }) => {
       setError(false);
       
       if (!selectedStorageTab) {
-        if (data.shared_disk && data.shared_disk.active) {
+        const hasLhVms = (data.vms_resources || []).some(v => {
+          const sc = (v.storage_class || '').toLowerCase();
+          return sc === 'longhorn' || sc.startsWith('longhorn-');
+        });
+        if (hasLhVms || (data.longhorn_pool && data.longhorn_pool.ready)) {
+          setSelectedStorageTab('longhorn');
+        } else if (data.shared_disk && data.shared_disk.active) {
           setSelectedStorageTab('nfs');
         } else {
           setSelectedStorageTab('local');
@@ -202,30 +208,59 @@ const HostStats = ({ onMetricsLoaded }) => {
           </div>
         </div>
 
-        {/* Local SSD */}
-        <div className="stat-box">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="stat-box-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><HardDrive size={16}/> Локальный SSD (Панель)</span>
-            <span className="stat-box-value">
-              {metrics.local_disk ? metrics.local_disk.used_percent : (metrics.disk ? metrics.disk.used_percent : 0)}%
-            </span>
+        {/* Local / Cluster Node SSD */}
+        {(() => {
+          const ssdSource = metrics.is_cluster && metrics.cluster_disk ? metrics.cluster_disk : (metrics.local_disk || metrics.disk || { used_percent: 0, used_gb: 0, total_gb: 0 });
+          const totalAllocatedGb = metrics.disk ? metrics.disk.reserved_gb : 0;
+          return (
+            <div className="stat-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="stat-box-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <HardDrive size={16}/> {metrics.is_cluster ? 'Диски узлов кластера (SSD)' : 'Локальный SSD (Панель)'}
+                </span>
+                <span className="stat-box-value">{ssdSource.used_percent}%</span>
+              </div>
+              <div className="progress-track">
+                <div
+                  className={`progress-fill ${getProgressClass(ssdSource.used_percent)}`}
+                  style={{ width: `${ssdSource.used_percent}%` }}
+                />
+              </div>
+              <div className="stat-box-meta">
+                <span>Использовано ОС и данными: {ssdSource.used_gb} из {ssdSource.total_gb} ГБ</span>
+                {metrics.is_cluster ? (
+                  <span>Выделено ВМ (всего): {metrics.cpu?.reserved_cores || 0} vCPU / {metrics.memory?.reserved_gb || 0} ГБ ОЗУ / {totalAllocatedGb} ГБ диск</span>
+                ) : (
+                  <span>Занято ВМ (резерв): {totalAllocatedGb} ГБ</span>
+                )}
+                <span>Доступно для новых ВМ: {metrics.disk ? metrics.disk.available_gb : 0} ГБ</span>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Longhorn Distributed Storage Pool */}
+        {metrics.longhorn_pool && metrics.longhorn_pool.ready && (
+          <div className="stat-box">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="stat-box-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <HardDrive size={16}/> {metrics.longhorn_pool.mode === 'ha' ? 'Пул Longhorn HA (2 копии)' : 'Общий пул дисков (Longhorn)'}
+              </span>
+              <span className="stat-box-value">{metrics.longhorn_pool.used_percent}%</span>
+            </div>
+            <div className="progress-track">
+              <div
+                className={`progress-fill ${getProgressClass(metrics.longhorn_pool.used_percent)}`}
+                style={{ width: `${metrics.longhorn_pool.used_percent}%` }}
+              />
+            </div>
+            <div className="stat-box-meta">
+              <span>Занято в пуле: {metrics.longhorn_pool.used_gb} из {metrics.longhorn_pool.total_gb} ГБ</span>
+              <span>Выделено ВМ в пуле: {metrics.longhorn_reserved ? `${metrics.longhorn_reserved.cpu_cores} vCPU / ${metrics.longhorn_reserved.memory_gb} ГБ ОЗУ / ${metrics.longhorn_reserved.disk_gb} ГБ диск` : '0 ГБ'}</span>
+              <span>Свободно в пуле: {metrics.longhorn_pool.free_gb} ГБ</span>
+            </div>
           </div>
-          <div className="progress-track">
-            <div 
-              className={`progress-fill ${getProgressClass(metrics.local_disk ? metrics.local_disk.used_percent : (metrics.disk ? metrics.disk.used_percent : 0))}`} 
-              style={{ width: `${metrics.local_disk ? metrics.local_disk.used_percent : (metrics.disk ? metrics.disk.used_percent : 0)}%` }} 
-            />
-          </div>
-          <div className="stat-box-meta">
-            <span>Использовано хостом: {metrics.local_disk ? metrics.local_disk.used_gb : (metrics.disk ? metrics.disk.used_gb : 0)} из {metrics.local_disk ? metrics.local_disk.total_gb : (metrics.disk ? metrics.disk.total_gb : 0)} ГБ</span>
-            {metrics.is_cluster ? (
-              <span>Выделено ВМ: {metrics.local_reserved ? `${metrics.local_reserved.cpu_cores} vCPU / ${metrics.local_reserved.memory_gb} ГБ ОЗУ / ${metrics.local_reserved.disk_gb} ГБ диск` : '0'}</span>
-            ) : (
-              <span>Занято ВМ (резерв): {metrics.disk ? metrics.disk.reserved_gb : 0} ГБ</span>
-            )}
-            <span>Доступно для новых ВМ: {metrics.disk ? metrics.disk.available_gb : 0} ГБ</span>
-          </div>
-        </div>
+        )}
 
         {/* Network СХД / NFS */}
         {metrics.shared_disk && metrics.shared_disk.active && (
@@ -450,7 +485,24 @@ const HostStats = ({ onMetricsLoaded }) => {
             <HardDrive size={16} /> Распределение ресурсов виртуальных машин по хранилищам
           </h4>
           
-          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}>
+            {((metrics.longhorn_pool && metrics.longhorn_pool.installed) ||
+              metrics.vms_resources.some(v => {
+                const sc = (v.storage_class || '').toLowerCase();
+                return sc === 'longhorn' || sc.startsWith('longhorn-');
+              })) && (
+              <button
+                type="button"
+                className={`btn btn-sm ${selectedStorageTab === 'longhorn' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setSelectedStorageTab('longhorn')}
+                style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
+              >
+                Общий пул Longhorn ({metrics.vms_resources.filter(v => {
+                  const sc = (v.storage_class || '').toLowerCase();
+                  return sc === 'longhorn' || sc.startsWith('longhorn-');
+                }).length})
+              </button>
+            )}
             {metrics.shared_disk && metrics.shared_disk.active && (
               <button 
                 type="button" 
@@ -458,7 +510,7 @@ const HostStats = ({ onMetricsLoaded }) => {
                 onClick={() => setSelectedStorageTab('nfs')}
                 style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
               >
-                Сетевая СХД (NFS) ({metrics.vms_resources.filter(v => v.storage_class.toLowerCase().includes('nfs')).length})
+                Сетевая СХД (NFS) ({metrics.vms_resources.filter(v => (v.storage_class || '').toLowerCase().includes('nfs')).length})
               </button>
             )}
             <button 
@@ -467,7 +519,7 @@ const HostStats = ({ onMetricsLoaded }) => {
               onClick={() => setSelectedStorageTab('lvm')}
               style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
             >
-              LVM ({metrics.vms_resources.filter(v => v.storage_class.toLowerCase().includes('lvm') || v.storage_class.toLowerCase().includes('vg-')).length})
+              LVM ({metrics.vms_resources.filter(v => (v.storage_class || '').toLowerCase().includes('lvm') || (v.storage_class || '').toLowerCase().includes('vg-')).length})
             </button>
             <button 
               type="button" 
@@ -475,7 +527,10 @@ const HostStats = ({ onMetricsLoaded }) => {
               onClick={() => setSelectedStorageTab('local')}
               style={{ padding: '6px 12px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}
             >
-              Локальный SSD ({metrics.vms_resources.filter(v => !v.storage_class.toLowerCase().includes('nfs') && !v.storage_class.toLowerCase().includes('lvm') && !v.storage_class.toLowerCase().includes('vg-')).length})
+              Локальный SSD ({metrics.vms_resources.filter(v => {
+                const sc = (v.storage_class || '').toLowerCase();
+                return !(sc === 'longhorn' || sc.startsWith('longhorn-') || sc.includes('nfs') || sc.includes('lvm') || sc.includes('vg-'));
+              }).length})
             </button>
           </div>
 
@@ -494,10 +549,12 @@ const HostStats = ({ onMetricsLoaded }) => {
               <tbody>
                 {metrics.vms_resources
                   .filter(v => {
-                    const sc = v.storage_class.toLowerCase();
+                    const sc = (v.storage_class || '').toLowerCase();
+                    const isLh = sc === 'longhorn' || sc.startsWith('longhorn-');
+                    if (selectedStorageTab === 'longhorn') return isLh;
                     if (selectedStorageTab === 'nfs') return sc.includes('nfs');
                     if (selectedStorageTab === 'lvm') return sc.includes('lvm') || sc.includes('vg-');
-                    return !sc.includes('nfs') && !sc.includes('lvm') && !sc.includes('vg-');
+                    return !isLh && !sc.includes('nfs') && !sc.includes('lvm') && !sc.includes('vg-');
                   })
                   .map(vm => (
                     <tr key={vm.name} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', color: 'var(--text-primary)' }}>
@@ -533,10 +590,12 @@ const HostStats = ({ onMetricsLoaded }) => {
                     </tr>
                   ))}
                 {metrics.vms_resources.filter(v => {
-                  const sc = v.storage_class.toLowerCase();
+                  const sc = (v.storage_class || '').toLowerCase();
+                  const isLh = sc === 'longhorn' || sc.startsWith('longhorn-');
+                  if (selectedStorageTab === 'longhorn') return isLh;
                   if (selectedStorageTab === 'nfs') return sc.includes('nfs');
                   if (selectedStorageTab === 'lvm') return sc.includes('lvm') || sc.includes('vg-');
-                  return !sc.includes('nfs') && !sc.includes('lvm') && !sc.includes('vg-');
+                  return !isLh && !sc.includes('nfs') && !sc.includes('lvm') && !sc.includes('vg-');
                 }).length === 0 && (
                   <tr>
                     <td colSpan="6" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>

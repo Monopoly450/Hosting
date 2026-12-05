@@ -94,7 +94,20 @@ export default function CustomSelect({ value, onChange, options, placeholder = '
                                     opacity: opt.disabled ? 0.5 : 1,
                                 }}
                             >
-                                <span>{opt.label}</span>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                                    <span style={{ fontWeight: opt.sublabel ? 600 : 500, lineHeight: 1.3 }}>{opt.label}</span>
+                                    {opt.sublabel && (
+                                        <span
+                                            style={{
+                                                fontSize: '0.76rem',
+                                                opacity: isSelected ? 0.9 : 0.72,
+                                                lineHeight: 1.3,
+                                            }}
+                                        >
+                                            {opt.sublabel}
+                                        </span>
+                                    )}
+                                </div>
                                 {isSelected && <Check size={14} style={{ flexShrink: 0 }} />}
                             </li>
                         );

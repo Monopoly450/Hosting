@@ -126,6 +126,7 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
         reserved_ram_gb = 0
         reserved_disk_gb = 0
         reserved_stopped_ram_gb = 0
+        db_vm_disk_map = {}
 
         db = SessionLocal()
         try:
@@ -234,6 +235,7 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                 reserved_ram_gb = sum(vm.memory_gb for vm in db_vms)
                 reserved_disk_gb = sum(vm.disk_gb for vm in db_vms)
                 reserved_stopped_ram_gb = sum(vm.memory_gb for vm in db_vms if vm.status != "Running")
+                db_vm_disk_map = {vm.name: float(vm.disk_gb or 0) for vm in db_vms}
             except Exception as calc_err:
                 reserved_stopped_ram_gb = 0
                 import logging
@@ -245,8 +247,9 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
         finally:
             db.close()
 
-        # Подсчет выделенных ресурсов по типам хранилищ (NFS, LVM, Локальные)
+        # Подсчет выделенных ресурсов по типам хранилищ (Longhorn, NFS, LVM, Локальные)
         vms_resources = []
+        longhorn_reserved = {"cpu_cores": 0, "memory_gb": 0.0, "disk_gb": 0.0}
         nfs_reserved = {"cpu_cores": 0, "memory_gb": 0.0, "disk_gb": 0.0}
         lvm_reserved = {"cpu_cores": 0, "memory_gb": 0.0, "disk_gb": 0.0}
         local_reserved = {"cpu_cores": 0, "memory_gb": 0.0, "disk_gb": 0.0}
@@ -262,7 +265,7 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                 vm_mem_gb = round(vm_mem_bytes / (1024**3), 1)
                 
                 vm_disk_gb = 0.0
-                vm_storage_class = "unknown"
+                vm_storage_class = kvm.get("storage_class") or "unknown"
                 for d in kvm.get("disks", []):
                     d_size = d.get("size", "0Gi")
                     if d_size == "Ephemeral":
@@ -271,6 +274,9 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                     vm_disk_gb += round(d_bytes / (1024**3), 1)
                     if d.get("storage_class") and d.get("storage_class") != "unknown":
                         vm_storage_class = d.get("storage_class")
+
+                if vm_disk_gb <= 0 and vm_name in db_vm_disk_map:
+                    vm_disk_gb = round(db_vm_disk_map[vm_name], 1)
                 
                 vm_node = kvm.get("node", "N/A")
                 
@@ -286,11 +292,16 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                 vms_resources.append(vm_info)
                 
                 # Группируем резервы по классу хранилища
-                if "nfs" in vm_storage_class.lower():
+                sc_low = vm_storage_class.lower()
+                if sc_low == "longhorn" or sc_low.startswith("longhorn-"):
+                    longhorn_reserved["cpu_cores"] += vm_cores
+                    longhorn_reserved["memory_gb"] += vm_mem_gb
+                    longhorn_reserved["disk_gb"] += vm_disk_gb
+                elif "nfs" in sc_low:
                     nfs_reserved["cpu_cores"] += vm_cores
                     nfs_reserved["memory_gb"] += vm_mem_gb
                     nfs_reserved["disk_gb"] += vm_disk_gb
-                elif "lvm" in vm_storage_class.lower() or "vg-" in vm_storage_class.lower():
+                elif "lvm" in sc_low or "vg-" in sc_low:
                     lvm_reserved["cpu_cores"] += vm_cores
                     lvm_reserved["memory_gb"] += vm_mem_gb
                     lvm_reserved["disk_gb"] += vm_disk_gb
@@ -300,7 +311,7 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                     local_reserved["disk_gb"] += vm_disk_gb
 
                     
-            for r_dict in [nfs_reserved, lvm_reserved, local_reserved]:
+            for r_dict in [longhorn_reserved, nfs_reserved, lvm_reserved, local_reserved]:
                 r_dict["memory_gb"] = round(r_dict["memory_gb"], 1)
                 r_dict["disk_gb"] = round(r_dict["disk_gb"], 1)
                 
@@ -403,9 +414,11 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
             # что и здесь раньше, но теперь в одном месте: этим же кодом
             # пользуется и проверка вместимости при создании дисков.
             pool = _cap.read_lvm_pool_gb()
-            if pool["active"]:
-                vg_size, vg_free = pool["total_gb"], pool["free_gb"]
-                physical_used = vg_size - vg_free
+            w_lvm_tot, w_lvm_free = _cap._read_worker_lvm_nodes_gb(client)
+            if pool["active"] or w_lvm_tot > 0:
+                vg_size = pool["total_gb"] + w_lvm_tot
+                vg_free = pool["free_gb"] + w_lvm_free
+                physical_used = max(0.0, vg_size - vg_free)
                 # Используем максимум из физически занятого и логически зарезервированного,
                 # так как thin provisioning скрывает реальное использование
                 effective_used = max(physical_used, total_lvm_reserved)
@@ -461,6 +474,9 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
         total_used_cores = 0.0
         total_ram_bytes = 0
         total_used_ram_bytes = 0
+        cluster_disk_total_gb = 0.0
+        cluster_disk_used_gb = 0.0
+        cluster_disk_free_gb = 0.0
 
         for n in nodes.items:
             n_name = n.metadata.name
@@ -538,6 +554,11 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                 n_disk_free_gb = round(n_disk_allocatable / (1024**3), 1) if n_disk_allocatable else 0.0
                 n_disk_used_gb = round(max(0.0, n_disk_total_gb - n_disk_free_gb), 1)
                 n_disk_used_percent = round((n_disk_used_gb / n_disk_total_gb * 100), 1) if n_disk_total_gb else 0.0
+
+            if n_status == "Ready":
+                cluster_disk_total_gb += n_disk_total_gb
+                cluster_disk_used_gb += n_disk_used_gb
+                cluster_disk_free_gb += n_disk_free_gb
 
             nodes_list.append({
                 "name": n_name,
@@ -617,6 +638,11 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
             prom_cpu_usage_cores = round((prom_cpu_load / 100) * prom_cpu_cores, 2)
             prom_ram_used_percent = round((prom_ram_used / prom_ram_total) * 100, 1) if prom_ram_total > 0 else 0.0
 
+            if n_status == "Ready":
+                cluster_disk_total_gb += n_disk_total_gb
+                cluster_disk_used_gb += n_disk_used_gb
+                cluster_disk_free_gb += n_disk_free_gb
+
             nodes_list.append({
                 "name": "san-storage",
                 "status": "Ready",
@@ -657,16 +683,56 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
         # мог не выполниться в этом конкретном вызове), нужен и здесь для
         # available_disk_gb в блоке "disk" ниже.
         from app.core import capacity as _cap
+        from app.services.longhorn_pool import is_ha_longhorn_class, read_longhorn_pool_status
+
+        cluster_disk = {
+            "total_gb": round(cluster_disk_total_gb, 1) if is_cluster and cluster_disk_total_gb > 0 else local_disk["total_gb"],
+            "used_gb": round(cluster_disk_used_gb, 1) if is_cluster and cluster_disk_total_gb > 0 else local_disk["used_gb"],
+            "free_gb": round(cluster_disk_free_gb, 1) if is_cluster and cluster_disk_total_gb > 0 else local_disk["free_gb"],
+        }
+        cluster_disk["used_percent"] = (
+            round(cluster_disk["used_gb"] / cluster_disk["total_gb"] * 100, 1)
+            if cluster_disk["total_gb"] > 0 else 0.0
+        )
+
+        lh_raw = read_longhorn_pool_status(client)
+        lh_ha = is_ha_longhorn_class(settings.STORAGE_CLASS)
+        lh_tot = lh_raw["effective_ha_total_gb"] if lh_ha else lh_raw["effective_shared_total_gb"]
+        lh_free = lh_raw["effective_ha_free_gb"] if lh_ha else lh_raw["effective_shared_free_gb"]
+        lh_used = round(max(0.0, lh_tot - lh_free), 1)
+        longhorn_pool = {
+            "installed": lh_raw["installed"],
+            "ready": lh_raw["ready"],
+            "mode": "ha" if lh_ha else "shared",
+            "storage_class": settings.STORAGE_CLASS,
+            "total_gb": lh_tot,
+            "used_gb": lh_used,
+            "free_gb": lh_free,
+            "used_percent": round((lh_used / lh_tot) * 100, 1) if lh_tot > 0 else 0.0,
+            "available_gb": _cap.available_disk_gb(lh_tot, lh_free, longhorn_reserved["disk_gb"]) if lh_tot > 0 else 0.0,
+        }
+
+        if shared_disk["active"]:
+            primary_disk = shared_disk
+        elif longhorn_pool["ready"] and _cap.is_longhorn_storage_class(settings.STORAGE_CLASS):
+            primary_disk = longhorn_pool
+        elif is_cluster:
+            primary_disk = cluster_disk
+        else:
+            primary_disk = local_disk
 
         return {
             "node_name": node_name,
             "is_cluster": is_cluster,
             "nodes_list": nodes_list,
             "vms_resources": vms_resources,
+            "longhorn_reserved": longhorn_reserved,
             "nfs_reserved": nfs_reserved,
             "lvm_reserved": lvm_reserved,
             "local_reserved": local_reserved,
             "local_disk": local_disk,
+            "cluster_disk": cluster_disk,
+            "longhorn_pool": longhorn_pool,
             "shared_disk": shared_disk,
             "lvm": lvm_info,
             "cpu": {
@@ -687,24 +753,14 @@ def get_host_metrics(client: K8sClient = Depends(get_k8s_client)):
                 "available_gb": max(0.0, round(cluster_ram_gb - cluster_used_ram_gb - reserved_stopped_ram_gb, 2))
             },
             "disk": {
-                "total_gb": shared_disk["total_gb"] if shared_disk["active"] else local_disk["total_gb"],
-                "used_gb": shared_disk["used_gb"] if shared_disk["active"] else local_disk["used_gb"],
-                "free_gb": shared_disk["free_gb"] if shared_disk["active"] else local_disk["free_gb"],
-                "used_percent": shared_disk["used_percent"] if shared_disk["active"] else local_disk["used_percent"],
+                "total_gb": primary_disk["total_gb"],
+                "used_gb": primary_disk["used_gb"],
+                "free_gb": primary_disk["free_gb"],
+                "used_percent": primary_disk["used_percent"],
                 "reserved_gb": reserved_disk_gb,
-                # Было max(0.0, free_gb) — то есть просто физически свободное
-                # место, без вычета того, что уже обещано ВМ. Диски тонкие:
-                # сразу после создания ВМ место почти не убывает, поэтому это
-                # число могло показывать «доступно 148 ГБ» при резерве в
-                # 200 ГБ на диске в 212.5 ГБ — на самом деле создать новую ВМ
-                # получилось бы едва на 12 ГБ, и реальная проверка при
-                # создании (ensure_host_capacity) отказала бы именно на этой
-                # цифре, а не на показанной здесь. capacity.available_disk_gb
-                # — та же формула, что и там: меньшее из «физически свободно»
-                # и «осталось необещанного».
                 "available_gb": _cap.available_disk_gb(
-                    shared_disk["total_gb"] if shared_disk["active"] else local_disk["total_gb"],
-                    shared_disk["free_gb"] if shared_disk["active"] else local_disk["free_gb"],
+                    primary_disk["total_gb"],
+                    primary_disk["free_gb"],
                     reserved_disk_gb,
                 )
             },

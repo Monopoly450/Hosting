@@ -11,6 +11,7 @@ from kubernetes.client.rest import ApiException
 
 from app.api.vms import VMCreationRequest, generate_linux_manifest, generate_windows_manifest
 from app.core.capacity import is_longhorn_storage_class, storage_backend_totals
+from app.core.k8s_client import K8sClient as RealK8sCls
 from app.services.longhorn_pool import read_longhorn_pool_status
 from app.services.vm_relocate import (
     drain_cluster_node,
@@ -387,6 +388,27 @@ def test_storage_relocation_converts_local_path_vm_into_shared_longhorn_pool(mon
     assert updated_spec["evictionStrategy"] == "LiveMigrate"
     assert updated_spec["domain"]["cpu"]["model"] == "host-model"
     assert updated_spec["domain"]["devices"]["disks"][0]["cache"] == "none"
+
+    # Регрессия: после удаления dataVolumeTemplates и перехода на persistentVolumeClaim
+    # _parse_vm_object обязан возвращать реальный размер диска (25Gi) и класс longhorn-ha, а не 0 ГБ!
+    new_claim_name = created_dv["metadata"]["name"]
+    k8s.pvcs[new_claim_name] = SimpleNamespace(
+        spec=SimpleNamespace(
+            storage_class_name="longhorn-ha",
+            access_modes=["ReadWriteMany"],
+            volume_mode="Block",
+            resources=SimpleNamespace(requests={"storage": "25Gi"}),
+        )
+    )
+    dummy_client = RealK8sCls.__new__(RealK8sCls)
+    dummy_client.core_api = k8s.core_api
+    dummy_client.custom_api = k8s.custom_api
+    parsed_vm = dummy_client._parse_vm_object(k8s.vms["legacy-vm"], k8s.vmis.get("legacy-vm"))
+    assert len(parsed_vm["disks"]) >= 1
+    assert parsed_vm["disks"][0]["size"] == "25Gi"
+    assert parsed_vm["disks"][0]["storage_class"] == "longhorn-ha"
+    assert parsed_vm["storage_class"] == "longhorn-ha"
+    assert parsed_vm["live_migratable"] is True
 
 
 def test_drain_node_cordons_and_evacuates_vms_and_shared_databases():
