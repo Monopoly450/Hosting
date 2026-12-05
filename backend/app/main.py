@@ -273,6 +273,7 @@ app.include_router(snapshots.router, prefix=f"{settings.API_V1_STR}/snapshots", 
 app.include_router(mail.router, prefix=f"{settings.API_V1_STR}/mail", tags=["mail"])
 app.include_router(deployments.router, prefix=f"{settings.API_V1_STR}/deployments", tags=["deployments"])
 app.include_router(kubernetes_api.router, prefix=f"{settings.API_V1_STR}/kubernetes", tags=["kubernetes"], dependencies=[Depends(verify_admin_token)])
+app.include_router(kubernetes_api.public_router, prefix=f"{settings.API_V1_STR}/cluster-join", tags=["kubernetes"])
 app.include_router(host.router, prefix=f"{settings.API_V1_STR}/host", tags=["host"], dependencies=[Depends(verify_admin_token)])
 app.include_router(vnc.router, prefix=f"{settings.API_V1_STR}/vnc", tags=["vnc"])
 app.include_router(ssh_terminal.router, prefix=f"{settings.API_V1_STR}/ssh-terminal", tags=["ssh-terminal"])

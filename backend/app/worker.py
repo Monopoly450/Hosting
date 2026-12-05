@@ -430,6 +430,8 @@ def apply_firewall_reconcile_daemon():
             # значит, по старому условию prev_ip != ip правила не
             # переустанавливались уже никогда, и проброс портов оставался
             # сломанным до перезапуска воркера или смены IP.
+            from .services.cluster_mesh import reconcile_master_vxlan_mesh
+            reconcile_master_vxlan_mesh(k8s)
             prerouting = read_prerouting_rules()
             vms_data = []
             db = SessionLocal()

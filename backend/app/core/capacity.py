@@ -85,30 +85,115 @@ def host_totals() -> dict:
     return totals
 
 
+def cluster_compute_totals(host: dict, k8s=None) -> dict:
+    """Агрегирует вычислительные и дисковые ресурсы при наличии нескольких Ready-нод в K3s.
+
+    В одноузловом режиме (или без k8s) возвращает локальный `host` один в один,
+    не меняя существующую семантику. Когда к кластеру присоединена 2-я (и далее)
+    schedulable Ready-нода, добавляет ресурсы дополнительных Worker-узлов и
+    фиксирует потолок одной самой крупной ноды (`max_single_cpu`, `max_single_ram_gb`),
+    чтобы одна ВМ не могла запросить больше ядер/ОЗУ, чем помещается на один физический сервер.
+    """
+    out = dict(host)
+    out.setdefault("nodes_count", 1)
+    out.setdefault("max_single_cpu", host["cpu"])
+    out.setdefault("max_single_ram_gb", host["ram_gb"])
+
+    if k8s is None or getattr(k8s, "core_api", None) is None:
+        return out
+
+    try:
+        from kubernetes.utils.quantity import parse_quantity
+
+        raw_nodes = k8s.core_api.list_node().items or []
+        sched_ready = []
+        for n in raw_nodes:
+            if getattr(getattr(n, "spec", None), "unschedulable", False):
+                continue
+            conds = getattr(getattr(n, "status", None), "conditions", None) or []
+            is_ready = any(c.type == "Ready" and c.status == "True" for c in conds)
+            if is_ready:
+                sched_ready.append(n)
+
+        if len(sched_ready) <= 1:
+            return out
+
+        master_node = next(
+            (
+                n for n in sched_ready
+                if any("control-plane" in k or "master" in k for k in (n.metadata.labels or {}))
+            ),
+            sched_ready[0],
+        )
+        worker_nodes = [n for n in sched_ready if n is not master_node]
+        if not worker_nodes:
+            return out
+
+        extra_cpu = 0
+        extra_ram_gb = 0.0
+        extra_ram_used_gb = 0.0
+        extra_disk_gb = 0.0
+        extra_disk_free_gb = 0.0
+        max_cpu = int(host["cpu"])
+        max_ram = float(host["ram_gb"])
+
+        for wn in worker_nodes:
+            alloc = getattr(wn.status, "allocatable", None) or getattr(wn.status, "capacity", None) or {}
+            cap = getattr(wn.status, "capacity", None) or alloc
+            w_cpu = int(float(parse_quantity(str(alloc.get("cpu", "0")))))
+            w_ram = round(float(parse_quantity(str(alloc.get("memory", "0")))) / (1024 ** 3), 2)
+            w_disk_tot = round(float(parse_quantity(str(cap.get("ephemeral-storage", "0")))) / (1024 ** 3), 1)
+            w_disk_free = round(float(parse_quantity(str(alloc.get("ephemeral-storage", "0")))) / (1024 ** 3), 1)
+
+            extra_cpu += w_cpu
+            extra_ram_gb += w_ram
+            extra_ram_used_gb += min(0.8, round(w_ram * 0.05, 2))
+            extra_disk_gb += w_disk_tot
+            extra_disk_free_gb += w_disk_free
+            max_cpu = max(max_cpu, w_cpu)
+            max_ram = max(max_ram, w_ram)
+
+        out["nodes_count"] = 1 + len(worker_nodes)
+        out["cpu"] = int(host["cpu"]) + extra_cpu
+        out["ram_gb"] = round(float(host["ram_gb"]) + extra_ram_gb, 2)
+        out["ram_used_gb"] = round(float(host["ram_used_gb"]) + extra_ram_used_gb, 2)
+        out["disk_gb"] = round(float(host["disk_gb"]) + extra_disk_gb, 2)
+        out["disk_free_gb"] = round(float(host["disk_free_gb"]) + extra_disk_free_gb, 1)
+        out["max_single_cpu"] = max_cpu
+        out["max_single_ram_gb"] = max_ram
+    except Exception as exc:
+        logger.debug(f"cluster_compute_totals fallback to single host: {exc}")
+
+    return out
+
+
 def ensure_host_capacity(db, *, cpu_cores: int, memory_gb: int, disk_gb: int,
                          k8s=None):
-    """Проверяет, что ВМ с такими ресурсами физически влезет на хост.
-
-    Отдельно от квот: квота — про лимит пользователя, здесь — про то, что
-    железа столько есть. Раньше эта проверка была ТОЛЬКО на странице создания
-    ВМ, а маркетплейс и деплой из репозитория создавали VMTask напрямую,
-    вообще ничего не проверяя. Через них и набралось 22 зарезервированных
-    ядра на 10-ядерном хосте и 22 ГБ ОЗУ на 15 ГБ — панель показывала
-    «Доступно для новых ВМ: 0», а ВМ продолжали создаваться и намертво
-    вставали в планировании, потому что выделить обещанное было неоткуда.
+    """Проверяет, что ВМ с такими ресурсами физически влезет на хост / кластер.
 
     Вызывать под lock_host_capacity и в одной транзакции с созданием ВМ.
     """
     from fastapi import HTTPException
     from app.models.models import VMTask
 
-    host = host_totals()
+    host = cluster_compute_totals(host_totals(), k8s=k8s)
     vms = db.query(VMTask).all()
     reserved_cpu = sum(vm.cpu_cores or 0 for vm in vms)
     reserved_stopped_ram = sum(vm.memory_gb or 0 for vm in vms if vm.status != "Running")
 
     free_cpu = max(0, host["cpu"] - reserved_cpu)
     free_ram = max(0.0, round(host["ram_gb"] - host["ram_used_gb"] - reserved_stopped_ram, 2))
+
+    if host.get("nodes_count", 1) > 1 and cpu_cores > host.get("max_single_cpu", host["cpu"]):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Запрошено {cpu_cores} ядер CPU для одной ВМ, но максимальный размер одной ноды кластера — "
+                   f"{host['max_single_cpu']} ядер (суммарно по кластеру: {host['cpu']}).")
+    if host.get("nodes_count", 1) > 1 and memory_gb > host.get("max_single_ram_gb", host["ram_gb"]):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Запрошено {memory_gb} ГБ ОЗУ для одной ВМ, но максимальный объём одной ноды кластера — "
+                   f"{host['max_single_ram_gb']} ГБ.")
 
     if cpu_cores > free_cpu:
         raise HTTPException(
@@ -122,10 +207,6 @@ def ensure_host_capacity(db, *, cpu_cores: int, memory_gb: int, disk_gb: int,
             detail=f"Недостаточно свободной оперативной памяти на хосте. Запрошено: "
                    f"{memory_gb} ГБ, доступно: {free_ram} ГБ (всего {host['ram_gb']} ГБ).")
 
-    # Диск ВМ — это ровно такой же PVC, как бэкап, сетевой диск или база
-    # данных: все они уходят на один и тот же STORAGE_CLASS и конкурируют за
-    # одно и то же место. Проверяем через общую функцию, а не по месту, иначе
-    # разные создающие эндпоинты снова разойдутся в том, что считают занятым.
     ensure_storage_capacity(db, extra_gb=disk_gb, k8s=k8s)
 
 
@@ -315,22 +396,72 @@ def read_lvm_pool_gb() -> dict:
     return {"active": False, "total_gb": 0.0, "free_gb": 0.0}
 
 
-def storage_backend_totals(storage_class=None) -> dict:
+def _read_worker_lvm_nodes_gb(k8s) -> tuple[float, float]:
+    """Возвращает дополнительную ёмкость (total_gb, free_gb) пулов vg-aegis на Worker-нодах OpenEBS."""
+    if k8s is None or getattr(k8s, "custom_api", None) is None or getattr(k8s, "core_api", None) is None:
+        return 0.0, 0.0
+    try:
+        from kubernetes.utils.quantity import parse_quantity
+
+        nodes = k8s.core_api.list_node().items or []
+        if len(nodes) <= 1:
+            return 0.0, 0.0
+        master_names = {
+            n.metadata.name
+            for n in nodes
+            if any("control-plane" in k or "master" in k for k in (n.metadata.labels or {}))
+        }
+        if not master_names and nodes:
+            master_names = {nodes[0].metadata.name}
+        ready_workers = {
+            n.metadata.name
+            for n in nodes
+            if n.metadata.name not in master_names
+            and not getattr(getattr(n, "spec", None), "unschedulable", False)
+            and any(c.type == "Ready" and c.status == "True" for c in (n.status.conditions or []))
+        }
+        if not ready_workers:
+            return 0.0, 0.0
+
+        lvm_crs = k8s.custom_api.list_namespaced_custom_object(
+            "local.openebs.io", "v1alpha1", "openebs", "lvmnodes"
+        )
+        add_tot = 0.0
+        add_free = 0.0
+        for item in lvm_crs.get("items", []):
+            nname = (item.get("metadata") or {}).get("name")
+            if nname not in ready_workers:
+                continue
+            for vg in item.get("volumeGroups") or []:
+                if vg.get("name") == LVM_VG_NAME:
+                    add_tot += float(parse_quantity(str(vg.get("size", "0")))) / (1024 ** 3)
+                    add_free += float(parse_quantity(str(vg.get("free", "0")))) / (1024 ** 3)
+        return round(add_tot, 1), round(add_free, 1)
+    except Exception:
+        return 0.0, 0.0
+
+
+def storage_backend_totals(storage_class=None, *, k8s=None) -> dict:
     """{'backend', 'total_gb', 'free_gb'} — куда РЕАЛЬНО уйдёт новый PVC.
     LVM используется только для подключаемых сетевых дисков (когда явно
     передан LVM storage_class). Системные диски ВМ, БД и копии всегда
-    проверяются по локальному диску хоста.
+    проверяются по локальному диску хоста (или сумме Ready-нод кластера).
     """
     if storage_class is not None and is_lvm_storage_class(storage_class):
         lvm = read_lvm_pool_gb()
-        if lvm["active"]:
-            return {"backend": "lvm", "total_gb": lvm["total_gb"], "free_gb": lvm["free_gb"]}
+        w_tot, w_free = _read_worker_lvm_nodes_gb(k8s)
+        if lvm["active"] or w_tot > 0:
+            return {
+                "backend": "lvm",
+                "total_gb": round(lvm["total_gb"] + w_tot, 1),
+                "free_gb": round(lvm["free_gb"] + w_free, 1),
+            }
         logger.warning(
             f"STORAGE_CLASS={storage_class!r} указывает на LVM, но "
             f"группа томов {LVM_VG_NAME} не отвечает — запрещаю новые PVC")
         return {"backend": "lvm", "total_gb": 0.0, "free_gb": 0.0}
 
-    host = host_totals()
+    host = cluster_compute_totals(host_totals(), k8s=k8s)
     return {"backend": "local", "total_gb": host["disk_gb"], "free_gb": host["disk_free_gb"]}
 
 
@@ -436,6 +567,16 @@ def backups_total_gb(k8s, *, strict: bool = False) -> float:
     return total
 
 
+def _call_storage_backend_totals(storage_class=None, *, k8s=None) -> dict:
+    try:
+        if storage_class is None:
+            return storage_backend_totals() if k8s is None else storage_backend_totals(k8s=k8s)
+        return storage_backend_totals(storage_class) if k8s is None else storage_backend_totals(storage_class, k8s=k8s)
+    except TypeError:
+        # Совместимость с тестами, подменяющими storage_backend_totals на lambda без k8s=
+        return storage_backend_totals() if storage_class is None else storage_backend_totals(storage_class)
+
+
 def ensure_storage_capacity(db, *, extra_gb: float, k8s=None, storage_class=None):
     """Не даёт занять на активном бэкенде хранения больше, чем там есть.
 
@@ -450,7 +591,7 @@ def ensure_storage_capacity(db, *, extra_gb: float, k8s=None, storage_class=None
     """
     from fastapi import HTTPException
 
-    backend = storage_backend_totals() if storage_class is None else storage_backend_totals(storage_class)
+    backend = _call_storage_backend_totals(storage_class, k8s=k8s)
     try:
         if storage_class is not None and is_lvm_storage_class(storage_class):
             # Сетевые диски на отдельном классе не конкурируют с local-path
@@ -498,7 +639,7 @@ def ensure_any_storage_headroom(db, k8s=None):
     """
     from fastapi import HTTPException
 
-    backend = storage_backend_totals()
+    backend = _call_storage_backend_totals(None, k8s=k8s)
     try:
         reserved = known_storage_reservations_gb(
             db, k8s=k8s, require_backups=k8s is not None
