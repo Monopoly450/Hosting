@@ -489,6 +489,11 @@ export function SingleNodeSchematicCard({
               <span className="badge" style={{ fontSize: '0.76rem', padding: '3px 9px' }}>
                 {sourceLabel}
               </span>
+              {node.k8s_node && (
+                <span className="badge badge-info" style={{ fontSize: '0.75rem', padding: '3px 9px', fontFamily: 'var(--font-mono)' }}>
+                  Нода: {node.k8s_node}
+                </span>
+              )}
               {node.primary_ip && (
                 <code
                   style={{
@@ -1089,7 +1094,9 @@ export default function ArchitectureSchemaDiagram({
             </div>
             <div>
               <div style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--text-heading)' }}>
-                Главный сервер хостинга: {host.hostname || 'hosting'}
+                {host.is_cluster
+                  ? `Кластер хостинга: ${(host.k8s_nodes || []).map((n) => n.name).join(' + ')}`
+                  : `Главный сервер хостинга: ${host.hostname || 'hosting'}`}
               </div>
               <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
                 {host.outer_platform || 'Физический / виртуальный сервер'} · {host.hypervisor_stack || 'K3s + KubeVirt + Multus + LVM'}
@@ -1106,11 +1113,11 @@ export default function ArchitectureSchemaDiagram({
           </button>
         </div>
 
-        <div className="explorer-node-body" style={{ paddingTop: '14px', paddingBottom: '16px' }}>
+        <div className="explorer-node-body" style={{ paddingTop: '14px', paddingBottom: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div className="explorer-gauges-grid">
             <div className="explorer-gauge-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
-                <span className="text-muted">Процессор хоста</span>
+                <span className="text-muted">{host.is_cluster ? 'Процессоры кластера' : 'Процессор хоста'}</span>
                 <strong>{host.cpu_cores || 1} ядер</strong>
               </div>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1120,7 +1127,7 @@ export default function ArchitectureSchemaDiagram({
 
             <div className="explorer-gauge-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
-                <span className="text-muted">Оперативная память хоста</span>
+                <span className="text-muted">{host.is_cluster ? 'ОЗУ кластера (суммарно)' : 'Оперативная память хоста'}</span>
                 <strong>{host.ram_used_gb || 0} / {host.ram_total_gb || 0} ГБ ({hostRamPct}%)</strong>
               </div>
               <div className="progress-track" style={{ height: '6px' }}>
@@ -1130,7 +1137,7 @@ export default function ArchitectureSchemaDiagram({
 
             <div className="explorer-gauge-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
-                <span className="text-muted">Диск хоста</span>
+                <span className="text-muted">{host.is_cluster ? 'Диски узлов кластера (SSD)' : 'Диск хоста'}</span>
                 <strong>{host.disk_used_gb || 0} / {host.disk_total_gb || 0} ГБ ({hostDiskPct}%)</strong>
               </div>
               <div className="progress-track" style={{ height: '6px' }}>
@@ -1138,6 +1145,41 @@ export default function ArchitectureSchemaDiagram({
               </div>
             </div>
           </div>
+
+          {host.is_cluster && asArr(host.k8s_nodes).length > 1 && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+              {asArr(host.k8s_nodes).map((kn) => (
+                <div
+                  key={kn.name}
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--bg-surface-hover)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                    fontSize: '0.82rem',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, color: 'var(--text-heading)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Server size={14} style={{ color: 'var(--accent-primary)' }} />
+                      {kn.name}
+                      <span className="badge badge-info" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>{kn.role}</span>
+                    </div>
+                    <div style={{ color: 'var(--text-secondary)', marginTop: '3px', fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>
+                      {kn.ip} · {kn.cpu_cores} CPU · {kn.ram_used_gb}/{kn.ram_total_gb} ГБ ОЗУ · {kn.disk_used_gb}/{kn.disk_total_gb} ГБ SSD
+                    </div>
+                  </div>
+                  <span className={`badge ${kn.status === 'Ready' ? 'badge-success' : 'badge-danger'}`} style={{ fontSize: '0.72rem' }}>
+                    {kn.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

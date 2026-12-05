@@ -474,14 +474,16 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
       <div className="explorer-kpi-grid">
         <div className="explorer-kpi-card">
           <div className="explorer-kpi-label">
-            <span>Главный сервер</span>
+            <span>{host.is_cluster ? `Кластер (${(host.k8s_nodes || []).length} ноды)` : 'Главный сервер'}</span>
             <Server size={18} style={{ color: 'var(--accent-primary)' }} />
           </div>
-          <div className="explorer-kpi-value" style={{ fontSize: '1.35rem' }}>
-            {host.hostname || 'hosting'}
+          <div className="explorer-kpi-value" style={{ fontSize: '1.28rem' }}>
+            {host.is_cluster
+              ? (host.k8s_nodes || []).map((n) => n.name).join(' + ')
+              : (host.hostname || 'hosting')}
           </div>
           <div className="explorer-kpi-sub">
-            {host.cpu_cores || 1} ядер CPU · {host.ram_used_gb || 0}/{host.ram_total_gb || 0} ГБ ОЗУ
+            {host.cpu_cores || 1} ядер CPU · {host.ram_used_gb || 0}/{host.ram_total_gb || 0} ГБ ОЗУ · {host.disk_total_gb || 0} ГБ SSD
           </div>
         </div>
 
@@ -520,7 +522,15 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
             className="explorer-kpi-value"
             style={{ color: totalIssues > 0 || failedSvcs > 0 ? 'var(--status-danger)' : 'var(--status-success)' }}
           >
-            {totalIssues > 0 ? `${totalIssues} проблем` : 'Всё в норме'}
+            {totalIssues > 0
+              ? `${totalIssues} ${
+                  totalIssues % 10 === 1 && totalIssues % 100 !== 11
+                    ? 'проблема'
+                    : totalIssues % 10 >= 2 && totalIssues % 10 <= 4 && (totalIssues % 100 < 10 || totalIssues % 100 >= 20)
+                    ? 'проблемы'
+                    : 'проблем'
+                }`
+              : 'Всё в норме'}
           </div>
           <div className="explorer-kpi-sub">
             {failedSvcs > 0 ? `Сбоев служб: ${failedSvcs}` : 'Сбоев служб не обнаружено'}

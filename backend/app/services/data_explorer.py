@@ -1915,9 +1915,9 @@ def extract_kubevirt_hardware_details(raw_vm: Optional[dict], raw_vmi: Optional[
     }
 
 
-def inspect_host_architecture(is_admin: bool = True) -> dict[str, Any]:
-    """Собирает устройство самого хост-сервера (включая внешний гипервизор, если хост
-    сам запущен внутри Hyper-V / KVM / VMware, пулы хранения и управляющие сервисы)."""
+def inspect_host_architecture(is_admin: bool = True, k8s=None) -> dict[str, Any]:
+    """Собирает устройство самого хост-сервера и всего кластера K3s (все активные ноды,
+    суммарные CPU/RAM/SSD, VXLAN-мост br-vms, пулы OpenEBS LVM и Longhorn)."""
     dmi_vendor = ""
     dmi_product = ""
     for p, attr in (("/sys/class/dmi/id/sys_vendor", "vendor"), ("/sys/class/dmi/id/product_name", "prod")):
@@ -2000,8 +2000,92 @@ def inspect_host_architecture(is_admin: bool = True) -> dict[str, Any]:
     except Exception:
         pass
 
+    local_hostname = os.uname().nodename if hasattr(os, "uname") else "aegis-host"
+    k8s_nodes_info: list[dict[str, Any]] = []
+    hypervisor_stack = "K3s + KubeVirt (QEMU/KVM) + Multus CNI + OpenEBS LVM"
+
+    if k8s is not None and getattr(k8s, "core_api", None) is not None:
+        try:
+            from kubernetes.utils.quantity import parse_quantity
+
+            raw_nodes = k8s.core_api.list_node().items or []
+            if len(raw_nodes) > 1:
+                tot_c = 0
+                tot_ram_g = 0.0
+                used_ram_g = 0.0
+                tot_disk_g = 0.0
+                used_disk_g = 0.0
+                for rn in raw_nodes:
+                    n_name = rn.metadata.name
+                    labels = rn.metadata.labels or {}
+                    role = "Master" if any("control-plane" in k or "master" in k for k in labels) else "Worker"
+                    conds = rn.status.conditions or []
+                    is_ready = any(c.type == "Ready" and c.status == "True" for c in conds)
+                    n_ip = next((a.address for a in (rn.status.addresses or []) if a.type == "InternalIP"), "—")
+                    cap = rn.status.capacity or {}
+                    alloc = rn.status.allocatable or cap
+                    n_cpu = int(float(parse_quantity(str(cap.get("cpu", "1")))))
+                    n_ram_tot = round(float(parse_quantity(str(cap.get("memory", "0")))) / (1024 ** 3), 2)
+
+                    # Читаем реальное потребление ОЗУ ноды из metrics.k8s.io
+                    n_ram_used = ram_used_gb if n_name == local_hostname else round(n_ram_tot * 0.25, 2)
+                    try:
+                        nm = k8s.custom_api.get_cluster_custom_object("metrics.k8s.io", "v1beta1", "nodes", n_name)
+                        mem_u = (nm.get("usage") or {}).get("memory")
+                        if mem_u:
+                            n_ram_used = round(float(parse_quantity(str(mem_u))) / (1024 ** 3), 2)
+                    except Exception:
+                        pass
+
+                    if n_name == local_hostname:
+                        n_d_tot = disk_total_gb
+                        n_d_used = disk_used_gb
+                    else:
+                        d_cap_b = float(parse_quantity(str(cap.get("ephemeral-storage", "0"))))
+                        d_all_b = float(parse_quantity(str(alloc.get("ephemeral-storage", "0"))))
+                        n_d_tot = round(d_cap_b / (1024 ** 3), 1)
+                        n_d_free = round(d_all_b / (1024 ** 3), 1)
+                        n_d_used = round(max(0.0, n_d_tot - n_d_free), 1)
+
+                    k8s_nodes_info.append({
+                        "name": n_name,
+                        "role": role,
+                        "status": "Ready" if is_ready else "NotReady",
+                        "ip": n_ip,
+                        "cpu_cores": n_cpu,
+                        "ram_total_gb": n_ram_tot,
+                        "ram_used_gb": n_ram_used,
+                        "disk_total_gb": n_d_tot,
+                        "disk_used_gb": n_d_used,
+                    })
+                    if is_ready:
+                        tot_c += n_cpu
+                        tot_ram_g += n_ram_tot
+                        used_ram_g += n_ram_used
+                        tot_disk_g += n_d_tot
+                        used_disk_g += n_d_used
+
+                if tot_c > 0:
+                    cpu_cores = tot_c
+                    ram_total_gb = round(tot_ram_g, 2)
+                    ram_used_gb = round(used_ram_g, 2)
+                    disk_total_gb = round(tot_disk_g, 1)
+                    disk_used_gb = round(used_disk_g, 1)
+                    hypervisor_stack = f"K3s Кластер ({len(k8s_nodes_info)} ноды) + KubeVirt + L2 VXLAN br-vms + OpenEBS LVM"
+                    try:
+                        from app.services.longhorn_pool import read_longhorn_pool_status
+                        lh_st = read_longhorn_pool_status(k8s)
+                        if lh_st.get("installed"):
+                            hypervisor_stack += " + Longhorn"
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.debug(f"inspect_host_architecture k8s nodes: {exc}")
+
     return {
-        "hostname": os.uname().nodename if hasattr(os, "uname") else "aegis-host",
+        "hostname": local_hostname,
+        "is_cluster": len(k8s_nodes_info) > 1,
+        "k8s_nodes": k8s_nodes_info,
         "outer_platform": outer_platform,
         "kernel": kernel_ver,
         "cpu_model": cpu_model,
@@ -2011,7 +2095,7 @@ def inspect_host_architecture(is_admin: bool = True) -> dict[str, Any]:
         "ram_used_gb": ram_used_gb,
         "disk_total_gb": disk_total_gb,
         "disk_used_gb": disk_used_gb,
-        "hypervisor_stack": "K3s + KubeVirt (QEMU/KVM) + Multus CNI + OpenEBS LVM",
+        "hypervisor_stack": hypervisor_stack,
         "control_containers": control_containers,
     }
 
@@ -2611,6 +2695,8 @@ def build_data_explorer_overview(
             "os_type": os_type,
             "os_family": "windows" if os_type == "windows" else (os_type if os_type in ("proxmox", "truenas") else family_of(os_type)),
             "owner": users_by_id.get(vtask.owner_id, "admin") if vtask else "admin",
+            "k8s_node": kvm.get("node") or "",
+            "storage_class": kvm.get("storage_class") or "local-path",
             "cluster_id": cluster_obj.id if cluster_obj else None,
             "cluster_name": cluster_obj.name if cluster_obj else None,
             "cluster_network": cluster_obj.network_name if cluster_obj else None,
@@ -2983,7 +3069,7 @@ def build_data_explorer_overview(
             ],
         })
 
-    host_arch = inspect_host_architecture(is_admin=is_admin)
+    host_arch = inspect_host_architecture(is_admin=is_admin, k8s=k8s)
     running_total = sum(1 for x in public_nodes if x["status"] in ("Running", "Online"))
     inspected_total = sum(1 for x in public_nodes if x["guest_snapshot"] is not None)
     agent_nodes_total = sum(1 for x in public_nodes if x["source"] == "agent")
