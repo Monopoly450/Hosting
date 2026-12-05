@@ -22,6 +22,8 @@ from app.services.data_explorer import (
     ensure_agent_token,
     ingest_agent_report,
     parse_linux_collector_output,
+    poll_agent_refresh,
+    request_agent_refresh,
     rotate_agent_token,
     save_inspection_credential,
 )
@@ -119,6 +121,8 @@ def trigger_data_collection(
     try:
         if target_key:
             _verify_node_access(db, current_user, target_key)
+        if target_key is None or target_key.startswith("agent:"):
+            request_agent_refresh(db, current_user, node_key=target_key)
         tok = ensure_agent_token(db, current_user.id)
         overview = build_data_explorer_overview(
             db,
@@ -243,6 +247,7 @@ def download_windows_agent_script(
     request: Request,
     token: str = Query(..., description="Ключ агента agk_..."),
     loop: int = Query(0, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
+    service: int = Query(0, description="1 — установить как фоновую службу Планировщика заданий Windows"),
     vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
     label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
     base_url: str = Query("", description="Переопределённый базовый URL панели"),
@@ -255,6 +260,7 @@ def download_windows_agent_script(
         loop_seconds=loop,
         vm_name=vm_name,
         node_label=label,
+        install_service=bool(service),
     )
     headers = {"Content-Disposition": 'attachment; filename="install.ps1"'} if download else {}
     return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
@@ -265,6 +271,7 @@ def download_linux_agent_script(
     request: Request,
     token: str = Query(..., description="Ключ агента agk_..."),
     loop: int = Query(0, ge=0, le=3600, description="Интервал постоянного мониторинга в секундах (0 — разово)"),
+    service: int = Query(0, description="1 — установить как фоновую службу systemd"),
     vm_name: str = Query("", description="Имя ВМ на хостинге, если скрипт запускается внутри неё"),
     label: str = Query("", description="Отображаемое имя внешнего компьютера/сервера"),
     base_url: str = Query("", description="Переопределённый базовый URL панели"),
@@ -277,9 +284,45 @@ def download_linux_agent_script(
         loop_seconds=loop,
         vm_name=vm_name,
         node_label=label,
+        install_service=bool(service),
     )
     headers = {"Content-Disposition": 'attachment; filename="install.sh"'} if download else {}
     return PlainTextResponse(content=script, media_type="text/plain; charset=utf-8", headers=headers)
+
+
+@router.get("/agent/poll")
+def poll_agent_refresh_endpoint(
+    request: Request,
+    token: str = Query(..., description="Ключ агента agk_..."),
+    machine_id: str = Query("", description="Идентификатор машины агента"),
+):
+    request.state.skip_auto_notification = True
+    db = SessionLocal()
+    try:
+        return poll_agent_refresh(db, token_str=token, machine_id=machine_id)
+    except PermissionError as pe:
+        raise HTTPException(status_code=401, detail=str(pe))
+    finally:
+        db.close()
+
+
+@router.post("/agent/refresh")
+def request_remote_agent_refresh_endpoint(
+    request: Request,
+    req: Optional[CollectRequest] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """Запрашивает немедленное обновление данных у запущенных агент-скриптов на других ПК."""
+    request.state.skip_auto_notification = True
+    target_key = (req.node_key or "").strip() or None if req else None
+    db = SessionLocal()
+    try:
+        if target_key:
+            _verify_node_access(db, current_user, target_key)
+        flagged = request_agent_refresh(db, current_user, node_key=target_key)
+        return {"status": "ok", "flagged_nodes": flagged}
+    finally:
+        db.close()
 
 
 @router.post("/agent/report")

@@ -141,20 +141,19 @@ foreach ($nln in @(netstat.exe -ano -p tcp 2>$null)) {
   }
 }
 
-# 8. Службы и процессы
-$svcs = @($allSvcs | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 45 | ForEach-Object { @{ name = S $_.Name; display_name = S $_.DisplayName; description = S $_.DisplayName; status = 'running'; start_type = S $_.StartType } })
-$topProcs = @(Get-Process -EA 0 | Sort-Object WorkingSet64 -Descending | Select-Object -First 18 | ForEach-Object { @{ pid = "$($_.Id)"; name = S $_.ProcessName; user = ''; cpu = "$(R $_.CPU 1)"; mem_mb = R ($_.WorkingSet64 / 1MB) 1; command = S $_.ProcessName } })
-
-# 9. Диагностика («где ошибка»)
-$diagnostics = @()
+# 8-9. Службы, процессы и диагностика («где ошибка»)
 $skipSvcs = 'sppsvc|MapsBroker|RemoteRegistry|TrustedInstaller|CDPSvc|edgeupdate|edgeupdatem|MicrosoftEdgeElevationService|gupdate|gupdatem|WbioSrvc|ShellHWDetection|SysMain|DoSvc|StateRepository|tiledatamodelsvc|cbdhsvc|OneSyncSvc|AJRouter|dmwappushservice|wuauserv|UsoSvc|GISvc|iaStorDataMgrSvc' -split '\|'
+$svcs = @(); $diagnostics = @()
 $allSvcs | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } | ForEach-Object {
   $sn = S $_.Name; $bsn = ($sn -split '_')[0]
   if ($skipSvcs -notcontains $sn -and $skipSvcs -notcontains $bsn) {
     $isAd = $sn -in @('NTDS','DNS','Kdc','Netlogon','DFSR','ADWS')
+    $svcs += @{ name = $sn; display_name = S $_.DisplayName $sn; status = 'stopped' }
     $diagnostics += @{ severity = if ($isAd) {'critical'} else {'error'}; layer = if ($isAd) {'ad'} else {'services'}; component = "Служба $sn"; title = "Остановлена $($_.DisplayName)"; message = "$sn ($($_.Status))"; fix_hint = "Start-Service '$sn'" }
   }
 }
+$svcs += @($allSvcs | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 45 | ForEach-Object { @{ name = S $_.Name; display_name = S $_.DisplayName; status = 'running' } })
+$topProcs = @(Get-Process -EA 0 | Sort-Object WorkingSet64 -Descending | Select-Object -First 18 | ForEach-Object { @{ pid = "$($_.Id)"; name = S $_.ProcessName; user = ''; cpu = "$(R $_.CPU 1)"; mem_mb = R ($_.WorkingSet64 / 1MB) 1; command = S $_.ProcessName } })
 if ($hyperv.enabled -and $hyperv.vmms_status -ne 'Running') { $diagnostics += @{ severity = 'critical'; layer = 'hyperv'; component = 'VMMS'; title = 'Служба Hyper-V остановлена'; message = $hyperv.vmms_status; fix_hint = 'Start-Service vmms' } }
 foreach ($hvVm in $hyperv.vms) {
   if ($hvVm.status -and $hvVm.status -notmatch 'Operating normally|Работает нормально') { $diagnostics += @{ severity = 'error'; layer = 'hyperv'; component = $hvVm.name; title = "Сбой ВМ $($hvVm.name)"; message = "$($hvVm.state) / $($hvVm.status)"; fix_hint = 'Проверьте Hyper-V-Worker-Admin' } }
@@ -185,6 +184,7 @@ $result = @{
   guest_interfaces = $netIfaces; listening_ports = $listenPorts; services = $svcs; processes = $topProcs
   diagnostics = @($diagnostics | Select-Object -First 25)
 }
+# __SVC_EXT_HOOK__
 $result | ConvertTo-Json -Depth 8 -Compress
 """
 
@@ -249,6 +249,49 @@ if ($iisSvc -and (Test-Path "$env:SystemRoot\System32\inetsrv\config\application
     }
   } catch {}
 }
+"""
+
+
+WINDOWS_SVC_ENRICH_POWERSHELL = r"""
+try {
+  $prioRe = '^(NTDS|DNS|Kdc|Netlogon|DFSR|ADWS|DHCPServer|W3SVC|WAS|IISADMIN|vmms|nvspwmi|vhdsvc|MSSQL|SQLAgent|postgres|mysql|mariadb|redis|rabbit|docker|com\.docker\.service|sshd|WinRM|TermService|LanmanServer|LanmanWorkstation|MpsSvc|EventLog|Schedule|w32time|RpcSs|Spooler|nginx|Apache|caddy)'
+  $seenSvc = @{}; foreach ($x in @($result.services)) { if ($x.name) { $seenSvc[[string]$x.name] = $true } }
+  foreach ($rs in @($allSvcs | Where-Object { $_.Status -eq 'Running' -and $_.Name -match $prioRe })) {
+    $rn = S $rs.Name
+    if ($rn -and -not $seenSvc.ContainsKey($rn)) {
+      $seenSvc[$rn] = $true
+      $result.services += @{ name = $rn; display_name = S $rs.DisplayName $rn; status = 'running'; start_type = S $rs.StartType }
+    }
+  }
+  $wmiMap = @{}
+  foreach ($ws in @(Gw 'Win32_Service')) {
+    if ($ws.Name) { $wmiMap[[string]$ws.Name] = $ws }
+  }
+  $cleanSvcs = @()
+  foreach ($sv in @($result.services)) {
+    $nm = [string]$sv.name
+    $ws = $wmiMap[$nm]
+    if ($ws) {
+      $pidW = if ($ws.ProcessId) { [int]$ws.ProcessId } else { 0 }
+      $exC = if ($null -ne $ws.ExitCode) { [int]$ws.ExitCode } else { 0 }
+      $isDelayed = [bool]$ws.DelayedAutoStart
+      if ($sv.status -ne 'running' -and ($isDelayed -or $nm -match '^(CDPUserSvc|WpnUserService|GoogleUpdater|BraveElevation)') -and $exC -eq 0 -and $nm -notmatch '^(NTDS|DNS|Kdc|Netlogon|DFSR|ADWS|DHCPServer|W3SVC|vmms|MSSQL|postgres|mysql|mariadb|docker|sshd)') {
+        $result.diagnostics = @($result.diagnostics | Where-Object { $_.component -ne "Служба $nm" })
+        continue
+      }
+      $sv['pid'] = $pidW
+      $sv['exit_code'] = $exC
+      $sv['start_type'] = S $ws.StartMode (S $sv.start_type)
+      if ($sv.status -ne 'running' -and $exC -ne 0 -and $exC -ne 1077) {
+        $sv['status'] = 'failed'
+        $sv['error'] = "Аварийная остановка службы (код выхода $exC)"
+      }
+    }
+    $cleanSvcs += $sv
+  }
+  $result['services'] = $cleanSvcs
+} catch {}
+$result['agent_meta'] = @{ loop_seconds = [int]$LoopSeconds; mode = [string]$AgentMode }
 """
 
 
@@ -368,19 +411,25 @@ echo "---MACS---"
 for d in /sys/class/net/*; do
   [ -e "$d/address" ] && echo "$(basename "$d")|$(cat "$d/operstate" 2>/dev/null)|$(cat "$d/address" 2>/dev/null)"
 done
+echo "---ROUTES---"
+if command -v ip >/dev/null 2>&1; then
+  ip -4 route show default 2>/dev/null | head -n 4 | sed 's/^/DEFROUTE|/'
+fi
+awk '/^nameserver[[:space:]]+/ {print "DNS|" $2}' /etc/resolv.conf 2>/dev/null | head -n 6
 
 echo "===SECTION:PORTS==="
 if command -v ss >/dev/null 2>&1; then
-  ss -tulnpH 2>/dev/null | head -n 50
+  ss -tulnpH 2>/dev/null | head -n 60
 elif command -v netstat >/dev/null 2>&1; then
-  netstat -tulnp 2>/dev/null | head -n 50
+  netstat -tulnp 2>/dev/null | head -n 60
 fi
 
 echo "===SECTION:SERVICES==="
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | head -n 40
+  systemctl list-units --type=service --state=failed --no-legend --no-pager 2>/dev/null | sed 's/^[●*[:space:]]*//' | head -n 25
+  systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | sed 's/^[●*[:space:]]*//' | head -n 65
 elif command -v rc-status >/dev/null 2>&1; then
-  rc-status -a 2>/dev/null | grep started | head -n 40
+  rc-status -a 2>/dev/null | grep -E 'started|crashed|stopped' | head -n 55
 fi
 
 echo "===SECTION:CONTAINERS==="
@@ -625,8 +674,29 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
 
     # 6. Network Interfaces
     net_raw = sec.get("NET", "")
-    addr_part, _, mac_part = net_raw.partition("---MACS---")
+    addr_part, _, rest_net = net_raw.partition("---MACS---")
+    mac_part, _, route_part = rest_net.partition("---ROUTES---")
     ifaces_map: dict[str, dict[str, Any]] = {}
+    default_gws_by_if: dict[str, list[str]] = {}
+    global_dns_list: list[str] = []
+    for rln in route_part.splitlines():
+        if rln.startswith("DEFROUTE|"):
+            rtoks = rln[9:].split()
+            gw_ip = ""
+            dev_nm = ""
+            for ti, tok in enumerate(rtoks):
+                if tok == "via" and ti + 1 < len(rtoks):
+                    gw_ip = rtoks[ti + 1]
+                elif tok == "dev" and ti + 1 < len(rtoks):
+                    dev_nm = rtoks[ti + 1]
+            if dev_nm and gw_ip:
+                default_gws_by_if.setdefault(dev_nm, [])
+                if gw_ip not in default_gws_by_if[dev_nm]:
+                    default_gws_by_if[dev_nm].append(gw_ip)
+        elif rln.startswith("DNS|"):
+            dip = rln[4:].strip()
+            if dip and not dip.startswith("127.") and dip not in global_dns_list:
+                global_dns_list.append(dip)
     for ln in mac_part.splitlines():
         mp = ln.split("|")
         if len(mp) >= 3 and mp[0] != "lo":
@@ -635,6 +705,8 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
                 "state": mp[1] or "unknown",
                 "mac": mp[2] if mp[2] != "00:00:00:00:00:00" else "",
                 "ips": [],
+                "gateways": default_gws_by_if.get(mp[0], []),
+                "dns_servers": list(global_dns_list) if default_gws_by_if.get(mp[0]) else [],
             }
     for ln in addr_part.splitlines():
         # Формат `ip -o addr`: "2: eth0    inet 172.20.0.14/16 brd ... scope global eth0\..."
@@ -644,7 +716,17 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
         ifname, fam, cidr = m.group(1), m.group(2), m.group(3)
         if ifname == "lo" or cidr.startswith("fe80:"):
             continue
-        ent = ifaces_map.setdefault(ifname, {"name": ifname, "state": "up", "mac": "", "ips": []})
+        ent = ifaces_map.setdefault(
+            ifname,
+            {
+                "name": ifname,
+                "state": "up",
+                "mac": "",
+                "ips": [],
+                "gateways": default_gws_by_if.get(ifname, []),
+                "dns_servers": list(global_dns_list) if default_gws_by_if.get(ifname) else [],
+            },
+        )
         if cidr not in ent["ips"]:
             ent["ips"].append(cidr)
 
@@ -680,23 +762,51 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
             "process": proc_name,
         })
 
-    # 8. Services
+    # 8. Services (включая аварийные/упавшие systemd/OpenRC службы)
     services = []
+    seen_svc_names = set()
     for ln in sec.get("SERVICES", "").splitlines():
-        ln_s = ln.strip()
+        ln_s = ln.strip().lstrip("●*").strip()
         if not ln_s:
             continue
-        if "[ started ]" in ln_s:
+        if "[ started ]" in ln_s or "[  started  ]" in ln_s:
             sname = ln_s.split("[")[0].strip()
-            services.append({"name": sname, "status": "running", "description": "OpenRC service"})
+            if sname and sname not in seen_svc_names:
+                seen_svc_names.add(sname)
+                services.append({"name": sname, "status": "running", "description": "OpenRC service"})
+        elif "[ crashed ]" in ln_s or "[  crashed  ]" in ln_s:
+            sname = ln_s.split("[")[0].strip()
+            if sname and sname not in seen_svc_names:
+                seen_svc_names.add(sname)
+                services.append({
+                    "name": sname,
+                    "status": "failed",
+                    "description": "OpenRC crashed service",
+                    "error": "Служба аварийно завершилась (crashed)",
+                    "fix_hint": f"rc-service {sname} restart",
+                })
         else:
             scols = ln_s.split(None, 4)
             if len(scols) >= 4:
-                services.append({
-                    "name": scols[0].replace(".service", ""),
-                    "status": scols[3],
-                    "description": scols[4] if len(scols) >= 5 else "",
-                })
+                sname = scols[0].replace(".service", "")
+                if not sname or sname in seen_svc_names:
+                    continue
+                seen_svc_names.add(sname)
+                active_st = scols[2].lower()
+                sub_st = scols[3].lower()
+                is_failed = active_st == "failed" or sub_st in ("failed", "dead")
+                st_norm = "failed" if is_failed else sub_st
+                desc = scols[4] if len(scols) >= 5 else ""
+                svc_item: dict[str, Any] = {
+                    "name": sname,
+                    "display_name": desc or sname,
+                    "status": st_norm,
+                    "description": desc,
+                }
+                if is_failed:
+                    svc_item["error"] = f"Сбой systemd ({active_st}/{sub_st})"
+                    svc_item["fix_hint"] = f"systemctl restart {sname} && journalctl -u {sname} -n 30"
+                services.append(svc_item)
 
     # 9. Docker / Podman Containers
     docker_containers = []
@@ -817,7 +927,37 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
             seen_role_names.add(label)
             roles.append({"name": b, "display_name": label})
 
-    return {
+    diag_issues = _parse_linux_diag_section(sec.get("DIAG", ""))
+    # Если в DIAG обнаружены упавшие systemd-юниты, отражаем их прямо в списке services
+    existing_by_name = {s.get("name"): s for s in services if isinstance(s, dict)}
+    for di in diag_issues:
+        if di.get("layer") == "services" and di.get("component"):
+            uname = str(di["component"]).replace(".service", "").strip()
+            if uname in existing_by_name:
+                existing_by_name[uname]["status"] = "failed"
+                existing_by_name[uname]["error"] = di.get("message") or di.get("title")
+                existing_by_name[uname]["fix_hint"] = di.get("fix_hint") or f"systemctl restart {uname}"
+            elif uname:
+                services.insert(0, {
+                    "name": uname,
+                    "display_name": di.get("message") or uname,
+                    "description": di.get("message") or "",
+                    "status": "failed",
+                    "error": di.get("title") or "Упала служба systemd",
+                    "fix_hint": di.get("fix_hint") or f"systemctl restart {uname}",
+                })
+
+    agent_meta: dict[str, Any] = {}
+    for ln in sec.get("DIAG", "").splitlines():
+        if ln.startswith("AGENT_META|"):
+            aparts = ln.split("|")
+            if len(aparts) >= 3:
+                try:
+                    agent_meta = {"loop_seconds": int(aparts[1] or 0), "mode": aparts[2].strip() or "once"}
+                except ValueError:
+                    agent_meta = {}
+
+    res_snap = {
         "platform": "proxmox" if proxmox_info["enabled"] else "linux",
         "machine_id": next(
             (ln.split("|", 1)[1].strip() for ln in sec.get("DIAG", "").splitlines() if ln.startswith("MACHINE_ID|") and ln.split("|", 1)[1].strip()),
@@ -863,8 +1003,11 @@ def parse_linux_collector_output(raw: str) -> dict[str, Any]:
         "listening_ports": listening_ports,
         "services": services,
         "processes": processes,
-        "diagnostics": _parse_linux_diag_section(sec.get("DIAG", "")),
+        "diagnostics": diag_issues,
     }
+    if agent_meta:
+        res_snap["agent_meta"] = agent_meta
+    return res_snap
 
 
 def _parse_linux_diag_section(diag_raw: str) -> list[dict[str, Any]]:
@@ -1032,7 +1175,187 @@ def normalize_guest_snapshot(snap: Optional[dict[str, Any]]) -> Optional[dict[st
         fs.setdefault("used_pct", fs.get("usage_pct") or 0)
         fs.setdefault("usage_pct", fs.get("used_pct") or 0)
 
+    _enrich_snapshot_services(snap)
     return snap
+
+
+_SERVICE_ROLE_RULES: tuple[tuple[str, tuple[str, ...], bool], ...] = (
+    ("Active Directory и DNS", ("ntds", "dns", "kdc", "netlogon", "dfsr", "adws", "named", "bind9", "unbound", "dnsmasq", "systemd-resolved"), True),
+    ("Веб-серверы и прокси", ("nginx", "apache", "httpd", "caddy", "haproxy", "traefik", "w3svc", "was", "iisadmin"), True),
+    ("СУБД и очереди", ("postgres", "mysql", "mariadb", "mssql", "sqlagent", "redis", "rabbit", "mongo", "clickhouse"), True),
+    ("Виртуализация и контейнеры", ("vmms", "vhdsvc", "nvspwmi", "docker", "containerd", "k3s", "kubelet", "pvedaemon", "pveproxy", "pvestatd", "qemu", "libvirtd"), True),
+    ("Сеть и удалённый доступ", ("sshd", "ssh", "termservice", "winrm", "dhcpserver", "mpssvc", "ufw", "firewalld", "fail2ban", "wg-quick", "openvpn"), True),
+    ("Хранилище и общие папки", ("lanmanserver", "smbd", "nmbd", "nfs-server", "minio", "zfs", "multipathd", "iscsi"), True),
+)
+
+_SVC_TO_PROC_ALIASES: dict[str, tuple[str, ...]] = {
+    "ntds": ("lsass",),
+    "kdc": ("lsass",),
+    "netlogon": ("lsass",),
+    "dns": ("dns",),
+    "w3svc": ("w3wp", "inetinfo"),
+    "termservice": ("svchost",),
+    "lanmanserver": ("system",),
+    "winrm": ("system", "svchost"),
+    "sshd": ("sshd",),
+    "ssh": ("sshd",),
+    "postgresql": ("postgres",),
+    "mariadb": ("mariadbd", "mysqld"),
+    "mysql": ("mysqld",),
+    "docker": ("dockerd", "docker-proxy"),
+    "redis": ("redis-server",),
+    "redis-server": ("redis-server",),
+}
+
+
+def _enrich_snapshot_services(snap: dict[str, Any]) -> None:
+    """Связывает службы ОС с прослушиваемыми сетевыми портами, PID/памятью процессов,
+    категорией назначения и состоянием исправности (работает / остановлена / сбой)."""
+    svcs = snap.get("services") or []
+    ports_list = snap.get("listening_ports") or []
+    procs_list = snap.get("processes") or []
+
+    ports_by_pid: dict[int, list[int]] = {}
+    ports_by_proc: dict[str, list[int]] = {}
+    for p in ports_list:
+        if not isinstance(p, dict):
+            continue
+        pnum = int(p.get("port") or 0)
+        if pnum <= 0:
+            continue
+        ppid = int(p.get("pid") or 0)
+        if ppid > 0:
+            ports_by_pid.setdefault(ppid, [])
+            if pnum not in ports_by_pid[ppid]:
+                ports_by_pid[ppid].append(pnum)
+        pname = str(p.get("process") or "").strip().lower().removesuffix(".exe")
+        if pname and not pname.startswith("pid "):
+            ports_by_proc.setdefault(pname, [])
+            if pnum not in ports_by_proc[pname]:
+                ports_by_proc[pname].append(pnum)
+
+    mem_by_pid: dict[int, float] = {}
+    mem_by_proc: dict[str, float] = {}
+    for pr in procs_list:
+        if not isinstance(pr, dict):
+            continue
+        try:
+            pr_pid = int(str(pr.get("pid") or 0))
+        except ValueError:
+            pr_pid = 0
+        raw_mem = pr.get("mem_mb")
+        mem_val = float(raw_mem) if raw_mem is not None else 0.0
+        pname = str(pr.get("name") or pr.get("command") or "").strip().split()[0].split("/")[-1].lower().removesuffix(".exe")
+        if pr_pid > 0 and mem_val > 0:
+            mem_by_pid[pr_pid] = mem_val
+        if pname and mem_val > 0 and pname not in mem_by_proc:
+            mem_by_proc[pname] = mem_val
+
+    plat = str(snap.get("platform") or "linux").lower()
+    enriched = []
+    running_cnt = 0
+    failed_cnt = 0
+    with_ports_cnt = 0
+    key_running_cnt = 0
+
+    for raw_sv in svcs:
+        if not isinstance(raw_sv, dict):
+            continue
+        sv = dict(raw_sv)
+        sname = str(sv.get("name") or "").strip()
+        if not sname:
+            continue
+        s_low = sname.lower()
+        st_raw = str(sv.get("status") or "running").strip().lower()
+        is_bad = st_raw in ("failed", "stopped", "dead", "crashed", "error", "inactive")
+        norm_status = "failed" if st_raw in ("failed", "crashed", "dead", "error") else ("stopped" if is_bad else "running")
+        sv["status"] = norm_status
+        sv["is_healthy"] = not is_bad
+        sv.setdefault("display_name", sv.get("description") or sname)
+
+        category = "Системная служба ОС"
+        is_key = False
+        for cat_label, prefixes, key_flag in _SERVICE_ROLE_RULES:
+            if any(s_low == px or s_low.startswith(px) for px in prefixes):
+                category = cat_label
+                is_key = key_flag
+                break
+        sv["category"] = category
+        sv["is_key_service"] = is_key
+
+        sv_pid = int(sv.get("pid") or 0)
+        matched_ports: list[int] = list(sv.get("ports") or [])
+        if sv_pid > 0 and sv_pid in ports_by_pid:
+            for pt in ports_by_pid[sv_pid]:
+                if pt not in matched_ports:
+                    matched_ports.append(pt)
+        if not matched_ports:
+            cand_procs = (s_low,) + _SVC_TO_PROC_ALIASES.get(s_low, ())
+            for cp in cand_procs:
+                if cp == "svchost" or cp == "system":
+                    continue
+                for pt in ports_by_proc.get(cp, ()):
+                    if pt not in matched_ports:
+                        matched_ports.append(pt)
+            # Специальные известные порты системных служб Windows, работающих внутри System / svchost / lsass
+            if s_low == "termservice" and any(p.get("port") == 3389 for p in ports_list if isinstance(p, dict)):
+                matched_ports.append(3389)
+            elif s_low == "winrm" and any(p.get("port") in (5985, 5986) for p in ports_list if isinstance(p, dict)):
+                for wp in (5985, 5986):
+                    if any(p.get("port") == wp for p in ports_list if isinstance(p, dict)):
+                        matched_ports.append(wp)
+            elif s_low == "lanmanserver" and any(p.get("port") == 445 for p in ports_list if isinstance(p, dict)):
+                matched_ports.append(445)
+            elif s_low == "ntds":
+                for ap in (389, 636, 3268, 3269):
+                    if any(p.get("port") == ap for p in ports_list if isinstance(p, dict)) and ap not in matched_ports:
+                        matched_ports.append(ap)
+            elif s_low == "kdc" and any(p.get("port") == 88 for p in ports_list if isinstance(p, dict)):
+                matched_ports.append(88)
+
+        sv["ports"] = sorted(matched_ports)[:8]
+        if sv["ports"]:
+            with_ports_cnt += 1
+            sv["is_key_service"] = True
+
+        if sv.get("mem_mb") is None:
+            if sv_pid > 0 and sv_pid in mem_by_pid:
+                sv["mem_mb"] = mem_by_pid[sv_pid]
+            elif s_low in mem_by_proc:
+                sv["mem_mb"] = mem_by_proc[s_low]
+
+        if is_bad:
+            failed_cnt += 1
+            sv.setdefault(
+                "error",
+                "Служба остановлена / завершилась с ошибкой",
+            )
+            sv.setdefault(
+                "fix_hint",
+                f"Start-Service '{sname}'" if plat == "windows" else f"sudo systemctl restart {sname}",
+            )
+        else:
+            running_cnt += 1
+            if sv["is_key_service"]:
+                key_running_cnt += 1
+
+        enriched.append(sv)
+
+    enriched.sort(
+        key=lambda x: (
+            0 if not x.get("is_healthy", True) else 1,
+            0 if x.get("ports") else (1 if x.get("is_key_service") else 2),
+            str(x.get("name") or "").lower(),
+        )
+    )
+    snap["services"] = enriched
+    snap["services_summary"] = {
+        "total": len(enriched),
+        "running": running_cnt,
+        "failed": failed_cnt,
+        "with_ports": with_ports_cnt,
+        "key_running": key_running_cnt,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2172,7 +2495,7 @@ def build_data_explorer_overview(
         agent_q = agent_q.filter(ExternalAgentNode.owner_id == current_user.id)
     for ag in agent_q.order_by(ExternalAgentNode.last_seen_at.desc()).all():
         ag_key = f"agent:{ag.machine_id}"
-        age_sec = (datetime.datetime.utcnow() - ag.last_seen_at).total_seconds() if ag.last_seen_at else 0
+        age_sec = max(0, int((datetime.datetime.utcnow() - ag.last_seen_at).total_seconds())) if ag.last_seen_at else 0
         ag_status = "Online" if age_sec <= 3600 else "Stale"
         nodes_internal.append({
             "node_key": ag_key,
@@ -2181,6 +2504,7 @@ def build_data_explorer_overview(
             "machine_id": ag.machine_id,
             "name": ag.display_name or ag.hostname,
             "status": ag_status,
+            "age_seconds": age_sec,
             "os_type": ag.os_family or "linux",
             "os_family": ag.os_family or "linux",
             "owner": users_by_id.get(ag.owner_id, "admin"),
@@ -2256,9 +2580,12 @@ def build_data_explorer_overview(
     total_containers = 0
     total_nested_other = 0
     total_listening_ports = 0
+    total_services_count = 0
+    total_failed_services = 0
     total_issues = 0
     nodes_with_issues = 0
     os_breakdown: dict[str, int] = {}
+    pending_agent_refreshes = _load_agent_refresh_state()
 
     for n in nodes_internal:
         nk = n["node_key"]
@@ -2321,12 +2648,36 @@ def build_data_explorer_overview(
             total_containers += len(d_conts)
             total_nested_other += len(pve_vms) + len(kvm_d) + len(k8s_p)
             total_listening_ports += len(l_ports)
+            svc_sum = snap_data.get("services_summary") or {}
+            total_services_count += int(svc_sum.get("total") or 0)
+            total_failed_services += int(svc_sum.get("failed") or 0)
 
         fam_key = n["os_family"] or n["os_type"] or "linux"
         os_breakdown[fam_key] = os_breakdown.get(fam_key, 0) + 1
 
+        ag_meta = (snap_data or {}).get("agent_meta") if isinstance(snap_data, dict) else None
+        ag_loop = int((ag_meta or {}).get("loop_seconds") or 0)
+        ag_mode = str((ag_meta or {}).get("mode") or ("loop" if ag_loop > 0 else "once"))
+        node_age_sec = n.get("age_seconds")
+        if node_age_sec is None and srow is not None and srow.collected_at:
+            node_age_sec = max(0, int((datetime.datetime.utcnow() - srow.collected_at).total_seconds()))
+
         clean_node = {k: v for k, v in n.items() if not k.startswith("_")}
         clean_node["guest_snapshot"] = snap_data
+        clean_node["services_summary"] = (snap_data or {}).get("services_summary") or {
+            "total": 0,
+            "running": 0,
+            "failed": 0,
+            "with_ports": 0,
+            "key_running": 0,
+        }
+        clean_node["agent_loop_seconds"] = ag_loop
+        clean_node["agent_mode"] = ag_mode
+        clean_node["age_seconds"] = node_age_sec
+        clean_node["next_expected_in_sec"] = (
+            max(0, ag_loop - int(node_age_sec or 0)) if (n["source"] == "agent" and ag_loop > 0) else None
+        )
+        clean_node["refresh_pending"] = bool(pending_agent_refreshes.get(nk))
         clean_node["collected_at"] = collected_at_iso
         clean_node["collector_method"] = collector_method
         clean_node["collect_status"] = collect_status
@@ -2421,6 +2772,8 @@ def build_data_explorer_overview(
             "nested_containers": total_containers,
             "nested_other_workloads": total_nested_other,
             "total_listening_ports": total_listening_ports,
+            "total_services": total_services_count,
+            "failed_services": total_failed_services,
             "total_issues": total_issues,
             "nodes_with_issues": nodes_with_issues,
             "os_breakdown": os_breakdown,
@@ -2559,6 +2912,23 @@ def analyze_node_diagnostics(node: dict[str, Any]) -> list[dict[str, Any]]:
                 str(d.get("fix_hint") or ""),
                 str(d.get("timestamp") or ""),
             )
+
+    # 3b. Упавшие/остановленные службы в services (если не попали в diagnostics выше)
+    existing_diag_blob = " ".join(
+        f"{x.get('component', '')} {x.get('title', '')}".lower() for x in issues
+    )
+    for sv in snap.get("services") or []:
+        if isinstance(sv, dict) and not sv.get("is_healthy", True):
+            sname = str(sv.get("name") or "").strip()
+            if sname and sname.lower() not in existing_diag_blob:
+                _add(
+                    "error",
+                    "services",
+                    f"Служба {sname}",
+                    f"Не работает служба {sv.get('display_name') or sname}",
+                    str(sv.get("error") or f"Статус: {sv.get('status')}"),
+                    str(sv.get("fix_hint") or ""),
+                )
 
     # 4. Проверка состояния физических дисков и заполнения файловых систем
     for bdev in snap.get("block_devices") or []:
@@ -2710,6 +3080,82 @@ def _build_candidate_base_urls(primary_base: str) -> list[str]:
     return urls or ["http://127.0.0.1:8000"]
 
 
+_AGENT_REFRESH_STATE_FILE = "/tmp/aegis-agent-refresh.json"
+_agent_refresh_mem: dict[str, float] = {}
+
+
+def _load_agent_refresh_state() -> dict[str, float]:
+    import time
+
+    now_ts = time.time()
+    merged = dict(_agent_refresh_mem)
+    try:
+        if os.path.isfile(_AGENT_REFRESH_STATE_FILE):
+            with open(_AGENT_REFRESH_STATE_FILE, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    for k, v in loaded.items():
+                        try:
+                            merged[k] = max(float(merged.get(k) or 0.0), float(v or 0.0))
+                        except (TypeError, ValueError):
+                            pass
+    except Exception:
+        pass
+    # Заявки старше 120 секунд протухают автоматически
+    return {k: ts for k, ts in merged.items() if (now_ts - ts) <= 120.0}
+
+
+def _save_agent_refresh_state(state: dict[str, float]) -> None:
+    _agent_refresh_mem.clear()
+    _agent_refresh_mem.update(state)
+    try:
+        with open(_AGENT_REFRESH_STATE_FILE, "w", encoding="utf-8") as wf:
+            json.dump(state, wf)
+    except Exception:
+        pass
+
+
+def request_agent_refresh(db, current_user, node_key: Optional[str] = None) -> list[str]:
+    """Помечает внешние агент-узлы к внеочередному сбору данных при следующем 3-секундном тике агента."""
+    import time
+    from app.models.models import ExternalAgentNode
+
+    state = _load_agent_refresh_state()
+    now_ts = time.time()
+    q = db.query(ExternalAgentNode)
+    if getattr(current_user, "role", "") != "admin":
+        q = q.filter(ExternalAgentNode.owner_id == current_user.id)
+    flagged = []
+    for ag in q.all():
+        ak = f"agent:{ag.machine_id}"
+        if node_key is None or node_key == ak:
+            state[ak] = now_ts
+            flagged.append(ak)
+    _save_agent_refresh_state(state)
+    return flagged
+
+
+def clear_agent_refresh(node_key: str) -> None:
+    state = _load_agent_refresh_state()
+    if node_key in state:
+        state.pop(node_key, None)
+        _save_agent_refresh_state(state)
+
+
+def poll_agent_refresh(db, *, token_str: str, machine_id: str) -> dict[str, Any]:
+    """Быстрый опрос со стороны запущенного скрипта: нужно ли собрать свежий слепок прямо сейчас."""
+    from app.models.models import ExternalAgentToken
+
+    tok_row = db.query(ExternalAgentToken).filter(ExternalAgentToken.token == (token_str or "").strip()).first()
+    if tok_row is None:
+        raise PermissionError("Недействительный ключ агента.")
+    raw_mid = str(machine_id or "").strip() or "host"
+    safe_mid = re.sub(r"[^a-zA-Z0-9_.-]+", "-", raw_mid)[:80] or "host"
+    node_key = f"agent:{tok_row.owner_id}-{safe_mid}"
+    state = _load_agent_refresh_state()
+    return {"refresh_now": bool(state.get(node_key)), "node_key": node_key}
+
+
 def build_windows_agent_script(
     panel_url: str,
     token: str,
@@ -2717,27 +3163,34 @@ def build_windows_agent_script(
     loop_seconds: int = 0,
     vm_name: str = "",
     node_label: str = "",
+    install_service: bool = False,
 ) -> str:
     """Генерирует автономный 100% ASCII-безопасный PowerShell-скрипт (.ps1).
 
-    В Windows PowerShell 5.1 файлы .ps1 без BOM читаются в системной ANSI-кодировке
-    (Windows-1251), из-за чего сырая кириллица в UTF-8 превращается в кавычки и ломает парсер.
-    Поэтому весь UTF-8 код упаковывается в ASCII Base64 и декодируется в памяти через UTF8.GetString().
-    Если основной домен панели не резолвится в DNS (например, на контроллере домена AD),
-    скрипт автоматически пробует прямой локальный IP хостинга (:8000 / :8443).
+    Поддерживает:
+    - Постоянное автообновление с обратным отсчётом и мгновенным откликом на кнопку «Обновить сейчас» в панели;
+    - Установку в Планировщик заданий Windows (ByteBurners-Hosting-Agent) для работы в фоне после перезагрузки;
+    - Разовый слепок (loop_seconds=0, install_service=False).
     """
+    eff_loop = max(15, int(loop_seconds or 30)) if install_service else max(0, int(loop_seconds or 0))
+    agent_mode = "service" if install_service else ("loop" if eff_loop > 0 else "once")
+
     qs = f"token={url_quote(token, safe='')}"
     if vm_name:
         qs += f"&vm_name={url_quote(vm_name, safe='')}"
     if node_label:
         qs += f"&label={url_quote(node_label, safe='')}"
 
-    candidate_urls = [f"{b}/api/data-explorer/agent/report?{qs}" for b in _build_candidate_base_urls(panel_url)]
+    base_candidates = _build_candidate_base_urls(panel_url)
+    candidate_urls = [f"{b}/api/data-explorer/agent/report?{qs}" for b in base_candidates]
+    poll_urls = [f"{b}/api/data-explorer/agent/poll?token={url_quote(token, safe='')}" for b in base_candidates]
     ps_urls_literal = ", ".join(f"'{u}'" for u in candidate_urls)
+    ps_poll_literal = ", ".join(f"'{u}'" for u in poll_urls)
 
-    full_win_collector = WINDOWS_POWERSHELL_COLLECTOR_SCRIPT.replace(
-        "# __AD_EXT_HOOK__",
-        WINDOWS_AD_DNS_EXTENDED_POWERSHELL,
+    full_win_collector = (
+        WINDOWS_POWERSHELL_COLLECTOR_SCRIPT
+        .replace("# __AD_EXT_HOOK__", WINDOWS_AD_DNS_EXTENDED_POWERSHELL)
+        .replace("# __SVC_EXT_HOOK__", WINDOWS_SVC_ENRICH_POWERSHELL)
     )
     collector_body = re.sub(
         r"\$result\s*\|\s*ConvertTo-Json[^\r\n]*",
@@ -2745,7 +3198,8 @@ def build_windows_agent_script(
         full_win_collector,
     )
 
-    inner_utf8_script = f"""$ErrorActionPreference = 'SilentlyContinue'
+    inner_utf8_script = f"""param([switch]$BackgroundWorker)
+$ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {{ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction SilentlyContinue }} catch {{}}
 try {{
@@ -2755,11 +3209,17 @@ try {{
 }} catch {{}}
 
 $ReportUrls = @({ps_urls_literal})
-$LoopSeconds = {max(0, int(loop_seconds or 0))}
+$PollUrls = @({ps_poll_literal})
+$LoopSeconds = {eff_loop}
+$InstallService = {'$true' if install_service else '$false'}
+$AgentMode = '{agent_mode}'
+$LastMachineId = $env:COMPUTERNAME
 
 function Send-ByteBurnersSnapshot {{
-  Write-Host "[ByteBurners] Сбор полной архитектуры ОС, дисков, сети, AD/DNS, Hyper-V и диагностика ошибок..." -ForegroundColor Cyan
+  $tsNow = (Get-Date).ToString('HH:mm:ss')
+  Write-Host "[$tsNow] [ByteBurners] Сбор схемы ОС, всех служб, дисков, сети, AD/DNS, Hyper-V и проверка ошибок..." -ForegroundColor Cyan
 {collector_body}
+  $script:LastMachineId = [string]$result.machine_id
   $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
   $sentOk = $false
   $errList = @()
@@ -2778,17 +3238,15 @@ function Send-ByteBurnersSnapshot {{
       }}
       $resp = Invoke-RestMethod @irArgs
       $hvCnt = if ($result.hyperv -and $result.hyperv.vms) {{ @($result.hyperv.vms).Count }} else {{ 0 }}
-      $volCnt = if ($result.filesystems) {{ @($result.filesystems).Count }} else {{ 0 }}
-      $nicCnt = if ($result.guest_interfaces) {{ @($result.guest_interfaces).Count }} else {{ 0 }}
+      $svcCnt = if ($result.services) {{ @($result.services).Count }} else {{ 0 }}
       $prtCnt = if ($result.listening_ports) {{ @($result.listening_ports).Count }} else {{ 0 }}
-      $rolCnt = if ($result.roles) {{ @($result.roles).Count }} else {{ 0 }}
       $ramGb = [math]::Round(($result.os_info.ram_total_mb / 1024), 1)
       $errCnt = if ($resp -and $null -ne $resp.issues_count) {{ $resp.issues_count }} else {{ @($result.diagnostics).Count }}
-      $summaryLine = "Узел: $($result.os_info.hostname) ($($result.os_info.os_name), $($result.os_info.cpu_logical) vCPU, $ramGb ГБ RAM, томов: $volCnt, NIC: $nicCnt, портов: $prtCnt, ролей: $rolCnt, Hyper-V ВМ: $hvCnt)"
+      $summaryLine = "Узел: $($result.os_info.hostname) ($($result.os_info.cpu_logical) vCPU, $ramGb ГБ RAM, служб: $svcCnt, портов: $prtCnt, Hyper-V ВМ: $hvCnt)"
       if ($errCnt -gt 0) {{
-        Write-Host "[OK] Отправлено ($u)! $summaryLine | Найдено проблем: $errCnt" -ForegroundColor Yellow
+        Write-Host "[OK] Отправлено! $summaryLine | Найдено проблем: $errCnt" -ForegroundColor Yellow
       }} else {{
-        Write-Host "[OK] Отправлено ($u)! $summaryLine | Ошибок не обнаружено" -ForegroundColor Green
+        Write-Host "[OK] Отправлено! $summaryLine | Все службы в норме, ошибок нет" -ForegroundColor Green
       }}
       $sentOk = $true
       break
@@ -2801,27 +3259,66 @@ function Send-ByteBurnersSnapshot {{
   }}
 }}
 
-if ($LoopSeconds -gt 0) {{
-  Write-Host "[ByteBurners] Запущен режим постоянного мониторинга (интервал $LoopSeconds сек). Нажмите Ctrl+C для остановки." -ForegroundColor Magenta
+function Test-ByteBurnersRemoteRefresh {{
+  $midEsc = [uri]::EscapeDataString([string]$script:LastMachineId)
+  foreach ($pu in $PollUrls) {{
+    try {{
+      $pArgs = @{{ Uri = "$pu&machine_id=$midEsc"; Method = 'Get'; TimeoutSec = 3 }}
+      if ($PSVersionTable.PSVersion.Major -ge 6) {{ $pArgs['SkipCertificateCheck'] = $true; $pArgs['NoProxy'] = $true }}
+      $pr = Invoke-RestMethod @pArgs
+      if ($pr -and $pr.refresh_now) {{ return $true }}
+      return $false
+    }} catch {{}}
+  }}
+  return $false
+}}
+
+if ($InstallService -and -not $BackgroundWorker) {{
+  Send-ByteBurnersSnapshot
+  $agentDir = "$env:ProgramData\\ByteBurners"
+  New-Item -ItemType Directory -Path $agentDir -Force | Out-Null
+  $agentFile = "$agentDir\\byteburners-agent.ps1"
+  Set-Content -LiteralPath $agentFile -Value $bbSelfAscii -Encoding Ascii -Force
+  $taskName = 'ByteBurners-Hosting-Agent'
+  schtasks.exe /Create /TN $taskName /TR "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agentFile`" -BackgroundWorker" /SC ONSTART /RU SYSTEM /RL HIGHEST /F | Out-Null
+  schtasks.exe /Run /TN $taskName | Out-Null
+  Write-Host "[ByteBurners] Фоновая служба '$taskName' установлена и запущена (автообновление каждые $LoopSeconds сек, работает после перезагрузки)!" -ForegroundColor Green
+  Write-Host "Для удаления службы в будущем: schtasks /Delete /TN ByteBurners-Hosting-Agent /F" -ForegroundColor DarkGray
+}} elseif ($LoopSeconds -gt 0) {{
+  Write-Host "[ByteBurners] Включено живое автообновление каждые $LoopSeconds сек (плюс мгновенный сбор по кнопке в панели). Нажмите Ctrl+C для выхода." -ForegroundColor Magenta
   while ($true) {{
     Send-ByteBurnersSnapshot
-    Start-Sleep -Seconds $LoopSeconds
+    $rem = $LoopSeconds
+    while ($rem -gt 0) {{
+      if (-not $BackgroundWorker) {{
+        Write-Host "`r[Таймер] Следующее обновление через $rem сек...   " -NoNewline -ForegroundColor DarkCyan
+      }}
+      $step = [math]::Min(3, $rem)
+      Start-Sleep -Seconds $step
+      $rem -= $step
+      if ($rem -gt 0 -and (Test-ByteBurnersRemoteRefresh)) {{
+        if (-not $BackgroundWorker) {{ Write-Host "`r[ByteBurners] Получен запрос «Обновить сейчас» из веб-панели!          " -ForegroundColor Cyan }}
+        break
+      }}
+    }}
+    if (-not $BackgroundWorker) {{ Write-Host "" }}
   }}
 }} else {{
   Send-ByteBurnersSnapshot
 }}
 """
     b64_utf8 = base64.b64encode(inner_utf8_script.encode("utf-8")).decode("ascii")
-    # Разбиваем длинную Base64-строку по 100 символов для удобного чтения и нулевых проблем с парсером
     wrapped_lines = "\r\n".join(f"  '{b64_utf8[i:i+100]}'" for i in range(0, len(b64_utf8), 100))
     return (
         "# ByteBurners Hosting - Windows & Hyper-V Architecture & Diagnostics Agent\r\n"
         "# Safe pure-ASCII launcher compatible with Windows PowerShell 5.1 and PowerShell 7+\r\n"
+        "param([switch]$BackgroundWorker)\r\n"
         "$bbChunks = @(\r\n"
         f"{wrapped_lines}\r\n"
         ")\r\n"
+        "$bbSelfAscii = \"param([switch]`$BackgroundWorker)`r`n`$bbChunks = @(`r`n\" + (($bbChunks | ForEach-Object { \"  '$_'\" }) -join \"`r`n\") + \"`r`n)`r`n`$bbCode = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String((`$bbChunks -join '')))`r`n& ([scriptblock]::Create(`$bbCode)) -BackgroundWorker:`$BackgroundWorker`r`n\"\r\n"
         "$bbCode = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String(($bbChunks -join '')))\r\n"
-        "Invoke-Expression $bbCode\r\n"
+        "& ([scriptblock]::Create($bbCode)) -BackgroundWorker:$BackgroundWorker\r\n"
     )
 
 
@@ -2832,27 +3329,38 @@ def build_linux_agent_script(
     loop_seconds: int = 0,
     vm_name: str = "",
     node_label: str = "",
+    install_service: bool = False,
 ) -> str:
     """Генерирует автономный POSIX/sh скрипт для Ubuntu, Debian, RHEL, Alpine, Proxmox, FreeBSD, macOS."""
+    eff_loop = max(15, int(loop_seconds or 30)) if install_service else max(0, int(loop_seconds or 0))
+    agent_mode = "service" if install_service else ("loop" if eff_loop > 0 else "once")
+
     qs = f"token={url_quote(token, safe='')}"
     if vm_name:
         qs += f"&vm_name={url_quote(vm_name, safe='')}"
     if node_label:
         qs += f"&label={url_quote(node_label, safe='')}"
-    candidate_urls = [f"{b}/api/data-explorer/agent/report-raw?{qs}" for b in _build_candidate_base_urls(panel_url)]
+    base_candidates = _build_candidate_base_urls(panel_url)
+    candidate_urls = [f"{b}/api/data-explorer/agent/report-raw?{qs}" for b in base_candidates]
+    poll_urls = [f"{b}/api/data-explorer/agent/poll?token={url_quote(token, safe='')}" for b in base_candidates]
     sh_urls = " ".join(f"'{u}'" for u in candidate_urls)
+    sh_poll_urls = " ".join(f"'{u}'" for u in poll_urls)
 
     return f"""#!/bin/sh
 # ByteBurners Hosting — Агент сбора архитектуры и диагностики Linux / Ubuntu / Proxmox / POSIX
-LOOP_SEC={max(0, int(loop_seconds or 0))}
+LOOP_SEC={eff_loop}
+INSTALL_SVC={'1' if install_service else '0'}
+AGENT_MODE='{agent_mode}'
+BG_WORKER="${{1:-}}"
 
 collect_once() {{
   TMP_OUT="/tmp/bb_agent_$$.txt"
   (
 {LINUX_SH_COLLECTOR_SCRIPT}
+    echo "AGENT_META|${{LOOP_SEC}}|${{AGENT_MODE}}"
   ) > "$TMP_OUT" 2>/dev/null
 
-  echo "[ByteBurners] Отправка структуры системы и диагностики ошибок на хостинг..."
+  echo "[ByteBurners] Отправка структуры системы, всех служб и диагностики ошибок на хостинг..."
   SENT=0
   for U in {sh_urls}; do
     if command -v curl >/dev/null 2>&1; then
@@ -2865,7 +3373,7 @@ collect_once() {{
       return 1
     fi
     if [ "$SENT" -eq 1 ]; then
-      echo "[OK] Схема и диагностика успешно переданы в панель ($U): $RESP"
+      echo "[OK] Схема и службы успешно переданы в панель ($U): $RESP"
       break
     fi
   done
@@ -2875,11 +3383,64 @@ collect_once() {{
   fi
 }}
 
-if [ "$LOOP_SEC" -gt 0 ]; then
-  echo "[ByteBurners] Запущен постоянный мониторинг каждые ${{LOOP_SEC}} сек (Ctrl+C для выхода)..."
+check_remote_refresh() {{
+  MID=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || hostname 2>/dev/null || echo "host")
+  for PU in {sh_poll_urls}; do
+    if command -v curl >/dev/null 2>&1; then
+      P_OUT=$(curl -fsSLk --connect-timeout 3 "${{PU}}&machine_id=${{MID}}" 2>/dev/null) || continue
+    elif command -v wget >/dev/null 2>&1; then
+      P_OUT=$(wget -qO- --timeout=3 --no-check-certificate "${{PU}}&machine_id=${{MID}}" 2>/dev/null) || continue
+    else
+      return 1
+    fi
+    case "$P_OUT" in
+      *'"refresh_now":true'*|*'"refresh_now": true'*) return 0 ;;
+    esac
+    return 1
+  done
+  return 1
+}}
+
+if [ "$INSTALL_SVC" = "1" ] && [ "$BG_WORKER" != "--worker" ] && command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
+  collect_once
+  cat "$0" > /usr/local/bin/byteburners-agent.sh 2>/dev/null || true
+  if [ ! -s /usr/local/bin/byteburners-agent.sh ]; then
+    curl -fsSLk "{base_candidates[0]}/api/data-explorer/agent/install.sh?{qs}&loop={eff_loop}&service=1" > /usr/local/bin/byteburners-agent.sh
+  fi
+  chmod +x /usr/local/bin/byteburners-agent.sh
+  cat <<'EOF' > /etc/systemd/system/byteburners-agent.service
+[Unit]
+Description=ByteBurners Hosting Live Architecture & Service Diagnostics Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /usr/local/bin/byteburners-agent.sh --worker
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now byteburners-agent.service
+  echo "[ByteBurners] Служба byteburners-agent.service установлена и запущена (автообновление каждые ${{LOOP_SEC}} сек)!"
+elif [ "$LOOP_SEC" -gt 0 ]; then
+  echo "[ByteBurners] Включено живое автообновление каждые ${{LOOP_SEC}} сек (Ctrl+C для выхода)..."
   while true; do
     collect_once
-    sleep "$LOOP_SEC"
+    REM=$LOOP_SEC
+    while [ "$REM" -gt 0 ]; do
+      STEP=3
+      [ "$REM" -lt 3 ] && STEP=$REM
+      sleep "$STEP"
+      REM=$((REM - STEP))
+      if [ "$REM" -gt 0 ] && check_remote_refresh; then
+        echo "[ByteBurners] Получен запрос «Обновить сейчас» из веб-панели!"
+        break
+      fi
+    done
   done
 else
   collect_once
@@ -2992,6 +3553,7 @@ def ingest_agent_report(
         ag_node.last_seen_at = now
 
     node_key = f"agent:{machine_key}"
+    clear_agent_refresh(node_key)
     save_node_snapshot(
         db,
         node_key,

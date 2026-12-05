@@ -27,11 +27,12 @@ import {
   FolderOpen,
   Trash2,
   ExternalLink,
+  Clock,
 } from 'lucide-react';
 import Portal from './Portal';
 import CustomSelect from './CustomSelect';
 import OperationProgressBar from './OperationProgressBar';
-import ArchitectureSchemaDiagram, { SingleNodeSchematicCard } from './ArchitectureSchemaDiagram';
+import ArchitectureSchemaDiagram, { SingleNodeSchematicCard, NodeServicesHealthSection } from './ArchitectureSchemaDiagram';
 
 const OS_BADGE_META = {
   windows: { label: 'Windows / Hyper-V', color: '#0284c7', bg: 'rgba(2, 132, 199, 0.12)' },
@@ -481,10 +482,15 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
   const [collectingNodeKey, setCollectingNodeKey] = useState(null);
   const [error, setError] = useState('');
 
-  const [viewMode, setViewMode] = useState('schema'); // 'schema' | 'topology' | 'clusters' | 'nodes'
+  const [viewMode, setViewMode] = useState('schema'); // 'schema' | 'services_overview' | 'topology' | 'clusters' | 'nodes'
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showHostContainers, setShowHostContainers] = useState(false);
+
+  // Живой таймер автообновления раздела «Данные»
+  const [pollIntervalSec, setPollIntervalSec] = useState(30); // 15 | 30 | 60 | 0
+  const [countdownSec, setCountdownSec] = useState(30);
+  const [lastSyncAt, setLastSyncAt] = useState(null);
 
   // Slide-over детального инспектора узла
   const [selectedNodeKey, setSelectedNodeKey] = useState(null);
@@ -512,6 +518,7 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
       }
       const json = await resp.json();
       setData(json);
+      setLastSyncAt(new Date());
       setError('');
       return json;
     } catch (err) {
@@ -540,7 +547,11 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
       }
       const json = await resp.json();
       setData(json);
+      setLastSyncAt(new Date());
+      setCountdownSec(pollIntervalSec || 30);
       setError('');
+      // Если среди узлов есть внешние агенты — подтягиваем их свежий отчёт через 3 сек
+      setTimeout(() => fetchOverview(), 3000);
     } catch (err) {
       if (!silent) {
         setError(err.message || 'Не удалось выполнить глубокий опрос');
@@ -567,6 +578,24 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    setCountdownSec(pollIntervalSec || 0);
+  }, [pollIntervalSec]);
+
+  useEffect(() => {
+    if (pollIntervalSec <= 0) return undefined;
+    const t = setInterval(() => {
+      setCountdownSec((prev) => {
+        if (prev <= 1) {
+          fetchOverview();
+          return pollIntervalSec;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [pollIntervalSec]);
 
   const selectedNode = useMemo(() => {
     if (!data || !selectedNodeKey) return null;
@@ -698,6 +727,7 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
         ...((snap.docker_containers || []).map((c) => `${c.name} ${c.image}`)),
         ...((snap.proxmox?.vms || []).map((v) => v.name)),
         ...((snap.roles || []).map((r) => `${r.name} ${r.display_name}`)),
+        ...((snap.services || []).map((s) => `${s.name} ${s.display_name || ''} ${s.category || ''}`)),
         ...((snap.listening_ports || []).map((p) => `${p.port} ${p.process}`)),
         ...((node.bound_domains || []).map((d) => d.domain)),
       ].join(' ').toLowerCase();
@@ -1105,6 +1135,44 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
           </div>
         )}
 
+        {/* Краткое состояние внутренних служб на карточке узла */}
+        {snap.services && snap.services.length > 0 && (
+          <div
+            style={{
+              padding: '7px 10px',
+              background: (node.services_summary?.failed || 0) > 0 ? 'var(--status-danger-bg)' : 'var(--bg-surface-hover)',
+              border: `1px solid ${(node.services_summary?.failed || 0) > 0 ? 'var(--status-danger)' : 'var(--border-subtle)'}`,
+              borderRadius: 'var(--radius-sm)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '8px',
+              fontSize: '0.75rem',
+            }}
+          >
+            <span>
+              {(node.services_summary?.failed || 0) > 0 ? (
+                <strong style={{ color: 'var(--status-danger)' }}>
+                  ⚠ Сбоев служб: {node.services_summary.failed} (работает: {node.services_summary.running || 0})
+                </strong>
+              ) : (
+                <strong style={{ color: 'var(--status-success)' }}>
+                  ✔ Все внутренние службы работают ({snap.services.length})
+                </strong>
+              )}
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+              onClick={() => openInspector(node, 'services')}
+            >
+              Службы и порты →
+            </button>
+          </div>
+        )}
+
         {/* Подсказка, если гостевой агент для Windows/ISO ещё не настроен */}
         {node.collect_error && (
           <div
@@ -1157,26 +1225,107 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
       <div className="panel-header" style={{ flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <p className="panel-subtitle">
-            Единая карта устройства инфраструктуры, изолированных L2-кластеров и внутренней архитектуры ВМ (Windows + Hyper-V, Ubuntu, Debian, RHEL, Alpine, Proxmox)
+            Понятная схема хостинга, кластеров, виртуальных машин и внешних серверов: как всё устроено, какие сервисы работают внутри и есть ли сбои
           </p>
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={handleExportJson}
             disabled={!data}
           >
-            <Download size={16} /> Экспорт JSON
+            <Download size={14} /> Экспорт JSON
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-primary btn-sm"
             onClick={() => runLiveCollect(null, false)}
             disabled={collecting}
           >
-            <RefreshCw size={16} className={collecting ? 'spin' : ''} />
-            {collecting ? 'Опрос всех узлов...' : 'Собрать данные со всех ВМ'}
+            <RefreshCw size={14} className={collecting ? 'spin' : ''} />
+            {collecting ? 'Опрос всех узлов...' : 'Опросить все ВМ и серверы'}
+          </button>
+        </div>
+      </div>
+
+      {/* ПАНЕЛЬ ЖИВОГО ТАЙМЕРА АВТООБНОВЛЕНИЯ РАЗДЕЛА «ДАННЫЕ» */}
+      <div
+        className="glass-card"
+        style={{
+          padding: '10px 16px',
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '12px',
+          fontSize: '0.8rem',
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: 'var(--text-heading)' }}>
+            <Clock size={16} style={{ color: 'var(--accent-primary)' }} />
+            {pollIntervalSec > 0 ? (
+              <>
+                Автообновление через: <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)' }}>{countdownSec} сек</span>
+              </>
+            ) : (
+              <span className="text-muted">Автообновление выключено</span>
+            )}
+          </span>
+          {pollIntervalSec > 0 && (
+            <div style={{ width: '90px', height: '5px', background: 'var(--bg-surface-active)', borderRadius: '999px', overflow: 'hidden' }}>
+              <div
+                style={{
+                  height: '100%',
+                  width: `${Math.max(5, Math.round(((pollIntervalSec - countdownSec) / pollIntervalSec) * 100))}%`,
+                  background: 'var(--accent-primary)',
+                  transition: 'width 0.9s linear',
+                }}
+              />
+            </div>
+          )}
+          {lastSyncAt && (
+            <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+              Обновлено в {lastSyncAt.toLocaleTimeString('ru-RU')}
+            </span>
+          )}
+          <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+            Служб проверено: <strong>{summary.total_services ?? 0}</strong> · Сбоев служб:{' '}
+            <strong style={{ color: (summary.failed_services ?? 0) > 0 ? 'var(--status-danger)' : 'var(--status-success)' }}>
+              {summary.failed_services ?? 0}
+            </strong>
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+          <span className="text-muted" style={{ fontSize: '0.75rem' }}>Таймер:</span>
+          {[
+            { v: 15, l: '15с' },
+            { v: 30, l: '30с' },
+            { v: 60, l: '60с' },
+            { v: 0, l: 'Пауза' },
+          ].map((opt) => (
+            <button
+              key={opt.v}
+              type="button"
+              className={pollIntervalSec === opt.v ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+              style={{ padding: '3px 9px', fontSize: '0.74rem' }}
+              onClick={() => setPollIntervalSec(opt.v)}
+            >
+              {opt.l}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              fetchOverview();
+              setCountdownSec(pollIntervalSec || 30);
+            }}
+            disabled={collecting}
+          >
+            <RefreshCw size={14} /> Обновить экран
           </button>
         </div>
       </div>
@@ -1327,10 +1476,14 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
             {[
-              { id: 'schema', label: 'Схема архитектуры' },
-              { id: 'topology', label: 'Карточки структуры' },
+              { id: 'schema', label: 'Общая схема хостинга' },
+              {
+                id: 'services_overview',
+                label: `Сервисы внутри и ошибки${(summary.failed_services ?? 0) > 0 ? ` (⚠ ${summary.failed_services})` : ''}`,
+              },
+              { id: 'topology', label: 'Карточки узлов' },
               { id: 'clusters', label: `Кластеры L2 (${summary.total_clusters ?? 0})` },
-              { id: 'nodes', label: `Таблица узлов (${summary.total_nodes ?? 0})` },
+              { id: 'nodes', label: `Таблица (${summary.total_nodes ?? 0})` },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -1418,10 +1571,107 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
           host={host}
           clusters={filteredClusters}
           nodes={filteredNodes}
-          onSelectNode={(n) => openInspector(n, 'schema')}
+          onSelectNode={(n) => openInspector(n, 'services')}
           onProbeNode={(nk) => runLiveCollect(nk, false)}
           collectingNodeKey={collectingNodeKey}
         />
+      )}
+
+      {/* ==================== РЕЖИМ 0B: СЕРВИСЫ ВНУТРИ УЗЛОВ И ОШИБКИ СЛУЖБ ==================== */}
+      {viewMode === 'services_overview' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {filteredNodes.length === 0 ? (
+            <div className="glass-card" style={{ padding: '40px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Нет узлов по выбранному фильтру.
+            </div>
+          ) : (
+            filteredNodes.map((node) => {
+              const badge = getOsBadge(node);
+              const snap = node.guest_snapshot || {};
+              const hasIssues = (node.issues_count || 0) > 0 || (node.services_summary?.failed || 0) > 0;
+              return (
+                <div
+                  key={`svc-ov-${node.node_key}`}
+                  className="glass-card"
+                  style={{
+                    padding: '18px',
+                    borderLeft: `4px solid ${hasIssues ? 'var(--status-danger)' : badge.color}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '14px',
+                  }}
+                >
+                  <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                    <div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                        <strong style={{ fontSize: '1.02rem', color: 'var(--text-heading)' }}>{node.name}</strong>
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: 'var(--radius-sm)', background: badge.bg, color: badge.color }}>
+                          {badge.title}
+                        </span>
+                        <StatusPill status={node.status} />
+                        {node.primary_ip && (
+                          <code style={{ fontSize: '0.76rem', fontFamily: 'var(--font-mono)' }}>IP {node.primary_ip}</code>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                        Метод сбора: <strong>{COLLECTOR_LABELS[node.collector_method] || node.collector_method}</strong>
+                        {node.collected_at ? ` · Обновлено: ${formatDateTime(node.collected_at)}` : ''}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={collectingNodeKey === node.node_key || collecting}
+                        onClick={() => runLiveCollect(node.node_key)}
+                      >
+                        <RefreshCw size={14} className={collectingNodeKey === node.node_key ? 'spin' : ''} />
+                        Опросить сейчас
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => openInspector(node, 'schema')}
+                      >
+                        Полная схема узла →
+                      </button>
+                    </div>
+                  </div>
+
+                  <NodeServicesHealthSection
+                    node={node}
+                    onRequestProbe={(nk) => runLiveCollect(nk, false)}
+                  />
+
+                  {(snap.docker_containers || []).length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', fontSize: '0.75rem' }}>
+                      <span className="text-muted" style={{ fontWeight: 700 }}>Контейнеры внутри:</span>
+                      {snap.docker_containers.map((c, ci) => {
+                        const badC = /exited \([1-9]|dead|restarting/i.test(`${c.state} ${c.status}`);
+                        return (
+                          <span
+                            key={ci}
+                            style={{
+                              padding: '2px 8px',
+                              borderRadius: 'var(--radius-sm)',
+                              fontFamily: 'var(--font-mono)',
+                              background: badC ? 'var(--status-danger-bg)' : 'var(--bg-surface-hover)',
+                              color: badC ? 'var(--status-danger)' : 'var(--text-primary)',
+                              border: `1px solid ${badC ? 'var(--status-danger)' : 'var(--border-default)'}`,
+                            }}
+                          >
+                            🐳 {c.name} ({c.status || c.state})
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
       )}
 
       {/* ==================== РЕЖИМ 1: КАРТА СТРУКТУРЫ ==================== */}
@@ -2575,70 +2825,10 @@ const DataExplorerPanel = ({ onOpenVMDetail, onOpenExternalAgents }) => {
 
                 {/* 5. ВКЛАДКА: СЛУЖБЫ И ПРОЦЕССЫ */}
                 {inspectorTab === 'services' && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                    <div>
-                      <div style={{ fontSize: '0.76rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: '8px' }}>
-                        Активные системные службы ({(selectedNode.guest_snapshot?.services || []).length})
-                      </div>
-                      {(selectedNode.guest_snapshot?.services || []).length === 0 ? (
-                        <div className="text-muted" style={{ fontSize: '0.8rem' }}>Данные о службах ещё не собраны.</div>
-                      ) : (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '6px' }}>
-                          {selectedNode.guest_snapshot.services.map((s, si) => (
-                            <div
-                              key={si}
-                              style={{
-                                padding: '7px 10px',
-                                background: 'var(--bg-surface-hover)',
-                                border: '1px solid var(--border-subtle)',
-                                borderRadius: 'var(--radius-sm)',
-                                fontSize: '0.77rem',
-                              }}
-                            >
-                              <div style={{ fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--text-heading)' }}>
-                                {s.name}
-                              </div>
-                              <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {s.display_name || s.description || s.status}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div>
-                      <div style={{ fontSize: '0.76rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: '8px' }}>
-                        Топ активных процессов ({(selectedNode.guest_snapshot?.processes || []).length})
-                      </div>
-                      {(selectedNode.guest_snapshot?.processes || []).length === 0 ? (
-                        <div className="text-muted" style={{ fontSize: '0.8rem' }}>Список процессов пуст.</div>
-                      ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.76rem', fontFamily: 'var(--font-mono)' }}>
-                          {selectedNode.guest_snapshot.processes.map((pr, pri) => (
-                            <div
-                              key={pri}
-                              style={{
-                                padding: '6px 10px',
-                                background: 'var(--bg-surface-hover)',
-                                borderRadius: 'var(--radius-sm)',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                gap: '10px',
-                              }}
-                            >
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                [{pr.pid}] <strong>{pr.name || pr.command}</strong>
-                              </span>
-                              <span style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
-                                {pr.mem_mb !== undefined ? `${pr.mem_mb} МБ` : `${pr.cpu}% CPU · ${pr.mem_pct}% RAM`}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <NodeServicesHealthSection
+                    node={selectedNode}
+                    onRequestProbe={(nk) => runLiveCollect(nk, false)}
+                  />
                 )}
 
                 {/* 6. ВКЛАДКА: ДОСТУП АГЕНТА СБОРА ДАННЫХ */}

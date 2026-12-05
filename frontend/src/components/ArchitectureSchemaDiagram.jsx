@@ -13,6 +13,10 @@ import {
   CheckCircle2,
   Activity,
   RefreshCw,
+  Search,
+  Copy,
+  Check,
+  Clock,
 } from 'lucide-react';
 
 const LAYER_LABELS = {
@@ -88,6 +92,299 @@ function SchemaVerticalDrop({ height = 22, color = 'var(--accent-primary)', dash
  * Отрисовывает наглядный инженерный блок-чертёж ОДНОГО узла (ВМ или внешнего ПК/сервера):
  * Железо -> ОС -> Внутренняя схема Hyper-V (vSwitch -> Вложенные ВМ -> VHDX/IP) / Docker / Proxmox -> Диски -> Сеть -> Блок ошибок.
  */
+export function NodeServicesHealthSection({ node, onRequestProbe }) {
+  const [filter, setFilter] = useState('all'); // 'all' | 'failed' | 'key' | 'procs'
+  const [query, setQuery] = useState('');
+  const [copiedFix, setCopiedFix] = useState('');
+
+  const snap = node?.guest_snapshot || {};
+  const services = asArr(snap.services);
+  const processes = asArr(snap.processes);
+  const containers = asArr(snap.docker_containers);
+  const ports = asArr(snap.listening_ports);
+
+  const failedServices = services.filter((s) => s.is_healthy === false || ['failed', 'stopped', 'dead', 'crashed', 'error'].includes(String(s.status || '').toLowerCase()));
+  const keyServices = services.filter((s) => s.is_key_service || asArr(s.ports).length > 0 || s.is_healthy === false);
+  const failedContainers = containers.filter((c) => /exited \([1-9]|dead|restarting/i.test(`${c.state} ${c.status}`));
+
+  const q = query.trim().toLowerCase();
+  const visibleServices = services.filter((sv) => {
+    const isBad = sv.is_healthy === false || ['failed', 'stopped', 'dead', 'crashed', 'error'].includes(String(sv.status || '').toLowerCase());
+    if (filter === 'failed' && !isBad) return false;
+    if (filter === 'key' && !(isBad || sv.is_key_service || asArr(sv.ports).length > 0)) return false;
+    if (!q) return true;
+    const hay = `${sv.name || ''} ${sv.display_name || ''} ${sv.description || ''} ${sv.category || ''} ${asArr(sv.ports).join(' ')}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const copyFix = (cmd, key) => {
+    if (!cmd) return;
+    navigator.clipboard?.writeText(cmd);
+    setCopiedFix(key);
+    setTimeout(() => setCopiedFix(''), 1800);
+  };
+
+  if (!node?.guest_snapshot) {
+    return (
+      <div
+        className="glass-card"
+        style={{
+          padding: '24px 20px',
+          textAlign: 'center',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '10px',
+        }}
+      >
+        <Activity size={32} style={{ color: 'var(--text-muted)' }} />
+        <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-heading)' }}>
+          Внутренние службы и процессы для «{node?.name}» ещё не собраны
+        </div>
+        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', maxWidth: '520px' }}>
+          Сейчас известны только внешние параметры ВМ. Нажмите кнопку опроса ниже или запустите агент-скрипт внутри гостевой ОС, чтобы увидеть все работающие сервисы, порты и сбои.
+        </div>
+        {onRequestProbe && (
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => onRequestProbe(node.node_key)}>
+            <RefreshCw size={14} /> Собрать сервисы и диагностику сейчас
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {/* Верхняя сводка здоровья сервисов и контейнеров */}
+      <div
+        style={{
+          padding: '12px 16px',
+          borderRadius: 'var(--radius-sm)',
+          background: failedServices.length > 0 || failedContainers.length > 0 ? 'var(--status-danger-bg)' : 'var(--status-success-bg)',
+          border: `1.5px solid ${failedServices.length > 0 || failedContainers.length > 0 ? 'var(--status-danger)' : 'var(--status-success)'}`,
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {failedServices.length > 0 || failedContainers.length > 0 ? (
+            <AlertTriangle size={20} style={{ color: 'var(--status-danger)', flexShrink: 0 }} />
+          ) : (
+            <CheckCircle2 size={20} style={{ color: 'var(--status-success)', flexShrink: 0 }} />
+          )}
+          <div>
+            <div style={{ fontWeight: 800, fontSize: '0.9rem', color: 'var(--text-heading)' }}>
+              {failedServices.length > 0 || failedContainers.length > 0
+                ? `Обнаружены сбои сервисов: служб с ошибкой — ${failedServices.length}${failedContainers.length > 0 ? `, упавших контейнеров — ${failedContainers.length}` : ''}`
+                : `Все проверенные службы работают штатно — сбоев сервисов не обнаружено`}
+            </div>
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+              Работает служб: <strong>{services.length - failedServices.length}</strong> · Ключевых и сетевых: <strong>{keyServices.length}</strong> · Слушающих портов: <strong>{ports.length}</strong>
+              {containers.length > 0 ? ` · Контейнеров: ${containers.length}` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Фильтры и поиск по службам */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+          {[
+            { id: 'all', label: `Все службы (${services.length})` },
+            { id: 'failed', label: `Ошибки / остановлены (${failedServices.length})` },
+            { id: 'key', label: `Ключевые и с портами (${keyServices.length})` },
+            { id: 'procs', label: `Процессы в ОЗУ (${processes.length})` },
+          ].map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={filter === f.id ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+              onClick={() => setFilter(f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {filter !== 'procs' && (
+          <div style={{ position: 'relative', minWidth: '220px', flex: '1 1 240px', maxWidth: '340px' }}>
+            <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+            <input
+              type="text"
+              className="form-control"
+              style={{ paddingLeft: '32px', height: '32px', fontSize: '0.79rem' }}
+              placeholder="Поиск службы, роли или порта (80, 5432)..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+        )}
+      </div>
+
+      {filter === 'procs' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontFamily: 'var(--font-mono)', fontSize: '0.77rem' }}>
+          {processes.length === 0 ? (
+            <div className="text-muted">Список процессов пуст.</div>
+          ) : (
+            processes.map((pr, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: '8px 12px',
+                  background: 'var(--bg-surface-hover)',
+                  border: '1px solid var(--border-default)',
+                  borderRadius: 'var(--radius-sm)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <div>
+                  <span className="text-muted">PID {pr.pid} · </span>
+                  <strong style={{ color: 'var(--text-heading)' }}>{pr.name || pr.command}</strong>
+                  {pr.user && <span className="text-muted"> ({pr.user})</span>}
+                </div>
+                <div style={{ display: 'flex', gap: '10px', color: 'var(--text-secondary)' }}>
+                  {pr.cpu && <span>CPU: <strong>{pr.cpu}</strong></span>}
+                  <span>RAM: <strong style={{ color: 'var(--accent-primary)' }}>{pr.mem_mb != null ? `${pr.mem_mb} МБ` : `${pr.mem_pct || 0}%`}</strong></span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '8px' }}>
+          {visibleServices.length === 0 ? (
+            <div className="text-muted" style={{ fontSize: '0.82rem', padding: '12px 4px' }}>
+              {filter === 'failed'
+                ? 'Ни одной упавшей или аварийно остановленной службы не обнаружено.'
+                : 'Службы по заданному фильтру не найдены.'}
+            </div>
+          ) : (
+            visibleServices.map((sv, idx) => {
+              const isBad = sv.is_healthy === false || ['failed', 'stopped', 'dead', 'crashed', 'error'].includes(String(sv.status || '').toLowerCase());
+              const svPorts = asArr(sv.ports);
+              return (
+                <div
+                  key={`${sv.name}-${idx}`}
+                  style={{
+                    padding: '10px 12px',
+                    background: isBad ? 'rgba(239, 68, 68, 0.06)' : 'var(--bg-surface-hover)',
+                    border: `1px solid ${isBad ? 'var(--status-danger)' : 'var(--border-default)'}`,
+                    borderLeft: `3px solid ${isBad ? 'var(--status-danger)' : sv.is_key_service ? 'var(--status-success)' : 'var(--border-hover)'}`,
+                    borderRadius: 'var(--radius-sm)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '5px',
+                    fontSize: '0.77rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, color: 'var(--text-heading)', wordBreak: 'break-word' }}>
+                        {sv.display_name || sv.name}
+                      </div>
+                      <div style={{ fontSize: '0.71rem', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                        Служба: {sv.name}{sv.pid ? ` · PID ${sv.pid}` : ''}{sv.start_type ? ` · ${sv.start_type}` : ''}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        padding: '2px 7px',
+                        borderRadius: 'var(--radius-sm)',
+                        fontSize: '0.69rem',
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap',
+                        background: isBad ? 'var(--status-danger)' : 'var(--status-success-bg)',
+                        color: isBad ? '#fff' : 'var(--status-success)',
+                      }}
+                    >
+                      {isBad ? '✕ Сбой / Стоп' : '● Работает'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+                    {sv.category && (
+                      <span
+                        style={{
+                          fontSize: '0.68rem',
+                          padding: '1px 6px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--bg-surface)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {sv.category}
+                      </span>
+                    )}
+                    {svPorts.map((pt) => (
+                      <span
+                        key={pt}
+                        style={{
+                          fontSize: '0.69rem',
+                          fontFamily: 'var(--font-mono)',
+                          fontWeight: 700,
+                          padding: '1px 6px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--accent-primary-light)',
+                          color: 'var(--accent-primary)',
+                        }}
+                      >
+                        порт :{pt}
+                      </span>
+                    ))}
+                    {sv.mem_mb != null && sv.mem_mb > 0 && (
+                      <span style={{ fontSize: '0.69rem', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', marginLeft: 'auto' }}>
+                        {sv.mem_mb} МБ RAM
+                      </span>
+                    )}
+                  </div>
+
+                  {isBad && (
+                    <div
+                      style={{
+                        marginTop: '3px',
+                        padding: '6px 8px',
+                        background: 'var(--bg-surface)',
+                        borderRadius: 'var(--radius-sm)',
+                        fontSize: '0.72rem',
+                        color: 'var(--status-danger)',
+                      }}
+                    >
+                      <div>{sv.error || 'Служба остановлена или завершилась с ошибкой'}</div>
+                      {sv.fix_hint && (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginTop: '4px', color: 'var(--text-primary)', fontFamily: 'var(--font-mono)' }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            Запуск: {sv.fix_hint}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-icon"
+                            title="Скопировать команду запуска"
+                            onClick={() => copyFix(sv.fix_hint, sv.name)}
+                          >
+                            {copiedFix === sv.name ? <Check size={12} color="var(--status-success)" /> : <Copy size={12} />}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SingleNodeSchematicCard({
   node,
   onSelectNode,
@@ -95,6 +392,7 @@ export function SingleNodeSchematicCard({
   probing = false,
   expanded = false,
 }) {
+  const [showAllServices, setShowAllServices] = useState(false);
   const snap = node.guest_snapshot || {};
   const osInfo = snap.os_info || {};
   const hv = snap.hyperv || {};
@@ -253,16 +551,49 @@ export function SingleNodeSchematicCard({
             </span>
           ) : null}
 
-          {onProbeNode && node.source !== 'agent' && (
+          {node.source === 'agent' && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '2px 7px',
+                borderRadius: 'var(--radius-sm)',
+                background: node.agent_loop_seconds > 0 ? 'var(--accent-primary-light)' : 'var(--bg-surface)',
+                border: '1px solid var(--border-default)',
+                color: node.agent_loop_seconds > 0 ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                fontSize: '0.69rem',
+                fontFamily: 'var(--font-mono)',
+                fontWeight: 600,
+              }}
+              title={
+                node.agent_loop_seconds > 0
+                  ? `Скрипт на удалённом ПК присылает обновления каждые ${node.agent_loop_seconds} сек`
+                  : 'Скрипт был запущен разово (без фонового цикла обновления)'
+              }
+            >
+              <Clock size={12} />
+              {node.refresh_pending
+                ? 'ждём свежий отчёт...'
+                : node.agent_mode === 'service'
+                ? `служба ${node.agent_loop_seconds || 30}с`
+                : node.agent_loop_seconds > 0
+                ? `авто ${node.agent_loop_seconds}с`
+                : 'разовый'}
+            </span>
+          )}
+
+          {onProbeNode && (
             <button
               type="button"
               className="btn btn-secondary"
-              style={{ padding: '3px 7px', fontSize: '0.72rem' }}
+              style={{ padding: '3px 8px', fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               onClick={() => onProbeNode(node.node_key)}
               disabled={probing}
-              title="Опросить узел"
+              title={node.source === 'agent' ? 'Запросить внеочередной сбор данных с этого ПК' : 'Опросить узел сейчас'}
             >
-              <RefreshCw size={12} className={probing ? 'spin' : ''} />
+              <RefreshCw size={12} className={probing || node.refresh_pending ? 'spin' : ''} />
+              {expanded ? 'Обновить' : ''}
             </button>
           )}
           {onSelectNode && (
@@ -272,10 +603,54 @@ export function SingleNodeSchematicCard({
               style={{ padding: '3px 9px', fontSize: '0.72rem' }}
               onClick={() => onSelectNode(node)}
             >
-              Инспектор →
+              Подробнее →
             </button>
           )}
         </div>
+      </div>
+
+      {/* Краткая понятная полоска «Что это за машина и как работают её сервисы» */}
+      <div
+        style={{
+          padding: '7px 12px',
+          background: 'var(--bg-surface-hover)',
+          borderBottom: '1px solid var(--border-subtle)',
+          fontSize: '0.73rem',
+          color: 'var(--text-secondary)',
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '8px',
+        }}
+      >
+        <span>
+          <strong style={{ color: 'var(--text-heading)' }}>Назначение: </strong>
+          {domSvcs.is_domain_controller
+            ? `Контроллер домена AD (${domSvcs.domain_name || osInfo.domain || 'DC'})`
+            : hv.enabled
+            ? `Сервер виртуализации Hyper-V (ВМ: ${asArr(hv.vms).length})`
+            : pve.enabled
+            ? `Гипервизор Proxmox VE`
+            : roles.length > 0
+            ? roles.slice(0, 3).map((r) => r.display_name || r.name).join(', ')
+            : osInfo.domain_role || osInfo.os_name || `Узел ${(node.os_type || 'OS').toUpperCase()}`}
+        </span>
+        {node.guest_snapshot ? (
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.71rem' }}>
+            Служб: <strong style={{ color: 'var(--status-success)' }}>{services.filter((s) => s.is_healthy !== false).length} ок</strong>
+            {services.some((s) => s.is_healthy === false) ? (
+              <strong style={{ color: 'var(--status-danger)' }}> · {services.filter((s) => s.is_healthy === false).length} сбой</strong>
+            ) : (
+              <span> · сбоев служб: 0</span>
+            )}
+            {' · '}Портов: <strong>{ports.length}</strong>
+          </span>
+        ) : (
+          <span style={{ color: 'var(--status-warning)', fontWeight: 600 }}>
+            Внутренние службы ещё не опрошены — нажмите «Обновить»
+          </span>
+        )}
       </div>
 
       {/* Тело блок-схемы с вертикальной шиной архитектуры */}
@@ -1018,58 +1393,174 @@ export function SingleNodeSchematicCard({
           </div>
         </div>
 
-        {/* УРОВЕНЬ 6: АКТИВНЫЕ СЛУЖБЫ ОС И ТОП ПРОЦЕССОВ */}
-        {(services.length > 0 || processes.length > 0) && (
+        {/* УРОВЕНЬ 6: ВНУТРЕННИЕ СЕРВИСЫ, СЛУЖБЫ, ИХ СОСТОЯНИЕ И ОШИБКИ */}
+        {(services.length > 0 || processes.length > 0 || !node.guest_snapshot) && (
           <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '16px', flexShrink: 0 }}>
-              <SchemaPortDot color={issueLayers.has('services') ? 'var(--status-danger)' : 'var(--accent-secondary)'} />
+              <SchemaPortDot
+                color={
+                  issueLayers.has('services') || services.some((s) => s.is_healthy === false)
+                    ? 'var(--status-danger)'
+                    : 'var(--accent-secondary)'
+                }
+              />
               {hasErrors && <div style={{ width: '2px', flex: 1, background: 'var(--status-danger)', minHeight: '10px' }} />}
             </div>
             <div
               style={{
                 flex: 1,
                 marginBottom: hasErrors ? '8px' : 0,
-                padding: '8px 10px',
-                background: layerBg('services'),
-                border: layerBorder('services'),
+                padding: '9px 10px',
+                background:
+                  issueLayers.has('services') || services.some((s) => s.is_healthy === false)
+                    ? 'rgba(239, 68, 68, 0.06)'
+                    : 'var(--bg-surface)',
+                border:
+                  issueLayers.has('services') || services.some((s) => s.is_healthy === false)
+                    ? '1.5px solid var(--status-danger)'
+                    : '1px solid var(--border-default)',
                 borderRadius: 'var(--radius-sm)',
                 fontSize: '0.73rem',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '5px',
+                gap: '6px',
               }}
             >
               <div style={{ fontWeight: 700, color: 'var(--text-heading)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                   <Activity size={14} style={{ color: 'var(--accent-secondary)' }} />
-                  Системные службы ({services.length}) и активные процессы ({processes.length})
+                  Внутренние сервисы и службы ({services.length})
                 </span>
-              </div>
-              {services.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', fontFamily: 'var(--font-mono)', fontSize: '0.68rem' }}>
-                  {services.slice(0, expanded ? 22 : 7).map((sv, svi) => (
+                {node.guest_snapshot && (
+                  services.some((s) => s.is_healthy === false) ? (
                     <span
-                      key={`sv-${svi}`}
-                      title={sv.display_name || sv.description || sv.name}
                       style={{
-                        padding: '1px 6px',
-                        background: 'var(--bg-surface-hover)',
-                        border: '1px solid var(--border-subtle)',
+                        padding: '1px 7px',
                         borderRadius: 'var(--radius-sm)',
-                        color: 'var(--text-primary)',
+                        background: 'var(--status-danger)',
+                        color: '#fff',
+                        fontSize: '0.68rem',
+                        fontWeight: 700,
                       }}
                     >
-                      ⚙ {sv.name}
+                      ⚠ Сбой служб: {services.filter((s) => s.is_healthy === false).length}
                     </span>
-                  ))}
-                  {!expanded && services.length > 7 && (
-                    <span className="text-muted">+{services.length - 7}</span>
+                  ) : (
+                    <span
+                      style={{
+                        padding: '1px 7px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--status-success-bg)',
+                        color: 'var(--status-success)',
+                        fontSize: '0.68rem',
+                        fontWeight: 700,
+                      }}
+                    >
+                      ✔ Все службы работают (ошибок нет)
+                    </span>
+                  )
+                )}
+              </div>
+
+              {!node.guest_snapshot && (
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                  Чтобы увидеть, какие сервисы (веб, БД, AD, Docker, системные службы) запущены внутри этой машины и есть ли у них ошибки, нажмите «Обновить» или укажите пароль гостевой ОС в «Подробнее →».
+                </div>
+              )}
+
+              {/* Упавшие или остановленные службы — сразу наглядно красным списком */}
+              {services.filter((s) => s.is_healthy === false).map((badSv, bsi) => (
+                <div
+                  key={`bad-sv-${bsi}`}
+                  style={{
+                    padding: '6px 8px',
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--status-danger)',
+                    borderLeft: '3px solid var(--status-danger)',
+                    borderRadius: 'var(--radius-sm)',
+                    fontSize: '0.71rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+                    <strong style={{ color: 'var(--status-danger)' }}>
+                      ✕ {badSv.display_name || badSv.name} <span className="text-muted">({badSv.name})</span>
+                    </strong>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.67rem', color: 'var(--status-danger)', fontWeight: 700 }}>
+                      НЕ РАБОТАЕТ
+                    </span>
+                  </div>
+                  {badSv.error && <div style={{ color: 'var(--text-secondary)', marginTop: '2px' }}>{badSv.error}</div>}
+                  {badSv.fix_hint && (
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--accent-primary)', marginTop: '2px' }}>
+                      Команда запуска: {badSv.fix_hint}
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              {/* Работающие службы с человеческими названиями и портами */}
+              {services.filter((s) => s.is_healthy !== false).length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', fontSize: '0.69rem' }}>
+                  {services
+                    .filter((s) => s.is_healthy !== false)
+                    .slice(0, showAllServices ? 80 : (expanded ? 18 : 8))
+                    .map((sv, svi) => {
+                      const svPorts = asArr(sv.ports);
+                      const isKey = sv.is_key_service || svPorts.length > 0;
+                      return (
+                        <span
+                          key={`sv-${svi}`}
+                          title={`${sv.display_name || sv.name} (${sv.name})${sv.category ? ` · ${sv.category}` : ''}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '2px 7px',
+                            background: isKey ? 'var(--bg-surface-hover)' : 'var(--bg-surface)',
+                            border: `1px solid ${isKey ? 'var(--border-default)' : 'var(--border-subtle)'}`,
+                            borderRadius: 'var(--radius-sm)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <span style={{ color: 'var(--status-success)', fontSize: '0.66rem' }}>●</span>
+                          <strong style={{ fontWeight: isKey ? 700 : 500 }}>
+                            {sv.display_name && sv.display_name.length <= 28 ? sv.display_name : sv.name}
+                          </strong>
+                          {svPorts.length > 0 && (
+                            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)', fontWeight: 700 }}>
+                              :{svPorts.join(',:')}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  {services.filter((s) => s.is_healthy !== false).length > (expanded ? 18 : 8) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllServices((v) => !v)}
+                      style={{
+                        padding: '2px 8px',
+                        fontSize: '0.69rem',
+                        fontWeight: 700,
+                        color: 'var(--accent-primary)',
+                        background: 'var(--accent-primary-light)',
+                        border: '1px solid var(--accent-primary)',
+                        borderRadius: 'var(--radius-sm)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {showAllServices
+                        ? 'Свернуть ▲'
+                        : `Показать все ${services.filter((s) => s.is_healthy !== false).length} служб ▼`}
+                    </button>
                   )}
                 </div>
               )}
+
               {processes.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                  {processes.slice(0, expanded ? 12 : 4).map((pr, pri) => (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--text-secondary)', paddingTop: '2px', borderTop: '1px dashed var(--border-subtle)' }}>
+                  <span className="text-muted">Активные процессы в памяти:</span>
+                  {processes.slice(0, expanded ? 10 : 4).map((pr, pri) => (
                     <span
                       key={`pr-${pri}`}
                       style={{

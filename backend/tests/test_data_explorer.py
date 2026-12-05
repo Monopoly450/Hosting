@@ -981,5 +981,94 @@ def test_ad_domain_controller_agent_report_and_ps51_scalar_normalization(explore
     assert snap["domain_services"]["dns_zones"][0]["name"] == "karimov.local"
     assert snap["domain_services"]["computers"][0]["name"] == "BUH-PC01"
     assert any(l["kind"] == "ad" for l in node["architecture_layers"])
+    # Проверяем привязку порта 389 к службе NTDS
+    assert snap["services"][0]["name"] == "NTDS"
+    assert 389 in snap["services"][0]["ports"]
+
+
+def test_services_port_enrichment_failed_units_and_agent_live_refresh(explorer_db, monkeypatch, tmp_path):
+    """Проверяет:
+    1) Связку служб с портами/памятью и подъём упавших служб наверх со сводкой services_summary;
+    2) Генерацию скриптов в режиме автообновления (loop=30) и фоновой службы (service=1);
+    3) Механизм «Обновить сейчас» (/agent/refresh -> /agent/poll -> сброс флага после отчёта).
+    """
+    from app.services import data_explorer as de_svc
+    from app.services.data_explorer import ensure_agent_token, ingest_agent_report, parse_linux_collector_output
+
+    monkeypatch.setattr(explorer_db, "close", lambda: None)
+    monkeypatch.setattr(data_explorer_api, "SessionLocal", lambda: explorer_db)
+    monkeypatch.setattr(de_svc, "_AGENT_REFRESH_STATE_FILE", str(tmp_path / "agent-refresh.json"))
+    de_svc._agent_refresh_mem.clear()
+
+    admin = User(username="admin", password_hash="h", role="admin")
+    explorer_db.add(admin)
+    explorer_db.commit()
+
+    tok = ensure_agent_token(explorer_db, admin.id)
+    fake_req = Request({"type": "http", "method": "GET", "path": "/api/data-explorer", "headers": [(b"host", b"home.merch-tu.ru")]})
+
+    # 1. Проверяем скрипт фоновой службы для Windows (чистый ASCII + ByteBurners-Hosting-Agent) и Linux (systemd)
+    ps1_svc = data_explorer_api.download_windows_agent_script(
+        fake_req, token=tok, loop=30, service=1, vm_name="", label="Office-DC", base_url="", download=0
+    ).body.decode("utf-8")
+    assert all(ord(ch) < 128 for ch in ps1_svc)
+    decoded_ps1 = base64.b64decode("".join(re.findall(r"'([A-Za-z0-9+/=]+)'", ps1_svc))).decode("utf-8")
+    assert "ByteBurners-Hosting-Agent" in decoded_ps1
+    assert "/api/data-explorer/agent/poll" in decoded_ps1
+
+    sh_svc = data_explorer_api.download_linux_agent_script(
+        fake_req, token=tok, loop=30, service=1, vm_name="", label="Prod-Web", base_url="", download=0
+    ).body.decode("utf-8")
+    assert "byteburners-agent.service" in sh_svc
+    assert "/api/data-explorer/agent/poll" in sh_svc
+
+    # 2. Проверяем разбор Linux слепка с упавшим сервисом, портами и шлюзом
+    raw_linux = (
+        SAMPLE_UBUNTU_OUTPUT.replace(
+            "net1|up|52:54:00:ab:cd:02",
+            "net1|up|52:54:00:ab:cd:02\n---ROUTES---\nDEFROUTE|default via 172.20.0.1 dev eth0 proto static\nDNS|8.8.8.8",
+        )
+        + "\n===SECTION:DIAG===\nMACHINE_ID|prod-web-42\nAGENT_META|30|service\n"
+        + "FAILED_UNIT|redis-server.service loaded failed failed Advanced key-value store\n"
+    )
+    snap = de_svc.normalize_guest_snapshot(parse_linux_collector_output(raw_linux))
+    assert snap["services_summary"]["failed"] == 1
+    assert snap["services_summary"]["with_ports"] >= 2
+    assert snap["services"][0]["name"] == "redis-server"
+    assert snap["services"][0]["is_healthy"] is False
+    nginx_sv = next(s for s in snap["services"] if s["name"] == "nginx")
+    pg_sv = next(s for s in snap["services"] if s["name"] == "postgresql")
+    assert 80 in nginx_sv["ports"]
+    assert 5432 in pg_sv["ports"]
+    eth0_ifc = next(i for i in snap["guest_interfaces"] if i["name"] == "eth0")
+    assert eth0_ifc["gateways"] == ["172.20.0.1"]
+    assert "8.8.8.8" in eth0_ifc["dns_servers"]
+
+    # 3. Отправляем отчёт, затем нажимаем «Обновить сейчас» и проверяем /agent/poll
+    ing = ingest_agent_report(explorer_db, token_str=tok, snapshot=snap, client_ip="10.10.0.42", label="Prod-Web")
+    node_key = ing["node_key"]
+
+    poll0 = data_explorer_api.poll_agent_refresh_endpoint(fake_req, token=tok, machine_id="prod-web-42")
+    assert poll0["refresh_now"] is False
+
+    ref_res = data_explorer_api.request_remote_agent_refresh_endpoint(
+        fake_req, data_explorer_api.CollectRequest(node_key=node_key), current_user=admin
+    )
+    assert node_key in ref_res["flagged_nodes"]
+
+    poll1 = data_explorer_api.poll_agent_refresh_endpoint(fake_req, token=tok, machine_id="prod-web-42")
+    assert poll1["refresh_now"] is True
+
+    # Как только агент прислал свежий слепок — флаг внеочередного опроса сбрасывается
+    ingest_agent_report(explorer_db, token_str=tok, snapshot=snap, client_ip="10.10.0.42", label="Prod-Web")
+    poll2 = data_explorer_api.poll_agent_refresh_endpoint(fake_req, token=tok, machine_id="prod-web-42")
+    assert poll2["refresh_now"] is False
+
+    overview = data_explorer_api.get_data_explorer_overview(fake_req, live=False, current_user=admin)
+    assert overview["summary"]["failed_services"] == 1
+    pw_node = next(n for n in overview["nodes"] if n["node_key"] == node_key)
+    assert pw_node["agent_loop_seconds"] == 30
+    assert pw_node["agent_mode"] == "service"
+
 
 
