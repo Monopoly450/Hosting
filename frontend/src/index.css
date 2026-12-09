@@ -1587,7 +1587,13 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   gap: 8px;
   cursor: pointer;
   text-align: left;
-  border-radius: 0 !important;
+  border-radius: var(--radius-md);
+}
+.custom-select-trigger.is-open:not(.is-open-upward) {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+.custom-select-trigger.is-open.is-open-upward {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
 .custom-select-trigger:focus {
   box-shadow: none !important;
@@ -1606,9 +1612,10 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
   list-style: none;
   background: var(--bg-surface);
   border: 1px solid var(--accent-primary);
-  border-radius: 0 !important;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16);
   max-height: 248px;
+  overflow-x: hidden;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
@@ -1620,6 +1627,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.18); box-sh
 .custom-select-options.open-upward {
   top: auto;
   bottom: calc(100% - 1px);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   transform-origin: bottom center;
 }
 .custom-select-option {

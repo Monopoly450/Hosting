@@ -278,6 +278,9 @@ export function mountHelpDesk(
       const selectRoot = rootScope.querySelector<HTMLElement>(
         `[data-hd-select-root="${openSelectId}"]`
       );
+      const triggerEl = selectRoot?.querySelector<HTMLElement>(
+        '.custom-select-trigger'
+      );
       const optionsEl = selectRoot?.querySelector<HTMLElement>(
         '.custom-select-options'
       );
@@ -296,8 +299,10 @@ export function mountHelpDesk(
 
       if (spaceBelow < 220 && spaceAbove > spaceBelow && spaceAbove > 150) {
         optionsEl.classList.add('open-upward');
+        triggerEl?.classList.add('is-open-upward');
       } else {
         optionsEl.classList.remove('open-upward');
+        triggerEl?.classList.remove('is-open-upward');
         if (scrollParent && spaceBelow < 220) {
           optionsEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
