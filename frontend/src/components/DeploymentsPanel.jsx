@@ -105,7 +105,7 @@ function getDeploymentPipelineProgress(d, isRedeploying = false, powerLoading = 
     return null;
 }
 
-export default function DeploymentsPanel() {
+export default function DeploymentsPanel({ focusTarget, onFocusConsumed }) {
     const [deps, setDeps] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -333,6 +333,18 @@ export default function DeploymentsPanel() {
         const timer = setInterval(() => fetchMetrics(selectedDep, true), 5000);
         return () => clearInterval(timer);
     }, [selectedDep?.id, selectedDep?.vm_name, consoleTab]);
+
+    useEffect(() => {
+        if (loading || !focusTarget || focusTarget.kind !== 'deployment') return;
+        const found = deps.find(d =>
+            (focusTarget.rawId && Number(d.id) === Number(focusTarget.rawId)) ||
+            d.name === focusTarget.name
+        );
+        if (found) {
+            openConsole(found, 'overview');
+        }
+        if (onFocusConsumed) onFocusConsumed();
+    }, [loading, deps, focusTarget?.ts]);
 
     const openConsole = (dep, initialTab = 'overview') => {
         setSelectedDep(dep);

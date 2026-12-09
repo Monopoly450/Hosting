@@ -1,4 +1,8 @@
-import { STATUS_META, formatResourceSummary } from './domain/metadata.ts';
+import {
+  STATUS_META,
+  formatResourceLiveSublabel,
+  formatResourceSummary,
+} from './domain/metadata.ts';
 import { computeTicketsSignature } from './domain/realtime.ts';
 import { normalizeUnknownError } from './services/errors.ts';
 import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
@@ -16,7 +20,11 @@ import {
   renderClientMessagesStreamOnlyHtml,
 } from './ui/clientSupportView.ts';
 import { renderCustomSelectHtml } from './ui/customSelect.ts';
-import { escapeHtml, statusBadgeClass } from './ui/dom.ts';
+import {
+  escapeHtml,
+  resourceKindIcon,
+  statusBadgeClass,
+} from './ui/dom.ts';
 import { iconSvg } from './ui/icons.ts';
 import './ui/styles.css';
 
@@ -81,6 +89,7 @@ export function mountFloatingSupportChat(
   let reopenMode = false;
   let reopenReasonDraft = '';
   let ratingDraft = 5;
+  let confirmDelete = false;
 
   // Черновики создания вопроса внутри виджета
   let createResourceIdx = 0;
@@ -130,17 +139,45 @@ export function mountFloatingSupportChat(
         const titleErr = findErr('title');
         const descErr = findErr('description');
         const resErr = findErr('resource');
+        const liveQuickServices = resources
+          .map((res, idx) => ({ res, idx }))
+          .filter(({ res }) => res.kind !== 'general' && res.kind !== 'quota')
+          .slice(0, 4);
 
         windowBodyHtml = `
           <form id="hd-float-create-form" class="hd-float-create-body" novalidate>
             <div class="input-group" style="margin-bottom: 11px;">
-              <label class="input-label" style="font-size: 0.8rem;">С чем нужна помощь</label>
+              <label class="input-label" style="font-size: 0.8rem;">Привязать работающий сервис</label>
+              ${
+                liveQuickServices.length > 0
+                  ? `
+                    <div style="display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px;">
+                      ${liveQuickServices
+                        .map(
+                          ({ res, idx }) => `
+                            <button
+                              type="button"
+                              class="filter-chip ${createResourceIdx === idx ? 'active' : ''}"
+                              style="padding: 4px 8px; font-size: 0.73rem;"
+                              data-hd-float-pick-res="${idx}"
+                            >
+                              ${iconSvg(resourceKindIcon(res.kind), 12)}
+                              ${escapeHtml(res.name)}
+                            </button>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                  `
+                  : ''
+              }
               ${renderCustomSelectHtml({
                 id: 'float-resource',
                 value: String(createResourceIdx),
                 items: resources.map((r, i) => ({
                   value: String(i),
                   label: formatResourceSummary(r),
+                  sublabel: formatResourceLiveSublabel(r),
                 })),
                 openSelectId,
                 compact: true,
@@ -211,12 +248,26 @@ export function mountFloatingSupportChat(
       } else if (screen === 'chat' && currentTicket) {
         windowBodyHtml = `
           <div class="hd-float-context-strip">
-            <span style="font-weight: 600; color: var(--text-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            <span style="font-weight: 600; color: var(--text-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">
               ${escapeHtml(currentTicket.title)}
             </span>
-            <span class="${statusBadgeClass(currentTicket.status)}" style="font-size: 0.69rem; padding: 2px 7px;">
-              ${escapeHtml(friendlyClientStatusText(currentTicket.status))}
-            </span>
+            <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;">
+              ${
+                confirmDelete
+                  ? `
+                    <button type="button" class="btn btn-danger btn-sm" style="padding: 3px 8px; font-size: 0.72rem;" data-hd-float-action="confirm-delete" ${isBusy ? 'disabled' : ''}>Удалить</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding: 3px 7px; font-size: 0.72rem;" data-hd-float-action="cancel-delete">Отмена</button>
+                  `
+                  : `
+                    <span class="${statusBadgeClass(currentTicket.status)}" style="font-size: 0.69rem; padding: 2px 7px;">
+                      ${escapeHtml(friendlyClientStatusText(currentTicket.status))}
+                    </span>
+                    <button type="button" class="btn btn-danger btn-sm" style="padding: 3px 7px;" data-hd-float-action="ask-delete" title="Удалить обращение" ${isBusy ? 'disabled' : ''}>
+                      ${iconSvg('trash', 13)}
+                    </button>
+                  `
+              }
+            </div>
           </div>
           ${renderClientConversationBodyHtml({
             ticket: currentTicket,
@@ -447,6 +498,15 @@ export function mountFloatingSupportChat(
     const target = event.target;
     if (!(target instanceof Element)) return;
 
+    const quickPickBtn = target.closest<HTMLElement>('[data-hd-float-pick-res]');
+    if (quickPickBtn) {
+      createResourceIdx =
+        Number(quickPickBtn.getAttribute('data-hd-float-pick-res')) || 0;
+      openSelectId = null;
+      render();
+      return;
+    }
+
     const selectToggle = target.closest<HTMLElement>('[data-hd-select-toggle]');
     if (selectToggle) {
       const id = selectToggle.getAttribute('data-hd-select-toggle');
@@ -474,6 +534,7 @@ export function mountFloatingSupportChat(
       screen = 'chat';
       replyError = null;
       reopenMode = false;
+      confirmDelete = false;
       render();
       scrollFeedToBottom();
       return;
@@ -554,8 +615,36 @@ export function mountFloatingSupportChat(
       }
     } else if (floatAct === 'go-list') {
       screen = 'list';
+      confirmDelete = false;
       errorBanner = null;
       render();
+    } else if (floatAct === 'ask-delete') {
+      confirmDelete = true;
+      render();
+    } else if (floatAct === 'cancel-delete') {
+      confirmDelete = false;
+      render();
+    } else if (floatAct === 'confirm-delete') {
+      const currentTicket =
+        tickets.find((t) => t.id === activeTicketId) ?? null;
+      if (!currentTicket) return;
+      void (async (): Promise<void> => {
+        isBusy = true;
+        render();
+        try {
+          await gateway.deleteTicket(actor, currentTicket.id);
+          tickets = tickets.filter((t) => t.id !== currentTicket.id);
+          activeTicketId = null;
+          confirmDelete = false;
+          screen = 'list';
+          emitSync();
+        } catch (err: unknown) {
+          errorBanner = normalizeUnknownError(err).message;
+        } finally {
+          isBusy = false;
+          render();
+        }
+      })();
     } else if (floatAct === 'go-create') {
       screen = 'create';
       createTitle = '';
@@ -564,6 +653,17 @@ export function mountFloatingSupportChat(
       createErrors = [];
       errorBanner = null;
       render();
+      void gateway
+        .listAvailableResources(actor)
+        .then((resList) => {
+          if (resList.resources.length > 0) {
+            resources = resList.resources;
+            render();
+          }
+        })
+        .catch(() => {
+          // ignore silent resource refresh errors
+        });
     }
   };
 
@@ -748,7 +848,13 @@ export function mountFloatingSupportChat(
 
   // Живая синхронизация сообщений и статусов каждые 2 секунды (даже во время набора текста!)
   const pollId = window.setInterval(() => {
-    if (document.visibilityState === 'visible' && !isBusy && screen !== 'create') {
+    if (
+      document.visibilityState === 'visible' &&
+      !isBusy &&
+      screen !== 'create' &&
+      !confirmDelete &&
+      openSelectId === null
+    ) {
       void refreshTickets(true);
     }
   }, 2_000);

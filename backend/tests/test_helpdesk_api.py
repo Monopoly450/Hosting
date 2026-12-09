@@ -10,12 +10,19 @@ import app.api.helpdesk as helpdesk_module
 from app.core.auth import get_current_user
 from app.core.database import Base
 from app.models.models import (
+    AppDeployment,
+    Cluster,
     Domain,
+    ExternalAgentNode,
     HelpDeskMessage,
     HelpDeskTicket,
+    Project,
+    ProjectMember,
     User,
     UserBucket,
     UserDatabase,
+    UserMailbox,
+    UserVolume,
     VMTask,
 )
 
@@ -31,9 +38,16 @@ def _build_test_env():
         bind=engine,
         tables=[
             User.__table__,
+            Project.__table__,
+            ProjectMember.__table__,
+            Cluster.__table__,
             VMTask.__table__,
+            AppDeployment.__table__,
             UserDatabase.__table__,
             UserBucket.__table__,
+            UserVolume.__table__,
+            UserMailbox.__table__,
+            ExternalAgentNode.__table__,
             Domain.__table__,
             HelpDeskTicket.__table__,
             HelpDeskMessage.__table__,
@@ -50,10 +64,19 @@ def _build_test_env():
     db.refresh(anna)
     db.refresh(admin)
 
-    db.add(VMTask(name="ivan-ubuntu-01", os_type="ubuntu", cpu_cores=2, memory_gb=4, disk_gb=20, owner_id=ivan.id, status="Running"))
-    db.add(UserDatabase(db_name="ivan_pg", db_type="postgres", db_user="u", db_password="p", owner_id=ivan.id))
+    vm1 = VMTask(name="ivan-ubuntu-01", os_type="ubuntu", cpu_cores=2, memory_gb=4, disk_gb=20, owner_id=ivan.id, status="Running", static_ip="172.20.0.15")
+    db.add(vm1)
+    db.commit()
+    db.refresh(vm1)
+
+    db.add(AppDeployment(name="ivan-web-app", repo_url="https://github.com/example/app", stack="compose", app_port=3000, vm_id=vm1.id, vm_name=vm1.name, owner_id=ivan.id, status="Running"))
+    db.add(UserDatabase(db_name="ivan_pg", db_type="postgres", db_user="u", db_password="p", associated_vm_id=vm1.id, owner_id=ivan.id))
     db.add(UserBucket(bucket_name="ivan-s3", access_key="a", secret_key="s", purpose="user", owner_id=ivan.id))
-    db.add(Domain(domain="app.ivan.ru", target_type="vm", target_id=1, target_port=8080, owner_id=ivan.id, ssl_ok=True, ssl_status="active"))
+    db.add(UserVolume(name="ivan-lvm-data", size_gb=25, attached_vm_id=vm1.id, status="Attached", owner_id=ivan.id))
+    db.add(Cluster(name="ivan-l2-cluster", network_name="ivan-net", status="Active", owner_id=ivan.id))
+    db.add(UserMailbox(email="dev@ivan.ru", password_hash="h", quota_mb=500, owner_id=ivan.id))
+    db.add(ExternalAgentNode(machine_id="m-ivan-1", hostname="edge-ivan-01", display_name="Edge Server 01", ip_address="10.10.0.5", owner_id=ivan.id, status="Online"))
+    db.add(Domain(domain="app.ivan.ru", target_type="vm", target_id=vm1.id, target_port=8080, owner_id=ivan.id, ssl_ok=True, ssl_status="active"))
     db.commit()
     db.close()
 
@@ -71,11 +94,28 @@ def _build_test_env():
 def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
     client, state, users, orig_session = _build_test_env()
     try:
-        # 1. Клиент получает свои реальные ресурсы хостинга
+        # 1. Клиент получает все свои реальные работающие сервисы хостинга
         res = client.get("/api/helpdesk/resources")
         assert res.status_code == 200
-        kinds = {r["kind"] for r in res.json()["resources"]}
-        assert {"vm", "database", "s3", "domain", "quota", "general"}.issubset(kinds)
+        res_items = res.json()["resources"]
+        kinds = {r["kind"] for r in res_items}
+        assert {
+            "vm",
+            "deployment",
+            "database",
+            "s3",
+            "volume",
+            "cluster",
+            "domain",
+            "mail",
+            "external_server",
+            "quota",
+            "general",
+        }.issubset(kinds)
+        dep_item = next(r for r in res_items if r["kind"] == "deployment")
+        assert dep_item["name"] == "ivan-web-app"
+        assert dep_item["vmName"] == "ivan-ubuntu-01"
+        assert dep_item["rawId"] >= 1
 
         # 2. Администратор не создаёт новые клиентские тикеты (403 Forbidden)
         state["user"] = users["admin"]
@@ -207,5 +247,51 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
         tickets_resp = client.get("/api/helpdesk/tickets")
         assert "no-store" in tickets_resp.headers.get("cache-control", "")
         assert tickets_resp.json()["connected"] is True
+
+        # 12. Привязка/смена живого сервиса на обращении и проверка прав доступа
+        state["user"] = users["anna"]
+        assert client.patch(
+            f"/api/helpdesk/tickets/{ticket_id}/resource",
+            json={"resource": dep_item},
+        ).status_code == 403
+
+        state["user"] = users["ivan"]
+        relink_resp = client.patch(
+            f"/api/helpdesk/tickets/{ticket_id}/resource",
+            json={"resource": dep_item},
+        )
+        assert relink_resp.status_code == 200
+        assert relink_resp.json()["resource"]["kind"] == "deployment"
+        assert relink_resp.json()["resource"]["name"] == "ivan-web-app"
+
+        # 13. Удаление обращения: чужой клиент получает 403, автор удаляет своё, админ удаляет любое
+        state["user"] = users["anna"]
+        assert client.delete(f"/api/helpdesk/tickets/{ticket_id}").status_code == 403
+
+        state["user"] = users["ivan"]
+        del_own = client.delete(f"/api/helpdesk/tickets/{ticket_id}")
+        assert del_own.status_code == 200
+        assert del_own.json()["deleted"] is True
+        assert client.get("/api/helpdesk/tickets").json()["tickets"] == []
+
+        # Создаём тикет от Анны и удаляем его от имени администратора
+        state["user"] = users["anna"]
+        anna_created = client.post("/api/helpdesk/tickets", json={
+            "title": "Проверка удаления обращения администратором хостинга",
+            "description": "Тестовое обращение в очереди поддержки для проверки удаления.",
+            "category": "deployment_ci",
+            "priority": "normal",
+            "resource": {"kind": "general", "id": "general", "name": "Общий вопрос"},
+            "tagsRaw": "",
+        })
+        assert anna_created.status_code == 201
+        anna_tid = anna_created.json()["id"]
+
+        state["user"] = users["admin"]
+        del_by_admin = client.delete(f"/api/helpdesk/tickets/{anna_tid}")
+        assert del_by_admin.status_code == 200
+        assert del_by_admin.json()["deleted"] is True
+        assert client.get("/api/helpdesk/health").json()["ticketsCount"] == 0
+        assert client.get("/api/helpdesk/health").json()["messagesCount"] == 0
     finally:
         helpdesk_module.SessionLocal = orig_session

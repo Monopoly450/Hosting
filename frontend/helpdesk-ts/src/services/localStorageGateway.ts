@@ -15,6 +15,7 @@ import type {
   CreateTicketInput,
   HelpDeskActor,
   HelpDeskGateway,
+  HostingResourceRef,
   StatusTransitionEntry,
   SupportTicket,
   TicketMessage,
@@ -478,6 +479,66 @@ export class LocalStorageHelpDeskGateway implements HelpDeskGateway {
     });
 
     return updatedTicket;
+  }
+
+  public async updateResource(
+    actor: HelpDeskActor,
+    ticketId: string,
+    resource: HostingResourceRef
+  ): Promise<SupportTicket> {
+    await this.simulateNetworkStep();
+    const store = this.readStore();
+    const target = store.tickets.find((t) => t.id === ticketId);
+    if (!target) {
+      throw new HelpDeskServiceError({
+        code: 'NOT_FOUND',
+        message: 'Обращение не найдено.',
+      });
+    }
+    if (actor.role !== 'admin' && target.authorUsername !== actor.username) {
+      throw new HelpDeskServiceError({
+        code: 'FORBIDDEN',
+        message: 'Нет прав на изменение чужого обращения.',
+      });
+    }
+    const updatedTicket: SupportTicket = {
+      ...target,
+      resource,
+      updatedAt: new Date().toISOString(),
+    };
+    this.writeStore({
+      ...store,
+      tickets: store.tickets.map((t) =>
+        t.id === updatedTicket.id ? updatedTicket : t
+      ),
+    });
+    return scopeTicketsForActor([updatedTicket], actor)[0] ?? updatedTicket;
+  }
+
+  public async deleteTicket(
+    actor: HelpDeskActor,
+    ticketId: string
+  ): Promise<{ readonly deletedId: string }> {
+    await this.simulateNetworkStep();
+    const store = this.readStore();
+    const target = store.tickets.find((t) => t.id === ticketId);
+    if (!target) {
+      throw new HelpDeskServiceError({
+        code: 'NOT_FOUND',
+        message: 'Обращение не найдено.',
+      });
+    }
+    if (actor.role !== 'admin' && target.authorUsername !== actor.username) {
+      throw new HelpDeskServiceError({
+        code: 'FORBIDDEN',
+        message: 'Удалить можно только собственное обращение.',
+      });
+    }
+    this.writeStore({
+      ...store,
+      tickets: store.tickets.filter((t) => t.id !== ticketId),
+    });
+    return { deletedId: ticketId };
   }
 
   public async resetDemoData(

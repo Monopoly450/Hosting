@@ -47,7 +47,7 @@ const WIZARD_INTERVAL_OPTIONS = [
   { value: 60, label: 'Каждые 60 сек' },
 ];
 
-const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer }) => {
+const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer, focusTarget, onFocusConsumed }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -156,6 +156,20 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer 
       setSelectedNodeKey(externalNodes[0].node_key);
     }
   }, [externalNodes, selectedNodeKey]);
+
+  useEffect(() => {
+    if (loading || !focusTarget || focusTarget.kind !== 'external_server') return;
+    const found = externalNodes.find((n) =>
+      (focusTarget.rawId && Number(n.id) === Number(focusTarget.rawId)) ||
+      n.display_name === focusTarget.name ||
+      n.hostname === focusTarget.name ||
+      n.label === focusTarget.name
+    );
+    if (found && found.node_key) {
+      setSelectedNodeKey(found.node_key);
+    }
+    if (onFocusConsumed) onFocusConsumed();
+  }, [loading, externalNodes, focusTarget?.ts]);
 
   const activeNode = useMemo(
     () => externalNodes.find((n) => n.node_key === selectedNodeKey) || externalNodes[0] || null,

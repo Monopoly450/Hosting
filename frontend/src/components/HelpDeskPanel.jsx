@@ -5,9 +5,14 @@ import { mountHelpDesk } from '../../helpdesk-ts/src/mount.ts';
  * Монтирует TypeScript-модуль `helpdesk-ts` непосредственно
  * во вкладку «Поддержка (HelpDesk)» панели ByteBurners Hosting.
  */
-export default function HelpDeskPanel({ username, userRole }) {
+export default function HelpDeskPanel({ username, userRole, onNavigateToResource }) {
   const containerRef = useRef(null);
   const instanceRef = useRef(null);
+  const navCallbackRef = useRef(onNavigateToResource);
+
+  useEffect(() => {
+    navCallbackRef.current = onNavigateToResource;
+  }, [onNavigateToResource]);
 
   useEffect(() => {
     if (!containerRef.current) return undefined;
@@ -25,6 +30,11 @@ export default function HelpDeskPanel({ username, userRole }) {
       getHostingAuthToken: () =>
         localStorage.getItem('aegis_admin_token') ||
         localStorage.getItem('aegis_token'),
+      onNavigateToResource: (target) => {
+        if (navCallbackRef.current) {
+          navCallbackRef.current(target);
+        }
+      },
     });
 
     instanceRef.current = app;

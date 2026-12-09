@@ -3,6 +3,7 @@ import {
   PRIORITY_META,
   STATUS_META,
   formatResourceSummary,
+  getAdminJumpLabel,
 } from '../domain/metadata.ts';
 import { evaluateTicketSla } from '../domain/sla.ts';
 import type { SupportTicket, UserRole } from '../types/helpdesk.ts';
@@ -21,10 +22,17 @@ import { iconSvg } from './icons.ts';
 export function renderTicketTableViewHtml(options: {
   readonly tickets: readonly SupportTicket[];
   readonly actorRole: UserRole;
+  readonly canNavigateToResource: boolean;
   readonly hasActiveFilters: boolean;
   readonly nowMs: number;
 }): string {
-  const { tickets, actorRole, hasActiveFilters, nowMs } = options;
+  const {
+    tickets,
+    actorRole,
+    canNavigateToResource,
+    hasActiveFilters,
+    nowMs,
+  } = options;
 
   return `
     <div class="glass-card" style="padding: 0; overflow-x: auto;">
@@ -81,10 +89,27 @@ export function renderTicketTableViewHtml(options: {
                           </div>
                         </td>
                         <td>
-                          <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; font-weight: 600;">
-                            ${iconSvg(resourceKindIcon(ticket.resource.kind), 14, 'color:var(--text-muted);')}
-                            ${escapeHtml(formatResourceSummary(ticket.resource))}
-                          </span>
+                          <div style="display: flex; flex-direction: column; gap: 5px;">
+                            <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; font-weight: 600;">
+                              ${iconSvg(resourceKindIcon(ticket.resource.kind), 14, 'color:var(--text-muted);')}
+                              ${escapeHtml(formatResourceSummary(ticket.resource))}
+                            </span>
+                            ${
+                              canNavigateToResource &&
+                              getAdminJumpLabel(ticket.resource, ticket.authorUsername)
+                                ? `
+                                  <button
+                                    type="button"
+                                    class="btn btn-secondary btn-sm"
+                                    style="width: fit-content; padding: 3px 8px; font-size: 0.73rem;"
+                                    data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                                  >
+                                    ${iconSvg('externalLink', 12)} Перейти к сервису
+                                  </button>
+                                `
+                                : ''
+                            }
+                          </div>
                         </td>
                         ${
                           actorRole === 'admin'
@@ -99,10 +124,20 @@ export function renderTicketTableViewHtml(options: {
                             <span style="font-size: 0.74rem; color: var(--text-muted);">${escapeHtml(sla.detailText)}</span>
                           </div>
                         </td>
-                        <td style="text-align: right;">
-                          <button type="button" class="btn btn-secondary btn-sm" data-hd-open-in-split="${escapeHtml(ticket.id)}">
-                            Открыть
-                          </button>
+                        <td style="text-align: right; white-space: nowrap;">
+                          <div style="display: inline-flex; gap: 6px;">
+                            <button type="button" class="btn btn-secondary btn-sm" data-hd-open-in-split="${escapeHtml(ticket.id)}">
+                              Открыть
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-sm"
+                              title="Удалить обращение"
+                              data-hd-table-delete="${escapeHtml(ticket.id)}"
+                            >
+                              ${iconSvg('trash', 13)}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     `;

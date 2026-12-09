@@ -2,7 +2,9 @@ import {
   CATEGORY_META,
   PRIORITY_META,
   STATUS_META,
+  formatResourceLiveSublabel,
   formatResourceSummary,
+  getAdminJumpLabel,
 } from '../domain/metadata.ts';
 import { evaluateTicketSla, formatDurationRu } from '../domain/sla.ts';
 import {
@@ -36,6 +38,7 @@ export interface DetailUiDraftState {
   readonly triagePriorityDraft: TicketPriority | null;
   readonly replyBodyDraft: string;
   readonly replyIsInternal: boolean;
+  readonly confirmDelete: boolean;
   readonly fieldErrors: readonly FieldValidationError[];
 }
 
@@ -214,10 +217,19 @@ export function renderTicketDetailPaneHtml(options: {
   readonly actor: HelpDeskActor;
   readonly draft: DetailUiDraftState;
   readonly openSelectId: string | null;
+  readonly canNavigateToResource: boolean;
   readonly isBusy: boolean;
   readonly nowMs: number;
 }): string {
-  const { ticket, actor, draft, openSelectId, isBusy, nowMs } = options;
+  const {
+    ticket,
+    actor,
+    draft,
+    openSelectId,
+    canNavigateToResource,
+    isBusy,
+    nowMs,
+  } = options;
 
   if (!ticket) {
     return `
@@ -296,28 +308,51 @@ export function renderTicketDetailPaneHtml(options: {
         </div>
 
         <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
-          ${availableTransitions
-            .map((tr) => {
-              const btnCls =
-                tr.to === 'in_progress' ||
-                tr.to === 'resolved' ||
-                tr.to === 'closed'
-                  ? 'btn btn-primary btn-sm'
-                  : tr.to === 'cancelled'
-                    ? 'btn btn-danger btn-sm'
-                    : 'btn btn-secondary btn-sm';
-              return `
+          ${
+            draft.confirmDelete
+              ? `
+                <span style="font-size: 0.8rem; font-weight: 700; color: var(--status-danger);">Удалить заявку?</span>
+                <button type="button" class="btn btn-danger btn-sm" data-hd-action="confirm-delete-ticket" ${isBusy ? 'disabled' : ''}>
+                  ${iconSvg('trash', 13)} Да, удалить
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-hd-action="cancel-delete-ticket" ${isBusy ? 'disabled' : ''}>
+                  Отмена
+                </button>
+              `
+              : `
+                ${availableTransitions
+                  .map((tr) => {
+                    const btnCls =
+                      tr.to === 'in_progress' ||
+                      tr.to === 'resolved' ||
+                      tr.to === 'closed'
+                        ? 'btn btn-primary btn-sm'
+                        : tr.to === 'cancelled'
+                          ? 'btn btn-danger btn-sm'
+                          : 'btn btn-secondary btn-sm';
+                    return `
+                      <button
+                        type="button"
+                        class="${btnCls}"
+                        data-hd-transition-to="${tr.to}"
+                        ${isBusy ? 'disabled' : ''}
+                      >
+                        ${escapeHtml(tr.actionLabel)}
+                      </button>
+                    `;
+                  })
+                  .join('')}
                 <button
                   type="button"
-                  class="${btnCls}"
-                  data-hd-transition-to="${tr.to}"
+                  class="btn btn-danger btn-sm"
+                  data-hd-action="ask-delete-ticket"
+                  title="Удалить обращение безвозвратно"
                   ${isBusy ? 'disabled' : ''}
                 >
-                  ${escapeHtml(tr.actionLabel)}
+                  ${iconSvg('trash', 14)} Удалить
                 </button>
-              `;
-            })
-            .join('')}
+              `
+          }
         </div>
       </div>
 
@@ -352,7 +387,7 @@ export function renderTicketDetailPaneHtml(options: {
 
           <div class="explorer-gauge-box">
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-              <span class="stat-box-title">Связанный ресурс</span>
+              <span class="stat-box-title">Связанный сервис</span>
               <span style="color: var(--accent-primary); display: inline-flex;">
                 ${iconSvg(resourceKindIcon(ticket.resource.kind), 16)}
               </span>
@@ -360,9 +395,50 @@ export function renderTicketDetailPaneHtml(options: {
             <div style="font-size: 0.94rem; font-weight: 700; color: var(--text-heading); word-break: break-word;">
               ${escapeHtml(formatResourceSummary(ticket.resource))}
             </div>
-            <div class="text-muted" style="font-size: 0.78rem;">
-              Создано: ${escapeHtml(formatDateTimeRu(ticket.createdAt))}
+            <div class="text-muted" style="font-size: 0.77rem;">
+              ${escapeHtml(formatResourceLiveSublabel(ticket.resource))}
             </div>
+            ${
+              canNavigateToResource &&
+              getAdminJumpLabel(ticket.resource, ticket.authorUsername)
+                ? `
+                  <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-sm"
+                      style="padding: 5px 10px; font-size: 0.77rem;"
+                      data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                    >
+                      ${iconSvg('externalLink', 13)} ${escapeHtml(getAdminJumpLabel(ticket.resource, ticket.authorUsername) ?? '')}
+                    </button>
+                    ${
+                      (ticket.resource.kind === 'deployment' && ticket.resource.vmName) ||
+                      (ticket.resource.kind === 'database' && ticket.resource.boundVmName) ||
+                      (ticket.resource.kind === 'volume' && ticket.resource.attachedVmName)
+                        ? `
+                          <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            style="padding: 5px 10px; font-size: 0.76rem;"
+                            data-hd-jump-vm="${escapeHtml(
+                              ticket.resource.kind === 'deployment'
+                                ? ticket.resource.vmName ?? ''
+                                : ticket.resource.kind === 'database'
+                                  ? ticket.resource.boundVmName ?? ''
+                                  : ticket.resource.kind === 'volume'
+                                    ? ticket.resource.attachedVmName ?? ''
+                                    : ''
+                            )}"
+                          >
+                            ${iconSvg('server', 12)} ВМ сервиса
+                          </button>
+                        `
+                        : ''
+                    }
+                  </div>
+                `
+                : ''
+            }
           </div>
 
           <div class="explorer-gauge-box">

@@ -6,6 +6,7 @@ import type {
   FieldValidationError,
   HelpDeskActor,
   HelpDeskGateway,
+  HostingResourceRef,
   SupportTicket,
   UpdateTriageInput,
 } from '../types/helpdesk.ts';
@@ -248,6 +249,32 @@ export class HostingApiHelpDeskGateway implements HelpDeskGateway {
           priority: input.priority,
           assigneeUsername: input.assigneeUsername,
         }),
+      }
+    );
+  }
+
+  public async updateResource(
+    _actor: HelpDeskActor,
+    ticketId: string,
+    resource: HostingResourceRef
+  ): Promise<SupportTicket> {
+    return this.requestJson<SupportTicket>(
+      `/tickets/${encodeURIComponent(ticketId)}/resource`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ resource }),
+      }
+    );
+  }
+
+  public async deleteTicket(
+    _actor: HelpDeskActor,
+    ticketId: string
+  ): Promise<{ readonly deletedId: string }> {
+    return this.requestJson<{ readonly deletedId: string }>(
+      `/tickets/${encodeURIComponent(ticketId)}`,
+      {
+        method: 'DELETE',
       }
     );
   }

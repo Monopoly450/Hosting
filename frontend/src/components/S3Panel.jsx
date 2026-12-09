@@ -3,7 +3,7 @@ import { FolderOpen, Plus, Trash2, Key, Info, Copy, Eye, EyeOff, Upload, Downloa
 import Portal from './Portal';
 import OperationProgressBar from './OperationProgressBar';
 
-export default function S3Panel() {
+export default function S3Panel({ focusTarget, onFocusConsumed }) {
     // Консоль MinIO — корневой доступ ко ВСЕМ бакетам, поэтому кнопка входа
     // только у администратора. Обычному пользователю она и не нужна: свои
     // файлы он загружает и скачивает прямо здесь.
@@ -84,6 +84,19 @@ export default function S3Panel() {
     useEffect(() => {
         fetchBuckets();
     }, []);
+
+    useEffect(() => {
+        if (loading || !focusTarget || focusTarget.kind !== 's3') return;
+        const found = buckets.find(b =>
+            (focusTarget.rawId && Number(b.id) === Number(focusTarget.rawId)) ||
+            b.bucket_name === focusTarget.name
+        );
+        if (found) {
+            setSelectedBucket(found);
+            fetchBucketFiles(found);
+        }
+        if (onFocusConsumed) onFocusConsumed();
+    }, [loading, buckets, focusTarget?.ts]);
 
     useEffect(() => {
         // Только для админа: кнопка входа в консоль есть только у него, а

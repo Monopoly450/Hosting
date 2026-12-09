@@ -3,7 +3,7 @@ import { X, Pencil, Trash2 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
 import Portal from './Portal';
 
-export default function UsersAdminPanel({ apiToken, apiUrl }) {
+export default function UsersAdminPanel({ apiToken, apiUrl, focusTarget, onFocusConsumed }) {
     const [users, setUsers] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -89,6 +89,15 @@ export default function UsersAdminPanel({ apiToken, apiUrl }) {
     useEffect(() => {
         fetchUsers();
     }, [apiUrl, apiToken]);
+
+    useEffect(() => {
+        if (loading || !focusTarget || focusTarget.kind !== 'quota') return;
+        const found = users.find(u => u.username === focusTarget.username);
+        if (found) {
+            handleStartEdit(found);
+        }
+        if (onFocusConsumed) onFocusConsumed();
+    }, [loading, users, focusTarget?.ts]);
 
     const handleCreateUser = async (e) => {
         e.preventDefault();

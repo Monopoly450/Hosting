@@ -3,7 +3,7 @@ import { Mail, Plus, Trash2, Key, Info, Copy, X } from 'lucide-react';
 import Portal from './Portal';
 import OperationProgressBar from './OperationProgressBar';
 
-export default function MailPanel() {
+export default function MailPanel({ focusTarget }) {
     const [mailboxes, setMailboxes] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -60,6 +60,18 @@ export default function MailPanel() {
             })
             .catch(() => { /* необязательно: без домена покажем общий пример */ });
     }, []);
+
+    useEffect(() => {
+        if (loading || !focusTarget || focusTarget.kind !== 'mail') return;
+        const found = mailboxes.find(m =>
+            (focusTarget.rawId && Number(m.id) === Number(focusTarget.rawId)) ||
+            m.email === focusTarget.name
+        );
+        if (found) {
+            const el = document.getElementById(`hd-focus-mail-${found.id}`);
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }, [loading, mailboxes, focusTarget?.ts]);
 
     const handleCreateMailbox = async (e) => {
         e.preventDefault();
@@ -174,8 +186,17 @@ export default function MailPanel() {
                             </tr>
                         </thead>
                         <tbody>
-                            {mailboxes.map(m => (
-                                <tr key={m.id}>
+                            {mailboxes.map(m => {
+                                const isFocused =
+                                    focusTarget?.kind === 'mail' &&
+                                    ((focusTarget.rawId && Number(m.id) === Number(focusTarget.rawId)) ||
+                                        m.email === focusTarget.name);
+                                return (
+                                <tr
+                                    key={m.id}
+                                    id={`hd-focus-mail-${m.id}`}
+                                    style={isFocused ? { outline: '2px solid var(--accent-primary)', background: 'var(--accent-primary-light)' } : undefined}
+                                >
                                     <td style={{ fontWeight: 'bold', color: 'var(--accent-primary)' }}>{m.email}</td>
                                     <td>{m.quota_mb} МБ</td>
                                     <td>{m.created_at}</td>
@@ -206,7 +227,8 @@ export default function MailPanel() {
                                         </div>
                                     </td>
                                 </tr>
-                            ))}
+                                );
+                            })}
                             {mailboxes.length === 0 && (
                                 <tr>
                                     <td colSpan="6" style={{ textAlign: 'center', padding: '30px', color: 'var(--text-muted)' }}>

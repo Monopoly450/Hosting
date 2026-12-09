@@ -1,4 +1,8 @@
-import { STATUS_META, formatResourceSummary } from '../domain/metadata.ts';
+import {
+  STATUS_META,
+  formatResourceLiveSublabel,
+  formatResourceSummary,
+} from '../domain/metadata.ts';
 import type {
   FieldValidationError,
   HostingResourceRef,
@@ -22,11 +26,17 @@ import { iconSvg } from './icons.ts';
 export function inferCategoryFromResource(kind: ResourceKind): TicketCategory {
   switch (kind) {
     case 'vm':
+    case 'cluster':
+    case 'external_server':
       return 'vm_compute';
+    case 'deployment':
+      return 'deployment_ci';
     case 'database':
     case 's3':
+    case 'volume':
       return 'database_storage';
     case 'domain':
+    case 'mail':
       return 'network_dns_tls';
     case 'quota':
       return 'quota_billing';
@@ -403,10 +413,40 @@ export function renderClientConversationListItemsHtml(options: {
     .join('');
 }
 
-export function renderClientChatHeaderHtml(
-  selectedTicket: SupportTicket,
-  isBusy: boolean
-): string {
+export function renderClientChatHeaderHtml(options: {
+  readonly selectedTicket: SupportTicket;
+  readonly resources: readonly HostingResourceRef[];
+  readonly isEditingResource: boolean;
+  readonly openSelectId: string | null;
+  readonly isConfirmingDelete: boolean;
+  readonly isBusy: boolean;
+}): string {
+  const {
+    selectedTicket,
+    resources,
+    isEditingResource,
+    openSelectId,
+    isConfirmingDelete,
+    isBusy,
+  } = options;
+
+  const canAttachService = !STATUS_META[selectedTicket.status].isTerminal;
+  const attachableItems: readonly SelectOptionItem[] = resources
+    .filter((r) => r.kind !== 'quota')
+    .map((r, idx) => ({
+      value: String(idx),
+      label: formatResourceSummary(r),
+      sublabel: formatResourceLiveSublabel(r),
+    }));
+
+  const currentIdx = resources
+    .filter((r) => r.kind !== 'quota')
+    .findIndex(
+      (r) =>
+        r.kind === selectedTicket.resource.kind &&
+        r.name === selectedTicket.resource.name
+    );
+
   return `
     <div style="min-width: 0; flex: 1;">
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
@@ -417,14 +457,29 @@ export function renderClientChatHeaderHtml(
           ${escapeHtml(friendlyClientStatusText(selectedTicket.status))}
         </span>
       </div>
-      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 5px; font-size: 0.81rem; color: var(--text-secondary);">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; font-size: 0.81rem; color: var(--text-secondary);">
         <span style="font-family: var(--font-mono); font-weight: 600; color: var(--accent-primary);">
           ${escapeHtml(selectedTicket.code)}
         </span>
-        <span style="display: inline-flex; align-items: center; gap: 5px;">
+        <span style="display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 4px; background: var(--bg-surface-hover); border: 1px solid var(--border-subtle);">
           ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13)}
           ${escapeHtml(formatResourceSummary(selectedTicket.resource))}
         </span>
+        ${
+          canAttachService && attachableItems.length > 1
+            ? `
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                style="padding: 3px 8px; font-size: 0.74rem;"
+                data-hd-action="toggle-edit-resource"
+                ${isBusy ? 'disabled' : ''}
+              >
+                ${iconSvg('link', 12)} ${isEditingResource ? 'Скрыть' : selectedTicket.resource.kind === 'general' ? 'Привязать сервис' : 'Сменить сервис'}
+              </button>
+            `
+            : ''
+        }
         ${
           selectedTicket.assigneeUsername
             ? `<span style="display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted);">
@@ -433,48 +488,108 @@ export function renderClientChatHeaderHtml(
             : ''
         }
       </div>
+
+      ${
+        isEditingResource && canAttachService
+          ? `
+            <div style="margin-top: 10px; max-width: 440px;">
+              ${renderCustomSelectHtml({
+                id: 'attach-live-resource',
+                value: currentIdx >= 0 ? String(currentIdx) : '0',
+                items: attachableItems,
+                openSelectId,
+                compact: true,
+                placeholder: 'Выберите работающий сервис аккаунта...',
+              })}
+            </div>
+          `
+          : ''
+      }
     </div>
 
-    ${
-      selectedTicket.status === 'new' ||
-      selectedTicket.status === 'in_progress' ||
-      selectedTicket.status === 'waiting_customer'
-        ? `
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            data-hd-transition-to="cancelled"
-            ${isBusy ? 'disabled' : ''}
-          >
-            Отменить заявку
-          </button>
-        `
-        : ''
-    }
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+      ${
+        isConfirmingDelete
+          ? `
+            <span style="font-size: 0.79rem; font-weight: 600; color: var(--status-danger);">Удалить обращение?</span>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              data-hd-action="confirm-delete-ticket"
+              ${isBusy ? 'disabled' : ''}
+            >
+              ${iconSvg('trash', 13)} Да, удалить
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              data-hd-action="cancel-delete-ticket"
+              ${isBusy ? 'disabled' : ''}
+            >
+              Отмена
+            </button>
+          `
+          : `
+            ${
+              selectedTicket.status === 'new' ||
+              selectedTicket.status === 'in_progress' ||
+              selectedTicket.status === 'waiting_customer'
+                ? `
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    data-hd-transition-to="cancelled"
+                    ${isBusy ? 'disabled' : ''}
+                  >
+                    Отменить заявку
+                  </button>
+                `
+                : ''
+            }
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              data-hd-action="ask-delete-ticket"
+              title="Удалить обращение"
+              ${isBusy ? 'disabled' : ''}
+            >
+              ${iconSvg('trash', 14)} Удалить
+            </button>
+          `
+      }
+    </div>
   `;
 }
 
 export function renderClientSupportTabHtml(options: {
   readonly tickets: readonly SupportTicket[];
   readonly selectedTicket: SupportTicket | null;
+  readonly resources: readonly HostingResourceRef[];
   readonly scope: 'active' | 'done';
   readonly replyDraft: string;
   readonly replyError: string | null;
   readonly reopenMode: boolean;
   readonly reopenReasonDraft: string;
   readonly ratingDraft: number;
+  readonly isEditingResource: boolean;
+  readonly openSelectId: string | null;
+  readonly isConfirmingDelete: boolean;
   readonly isLoading: boolean;
   readonly isBusy: boolean;
 }): string {
   const {
     tickets,
     selectedTicket,
+    resources,
     scope,
     replyDraft,
     replyError,
     reopenMode,
     reopenReasonDraft,
     ratingDraft,
+    isEditingResource,
+    openSelectId,
+    isConfirmingDelete,
     isLoading,
     isBusy,
   } = options;
@@ -547,7 +662,14 @@ export function renderClientSupportTabHtml(options: {
             `
             : `
               <header class="hd-client-chat-header" id="hd-client-chat-header">
-                ${renderClientChatHeaderHtml(selectedTicket, isBusy)}
+                ${renderClientChatHeaderHtml({
+                  selectedTicket,
+                  resources,
+                  isEditingResource,
+                  openSelectId,
+                  isConfirmingDelete,
+                  isBusy,
+                })}
               </header>
 
               ${renderClientConversationBodyHtml({
@@ -592,8 +714,17 @@ export function renderSimpleClientCreateDrawerHtml(options: {
     (res, idx) => ({
       value: String(idx),
       label: formatResourceSummary(res),
+      sublabel: formatResourceLiveSublabel(res),
     })
   );
+
+  // Живые запущенные сервисы пользователя для быстрого выбора в 1 клик
+  const liveQuickServices = options.resources
+    .map((res, idx) => ({ res, idx }))
+    .filter(
+      ({ res }) => res.kind !== 'general' && res.kind !== 'quota'
+    )
+    .slice(0, 6);
 
   const findErr = (f: FieldValidationError['field']): string | null =>
     options.fieldErrors.find((e) => e.field === f)?.message ?? null;
@@ -620,7 +751,30 @@ export function renderSimpleClientCreateDrawerHtml(options: {
         <form id="hd-create-form" novalidate style="display: flex; flex-direction: column; flex: 1 1 0%; min-height: 0; overflow: hidden;">
           <div class="slide-over-body">
             <div class="input-group">
-              <label class="input-label">С чем связан вопрос</label>
+              <label class="input-label">Привязать работающий сервис аккаунта</label>
+              ${
+                liveQuickServices.length > 0
+                  ? `
+                    <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;">
+                      ${liveQuickServices
+                        .map(
+                          ({ res, idx }) => `
+                            <button
+                              type="button"
+                              class="filter-chip ${options.selectedResourceIndex === idx ? 'active' : ''}"
+                              style="padding: 5px 10px; font-size: 0.77rem;"
+                              data-hd-quick-pick-res="${idx}"
+                            >
+                              ${iconSvg(resourceKindIcon(res.kind), 13)}
+                              ${escapeHtml(res.name)}
+                            </button>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                  `
+                  : ''
+              }
               ${renderCustomSelectHtml({
                 id: 'create-resource',
                 value: String(options.selectedResourceIndex),
@@ -628,6 +782,9 @@ export function renderSimpleClientCreateDrawerHtml(options: {
                 openSelectId: options.openSelectId,
                 invalid: Boolean(resErr),
               })}
+              <span class="text-muted" style="font-size: 0.76rem;">
+                Администратор увидит привязанный сервис и сможет перейти прямо в него из обращения
+              </span>
               ${resErr ? `<div class="hd-field-error">${escapeHtml(resErr)}</div>` : ''}
             </div>
 

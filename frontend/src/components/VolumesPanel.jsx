@@ -6,7 +6,7 @@ import NetworkDiskStatus from './NetworkDiskStatus';
 import OperationProgressBar from './OperationProgressBar';
 import { networkDiskState } from '../utils/networkDisks';
 
-export default function VolumesPanel() {
+export default function VolumesPanel({ focusTarget }) {
     const [volumes, setVolumes] = useState([]);
     const [vms, setVms] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -65,6 +65,18 @@ export default function VolumesPanel() {
     useEffect(() => {
         fetchData();
     }, []);
+
+    useEffect(() => {
+        if (loading || !focusTarget || focusTarget.kind !== 'volume') return;
+        const found = volumes.find(v =>
+            (focusTarget.rawId && Number(v.id) === Number(focusTarget.rawId)) ||
+            v.name === focusTarget.name
+        );
+        if (found) {
+            const el = document.getElementById(`hd-focus-vol-${found.id}`);
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }, [loading, volumes, focusTarget?.ts]);
 
     const handleCreateVolume = async (e) => {
         e.preventDefault();
@@ -187,8 +199,16 @@ export default function VolumesPanel() {
                         <tbody>
                             {volumes.map(v => {
                                 const diskState = networkDiskState(v);
+                                const isFocused =
+                                    focusTarget?.kind === 'volume' &&
+                                    ((focusTarget.rawId && Number(v.id) === Number(focusTarget.rawId)) ||
+                                        v.name === focusTarget.name);
                                 return (
-                                <tr key={v.id}>
+                                <tr
+                                    key={v.id}
+                                    id={`hd-focus-vol-${v.id}`}
+                                    style={isFocused ? { outline: '2px solid var(--accent-primary)', background: 'var(--accent-primary-light)' } : undefined}
+                                >
                                     <td style={{ fontWeight: 'bold' }}>{v.name}</td>
                                     <td>
                                         <div style={{ fontWeight: 600 }}>{v.size_gb} ГБ</div>

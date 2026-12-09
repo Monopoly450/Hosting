@@ -7,6 +7,11 @@ import {
   queryTickets,
   scopeTicketsForActor,
 } from '../src/domain/collections.ts';
+import {
+  formatResourceLiveSublabel,
+  formatResourceSummary,
+  getAdminJumpLabel,
+} from '../src/domain/metadata.ts';
 import { computeTicketsSignature } from '../src/domain/realtime.ts';
 import {
   computeTargetSlaDurationMs,
@@ -301,5 +306,116 @@ test('LocalStorageHelpDeskGateway сохраняет данные, автома�
       }),
     (err: unknown) =>
       err instanceof HelpDeskServiceError && err.code === 'SIMULATED_FAILURE'
+  );
+});
+
+test('Привязка живых сервисов хостинга, быстрые переходы админа и удаление обращений клиентом и администратором', async () => {
+  installMockWindowStorage();
+
+  const gw = new LocalStorageHelpDeskGateway({
+    storageKey: 'test_hd_delete_and_link',
+    latencyMs: 0,
+  });
+
+  // 1. Клиент создаёт обращение без конкретного сервиса, а затем привязывает работающий деплой
+  const ticket = await gw.createTicket(CLIENT_IVAN, {
+    title: 'Приложение возвращает 502 Bad Gateway после деплоя',
+    description:
+      'Контейнер успешно собрался из ветки main, но внешний домен отвечает 502.',
+    category: 'deployment_ci',
+    priority: 'high',
+    resource: {
+      kind: 'general',
+      id: 'general',
+      name: 'Общий вопрос по панели ByteBurners',
+    },
+    tagsRaw: 'deploy, 502',
+  });
+
+  const liveDeployResource = {
+    kind: 'deployment' as const,
+    id: 'dep-17',
+    rawId: 17,
+    name: 'ivan-fastapi-prod',
+    stack: 'compose',
+    appPort: 8000,
+    deployStatus: 'Running',
+    vmName: 'ivan-fastapi-prod-vm',
+  };
+
+  // Чужой студент не может менять привязанный сервис
+  await assert.rejects(
+    () => gw.updateResource(CLIENT_ANNA, ticket.id, liveDeployResource),
+    (err: unknown) =>
+      err instanceof HelpDeskServiceError && err.code === 'FORBIDDEN'
+  );
+
+  // Автор обращения привязывает свой живой сервис
+  const updatedWithService = await gw.updateResource(
+    CLIENT_IVAN,
+    ticket.id,
+    liveDeployResource
+  );
+  assert.equal(updatedWithService.resource.kind, 'deployment');
+  assert.equal(updatedWithService.resource.name, 'ivan-fastapi-prod');
+  assert.ok(
+    formatResourceSummary(updatedWithService.resource).includes('ivan-fastapi-prod')
+  );
+  assert.ok(
+    formatResourceLiveSublabel(updatedWithService.resource).includes('Running')
+  );
+  assert.equal(
+    getAdminJumpLabel(updatedWithService.resource, ticket.authorUsername),
+    'Открыть деплой «ivan-fastapi-prod»'
+  );
+
+  // 2. Чужой студент не может удалить обращение Ивана
+  await assert.rejects(
+    () => gw.deleteTicket(CLIENT_ANNA, ticket.id),
+    (err: unknown) =>
+      err instanceof HelpDeskServiceError && err.code === 'FORBIDDEN'
+  );
+
+  // 3. Автор обращения может удалить своё обращение
+  const deletedByClient = await gw.deleteTicket(CLIENT_IVAN, ticket.id);
+  assert.equal(deletedByClient.deletedId, ticket.id);
+  const afterClientDelete = await gw.listTickets(CLIENT_IVAN);
+  assert.equal(
+    afterClientDelete.some((t) => t.id === ticket.id),
+    false
+  );
+
+  // 4. Администратор может удалить любое обращение в очереди
+  const annaTicket = await gw.createTicket(CLIENT_ANNA, {
+    title: 'Тестовое обращение для проверки удаления администратором',
+    description:
+      'Создано ошибочно при проверке почтового домена и больше не актуально.',
+    category: 'network_dns_tls',
+    priority: 'low',
+    resource: {
+      kind: 'mail',
+      id: 'mail-3',
+      rawId: 3,
+      name: 'dev@anna.ru',
+      quotaMb: 500,
+    },
+    tagsRaw: '',
+  });
+  assert.equal(
+    getAdminJumpLabel(annaTicket.resource, annaTicket.authorUsername),
+    'К почте «dev@anna.ru»'
+  );
+
+  const deletedByAdmin = await gw.deleteTicket(ADMIN_ACTOR, annaTicket.id);
+  assert.equal(deletedByAdmin.deletedId, annaTicket.id);
+
+  const gwReloaded = new LocalStorageHelpDeskGateway({
+    storageKey: 'test_hd_delete_and_link',
+    latencyMs: 0,
+  });
+  const adminAll = await gwReloaded.listTickets(ADMIN_ACTOR);
+  assert.equal(
+    adminAll.some((t) => t.id === annaTicket.id || t.id === ticket.id),
+    false
   );
 });

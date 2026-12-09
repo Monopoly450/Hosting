@@ -46,36 +46,85 @@ export type TicketCategory =
   | 'security_access';
 
 /**
- * Размеченное объединение (Discriminated Union) привязанного ресурса хостинга.
- * Каждая ветвь `kind` несёт специфичные атрибуты своей сущности.
+ * Размеченное объединение (Discriminated Union) привязанного сервиса хостинга.
+ * Охватывает все реальные работающие ресурсы пользователя в ByteBurners Hosting.
  */
 export type HostingResourceRef =
   | {
       readonly kind: 'vm';
       readonly id: string;
+      readonly rawId?: number;
       readonly name: string;
       readonly osName?: string;
       readonly vcpus?: number;
       readonly ramMb?: number;
       readonly vmStatus?: string;
+      readonly ipAddress?: string;
+    }
+  | {
+      readonly kind: 'deployment';
+      readonly id: string;
+      readonly rawId?: number;
+      readonly name: string;
+      readonly stack: string;
+      readonly appPort?: number;
+      readonly deployStatus?: string;
+      readonly vmName?: string;
     }
   | {
       readonly kind: 'database';
       readonly id: string;
+      readonly rawId?: number;
       readonly name: string;
       readonly engine: 'postgresql' | 'mysql' | 'mariadb';
+      readonly dbStatus?: string;
+      readonly boundVmName?: string;
     }
   | {
       readonly kind: 's3';
       readonly id: string;
+      readonly rawId?: number;
       readonly name: string;
       readonly endpoint?: string;
     }
   | {
+      readonly kind: 'volume';
+      readonly id: string;
+      readonly rawId?: number;
+      readonly name: string;
+      readonly sizeGb: number;
+      readonly volumeStatus?: string;
+      readonly attachedVmName?: string;
+    }
+  | {
+      readonly kind: 'cluster';
+      readonly id: string;
+      readonly rawId?: number;
+      readonly name: string;
+      readonly clusterStatus?: string;
+    }
+  | {
       readonly kind: 'domain';
       readonly id: string;
+      readonly rawId?: number;
       readonly name: string;
       readonly tlsStatus?: 'active' | 'pending' | 'error';
+      readonly targetPort?: number;
+    }
+  | {
+      readonly kind: 'mail';
+      readonly id: string;
+      readonly rawId?: number;
+      readonly name: string;
+      readonly quotaMb?: number;
+    }
+  | {
+      readonly kind: 'external_server';
+      readonly id: string;
+      readonly rawId?: number;
+      readonly name: string;
+      readonly ipAddress?: string;
+      readonly nodeStatus?: string;
     }
   | {
       readonly kind: 'quota';
@@ -280,6 +329,12 @@ export interface AvailableHostingResources {
   readonly resources: readonly HostingResourceRef[];
 }
 
+/** Цель быстрого перехода администратора из тикета прямо к работающему сервису пользователя */
+export interface ResourceNavigationTarget {
+  readonly resource: HostingResourceRef;
+  readonly authorUsername: string;
+}
+
 /**
  * Единый асинхронный интерфейс источника данных HelpDesk (паттерн Repository / Gateway).
  * Реализуется двумя взаимозаменяемыми адаптерами:
@@ -308,5 +363,14 @@ export interface HelpDeskGateway {
     actor: HelpDeskActor,
     input: UpdateTriageInput
   ): Promise<SupportTicket>;
+  updateResource(
+    actor: HelpDeskActor,
+    ticketId: string,
+    resource: HostingResourceRef
+  ): Promise<SupportTicket>;
+  deleteTicket(
+    actor: HelpDeskActor,
+    ticketId: string
+  ): Promise<{ readonly deletedId: string }>;
   resetDemoData?(actor: HelpDeskActor): Promise<readonly SupportTicket[]>;
 }

@@ -4,7 +4,7 @@ import CustomSelect from './CustomSelect';
 import Portal from './Portal';
 import OperationProgressBar from './OperationProgressBar';
 
-export default function DatabasesPanel() {
+export default function DatabasesPanel({ focusTarget, onFocusConsumed }) {
     const [databases, setDatabases] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -200,6 +200,18 @@ export default function DatabasesPanel() {
             alert(err.message || 'Ошибка при скачивании резервной копии');
         }
     };
+
+    useEffect(() => {
+        if (loading || !focusTarget || focusTarget.kind !== 'database') return;
+        const found = databases.find(d =>
+            (focusTarget.rawId && Number(d.id) === Number(focusTarget.rawId)) ||
+            d.db_name === focusTarget.name
+        );
+        if (found) {
+            setConnectDb(found);
+        }
+        if (onFocusConsumed) onFocusConsumed();
+    }, [loading, databases, focusTarget?.ts]);
 
     useEffect(() => {
         if (connectDb) {

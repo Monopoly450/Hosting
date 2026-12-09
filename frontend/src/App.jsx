@@ -146,6 +146,8 @@ const App = () => {
   const [showTwoFactorModal, setShowTwoFactorModal] = useState(false);
   const [selectedServerId, setSelectedServerId] = useState(null);
   const [selectedVMDetailName, setSelectedVMDetailName] = useState(null);
+  const [helpdeskFocusTarget, setHelpdeskFocusTarget] = useState(null);
+  const [openedFromHelpdesk, setOpenedFromHelpdesk] = useState(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [theme, setTheme] = useState(localStorage.getItem('aegis_theme') || 'dark');
@@ -206,7 +208,76 @@ const App = () => {
   const navigateToTab = (tab) => {
     setActiveTab(ADMIN_ONLY_TABS.includes(tab) && userRole !== 'admin' ? 'vms' : tab);
     setSelectedVMDetailName(null);
+    setOpenedFromHelpdesk(null);
+    setHelpdeskFocusTarget(null);
     setSidebarOpen(false);
+  };
+
+  const handleHelpDeskResourceJump = ({ resource, authorUsername }) => {
+    if (!resource || resource.kind === 'general') return;
+    setSidebarOpen(false);
+    setOpenedFromHelpdesk({
+      name: resource.kind === 'quota' ? `Квоты (${authorUsername})` : resource.name,
+      authorUsername: authorUsername || '',
+    });
+
+    const ts = Date.now();
+    switch (resource.kind) {
+      case 'vm':
+        setHelpdeskFocusTarget(null);
+        setActiveTab('vms');
+        setSelectedVMDetailName(resource.name);
+        break;
+      case 'deployment':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 'deployment', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('deployments');
+        break;
+      case 'database':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 'database', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('databases');
+        break;
+      case 's3':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 's3', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('s3');
+        break;
+      case 'volume':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 'volume', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('volumes');
+        break;
+      case 'cluster':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 'cluster', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('clusters');
+        break;
+      case 'domain':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 'domain', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('domains');
+        break;
+      case 'mail':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 'mail', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('mail');
+        break;
+      case 'external_server':
+        setSelectedVMDetailName(null);
+        setHelpdeskFocusTarget({ kind: 'external_server', rawId: resource.rawId, name: resource.name, ts });
+        setActiveTab('external_agents');
+        break;
+      case 'quota':
+        if (userRole === 'admin') {
+          setSelectedVMDetailName(null);
+          setHelpdeskFocusTarget({ kind: 'quota', username: authorUsername, name: authorUsername, ts });
+          setActiveTab('users');
+        }
+        break;
+      default:
+        break;
+    }
   };
 
   useEffect(() => {
@@ -1015,6 +1086,38 @@ const App = () => {
         </header>
 
         <main className="content-container">
+          {openedFromHelpdesk && (selectedVMDetailName || activeTab !== 'helpdesk') && (
+            <div
+              className="ext-top-bar"
+              style={{
+                marginBottom: '16px',
+                padding: '10px 16px',
+                borderColor: 'var(--accent-primary)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
+                <span className="ext-live-dot" />
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Открыт сервис <strong style={{ color: 'var(--text-heading)' }}>{openedFromHelpdesk.name}</strong>
+                  {openedFromHelpdesk.authorUsername ? (
+                    <> заявителя <strong style={{ color: 'var(--text-heading)' }}>{openedFromHelpdesk.authorUsername}</strong></>
+                  ) : null}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setOpenedFromHelpdesk(null);
+                  setHelpdeskFocusTarget(null);
+                  setSelectedVMDetailName(null);
+                  setActiveTab('helpdesk');
+                }}
+              >
+                <ChevronLeft size={15} /> Вернуться в обращение HelpDesk
+              </button>
+            </div>
+          )}
           <div key={selectedVMDetailName ? `vm-detail-${selectedVMDetailName}` : `tab-${activeTab}`} className="tab-view-enter">
           
           {selectedVMDetailName ? (
@@ -1049,7 +1152,11 @@ const App = () => {
               </div>
             </div>
           ) : activeTab === 'clusters' ? (
-            <ClusterPanel vms={vms} onRefreshVms={fetchVMs} />
+            <ClusterPanel
+              vms={vms}
+              onRefreshVms={fetchVMs}
+              focusTarget={helpdeskFocusTarget}
+            />
           ) : activeTab === 'vms' ? (
             /* Combined Servers List */
             <div className="panel-container">
@@ -1136,15 +1243,24 @@ const App = () => {
           ) : activeTab === 'images' ? (
             <ImageManager onImagesChanged={setCustomImages} />
           ) : activeTab === 'databases' ? (
-            <DatabasesPanel />
+            <DatabasesPanel
+              focusTarget={helpdeskFocusTarget}
+              onFocusConsumed={() => setHelpdeskFocusTarget(null)}
+            />
           ) : activeTab === 'deployments' ? (
-            <DeploymentsPanel />
+            <DeploymentsPanel
+              focusTarget={helpdeskFocusTarget}
+              onFocusConsumed={() => setHelpdeskFocusTarget(null)}
+            />
           ) : activeTab === 's3' ? (
-            <S3Panel />
+            <S3Panel
+              focusTarget={helpdeskFocusTarget}
+              onFocusConsumed={() => setHelpdeskFocusTarget(null)}
+            />
           ) : activeTab === 'volumes' ? (
-            <VolumesPanel />
+            <VolumesPanel focusTarget={helpdeskFocusTarget} />
           ) : activeTab === 'mail' ? (
-            <MailPanel />
+            <MailPanel focusTarget={helpdeskFocusTarget} />
           ) : activeTab === 'tokens' ? (
             <TokensPanel />
           ) : activeTab === 'backups' ? (
@@ -1156,13 +1272,17 @@ const App = () => {
           ) : activeTab === 'registry' ? (
             <RegistryPanel />
           ) : activeTab === 'domains' ? (
-            <DomainsPanel />
+            <DomainsPanel focusTarget={helpdeskFocusTarget} />
           ) : activeTab === 'dns_zones' ? (
             <DnsManagerPanel />
           ) : activeTab === 'projects' ? (
             <ProjectsPanel />
           ) : activeTab === 'helpdesk' ? (
-            <HelpDeskPanel username={username} userRole={userRole} />
+            <HelpDeskPanel
+              username={username}
+              userRole={userRole}
+              onNavigateToResource={handleHelpDeskResourceJump}
+            />
           ) : activeTab === 'data_explorer' ? (
             <DataExplorerPanel
               onOpenVMDetail={(vmName) => setSelectedVMDetailName(vmName)}
@@ -1172,6 +1292,8 @@ const App = () => {
             <ExternalServersAgentPanel
               onOpenConnectSSH={() => setShowConnectModal(true)}
               onNavigateToDataExplorer={() => navigateToTab('data_explorer')}
+              focusTarget={helpdeskFocusTarget}
+              onFocusConsumed={() => setHelpdeskFocusTarget(null)}
             />
           ) : activeTab === 'docker' ? (
             <DockerPanel />
@@ -1182,7 +1304,12 @@ const App = () => {
           ) : activeTab === 'infra' ? (
             <InfraPanel />
           ) : activeTab === 'users' ? (
-            <UsersAdminPanel apiToken={localStorage.getItem('aegis_admin_token')} apiUrl={window.location.origin} />
+            <UsersAdminPanel
+              apiToken={localStorage.getItem('aegis_admin_token')}
+              apiUrl={window.location.origin}
+              focusTarget={helpdeskFocusTarget}
+              onFocusConsumed={() => setHelpdeskFocusTarget(null)}
+            />
           ) : null}
           </div>
 

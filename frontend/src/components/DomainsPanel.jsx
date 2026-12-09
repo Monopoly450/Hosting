@@ -4,7 +4,7 @@ import Portal from './Portal';
 import CustomSelect from './CustomSelect';
 import OperationProgressBar from './OperationProgressBar';
 
-export default function DomainsPanel() {
+export default function DomainsPanel({ focusTarget }) {
     const isAdmin = localStorage.getItem('aegis_role') === 'admin';
     const [status, setStatus] = useState(null);
     const [domains, setDomains] = useState([]);
@@ -62,6 +62,18 @@ export default function DomainsPanel() {
     };
 
     useEffect(() => { fetchAll(); }, []);
+
+    useEffect(() => {
+        if (loading || !focusTarget || focusTarget.kind !== 'domain') return;
+        const found = domains.find(d =>
+            (focusTarget.rawId && Number(d.id) === Number(focusTarget.rawId)) ||
+            d.domain === focusTarget.name
+        );
+        if (found) {
+            const el = document.getElementById(`hd-focus-dom-${found.id}`);
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }, [loading, domains, focusTarget?.ts]);
 
     // Пока хоть один клиентский или служебный домен ещё не получил подтверждённый
     // DNS и готовый SSL-сертификат Let's Encrypt, обновляемся автоматически.
@@ -531,8 +543,17 @@ export default function DomainsPanel() {
                     <table className="table">
                         <thead><tr><th>Домен</th><th>Куда ведёт</th><th>Порт</th><th>Статус</th><th></th></tr></thead>
                         <tbody>
-                            {domains.map(d => (
-                                <tr key={d.id}>
+                            {domains.map(d => {
+                                const isFocused =
+                                    focusTarget?.kind === 'domain' &&
+                                    ((focusTarget.rawId && Number(d.id) === Number(focusTarget.rawId)) ||
+                                        d.domain === focusTarget.name);
+                                return (
+                                <tr
+                                    key={d.id}
+                                    id={`hd-focus-dom-${d.id}`}
+                                    style={isFocused ? { outline: '2px solid var(--accent-primary)', background: 'var(--accent-primary-light)' } : undefined}
+                                >
                                     <td style={{ fontWeight: 600 }}>
                                         {d.dns_ok && d.ownership_ok && d.ssl_ok
                                             ? <a href={d.url} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>{d.domain} <ExternalLink size={12} /></a>
@@ -621,7 +642,8 @@ export default function DomainsPanel() {
                                         </div>
                                     </td>
                                 </tr>
-                            ))}
+                                );
+                            })}
                         </tbody>
                     </table>
                 </div>

@@ -123,11 +123,16 @@ export const CATEGORY_META: Readonly<Record<TicketCategory, CategoryMeta>> = {
 
 export const RESOURCE_KIND_LABELS: Readonly<Record<ResourceKind, string>> = {
   vm: 'Виртуальная машина',
+  deployment: 'Деплой приложения',
   database: 'База данных',
   s3: 'S3-бакет',
-  domain: 'Домен / TLS',
+  volume: 'Сетевой LVM-диск',
+  cluster: 'Кластер ВМ',
+  domain: 'Домен и TLS',
+  mail: 'Почтовый ящик',
+  external_server: 'Внешний сервер',
   quota: 'Квота аккаунта',
-  general: 'Общий вопрос панели',
+  general: 'Без привязки к сервису',
 };
 
 export const SLA_STATE_LABELS: Readonly<Record<SlaHealthState, string>> = {
@@ -150,15 +155,106 @@ export function formatResourceSummary(resource: HostingResourceRef): string {
           : '';
       return `ВМ ${resource.name}${specs}`;
     }
+    case 'deployment':
+      return `Деплой ${resource.name} (${resource.stack})`;
     case 'database':
       return `БД ${resource.engine.toUpperCase()} · ${resource.name}`;
     case 's3':
       return `S3 · ${resource.name}`;
+    case 'volume':
+      return `Диск ${resource.name} · ${resource.sizeGb} ГБ`;
+    case 'cluster':
+      return `Кластер ${resource.name}`;
     case 'domain':
       return `Домен · ${resource.name}`;
+    case 'mail':
+      return `Почта · ${resource.name}`;
+    case 'external_server':
+      return `Сервер · ${resource.name}`;
     case 'quota':
       return `Запрос квоты · ${resource.requestedDelta}`;
     case 'general':
       return resource.name;
+  }
+}
+
+/** Детальная подпись состояния живого сервиса для выпадающего списка и карточки инженера */
+export function formatResourceLiveSublabel(resource: HostingResourceRef): string {
+  switch (resource.kind) {
+    case 'vm': {
+      const parts = [
+        RESOURCE_KIND_LABELS.vm,
+        resource.vmStatus ? `Статус: ${resource.vmStatus}` : '',
+        resource.ipAddress ? `IP: ${resource.ipAddress}` : '',
+      ].filter(Boolean);
+      return parts.join(' · ');
+    }
+    case 'deployment': {
+      const parts = [
+        RESOURCE_KIND_LABELS.deployment,
+        resource.deployStatus ? `Статус: ${resource.deployStatus}` : '',
+        resource.vmName ? `ВМ: ${resource.vmName}` : '',
+        resource.appPort ? `порт :${resource.appPort}` : '',
+      ].filter(Boolean);
+      return parts.join(' · ');
+    }
+    case 'database': {
+      const parts = [
+        `${RESOURCE_KIND_LABELS.database} ${resource.engine.toUpperCase()}`,
+        resource.dbStatus ? `Статус: ${resource.dbStatus}` : '',
+        resource.boundVmName ? `ВМ: ${resource.boundVmName}` : '',
+      ].filter(Boolean);
+      return parts.join(' · ');
+    }
+    case 's3':
+      return 'Объектное хранилище S3 (MinIO)';
+    case 'volume': {
+      const parts = [
+        `${RESOURCE_KIND_LABELS.volume} (${resource.sizeGb} ГБ)`,
+        resource.volumeStatus ?? '',
+        resource.attachedVmName ? `подключён к ${resource.attachedVmName}` : '',
+      ].filter(Boolean);
+      return parts.join(' · ');
+    }
+    case 'cluster':
+      return `${RESOURCE_KIND_LABELS.cluster}${resource.clusterStatus ? ` · ${resource.clusterStatus}` : ''}`;
+    case 'domain':
+      return `${RESOURCE_KIND_LABELS.domain}${resource.tlsStatus ? ` · TLS: ${resource.tlsStatus}` : ''}`;
+    case 'mail':
+      return `${RESOURCE_KIND_LABELS.mail}${resource.quotaMb ? ` · ${resource.quotaMb} МБ` : ''}`;
+    case 'external_server':
+      return `${RESOURCE_KIND_LABELS.external_server}${resource.ipAddress ? ` · ${resource.ipAddress}` : ''}${resource.nodeStatus ? ` · ${resource.nodeStatus}` : ''}`;
+    case 'quota':
+      return resource.name;
+    case 'general':
+      return 'Вопрос без привязки к конкретному инстансу';
+  }
+}
+
+/** Текст кнопки мгновенного перехода администратора к привязанному сервису */
+export function getAdminJumpLabel(resource: HostingResourceRef, authorUsername: string): string | null {
+  switch (resource.kind) {
+    case 'vm':
+      return `Открыть ВМ «${resource.name}»`;
+    case 'deployment':
+      return `Открыть деплой «${resource.name}»`;
+    case 'database':
+      return `Открыть БД «${resource.name}»`;
+    case 's3':
+      return `Открыть бакет «${resource.name}»`;
+    case 'volume':
+      return `К диску «${resource.name}»`;
+    case 'cluster':
+      return `К кластеру «${resource.name}»`;
+    case 'domain':
+      return `К домену «${resource.name}»`;
+    case 'mail':
+      return `К почте «${resource.name}»`;
+    case 'external_server':
+      return `К серверу «${resource.name}»`;
+    case 'quota':
+      return `Изменить квоты «${authorUsername}»`;
+    case 'general':
+      return null;
   }
 }

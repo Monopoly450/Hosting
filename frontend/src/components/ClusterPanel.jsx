@@ -150,7 +150,7 @@ const OSIcon = ({ type, size = 16 }) => {
   );
 };
 
-const ClusterPanel = ({ vms, onRefreshVms }) => {
+const ClusterPanel = ({ vms, onRefreshVms, focusTarget }) => {
   const [clusters, setClusters] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -175,6 +175,18 @@ const ClusterPanel = ({ vms, onRefreshVms }) => {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (loading || !focusTarget || focusTarget.kind !== 'cluster') return;
+    const found = clusters.find(c =>
+      (focusTarget.rawId && Number(c.id) === Number(focusTarget.rawId)) ||
+      c.name === focusTarget.name
+    );
+    if (found) {
+      const el = document.getElementById(`hd-focus-cls-${found.id}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [loading, clusters, focusTarget?.ts]);
 
   // Каталог шаблонов берём с бэкенда, а не держим второй захардкоженный
   // список рядом с тем, что в App.jsx: такой список неизбежно отстаёт (так
@@ -393,8 +405,23 @@ const ClusterPanel = ({ vms, onRefreshVms }) => {
       {header}
 
       <div className="grid-responsive">
-        {clusters.map(cluster => (
-          <div key={cluster.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        {clusters.map(cluster => {
+          const isFocused =
+            focusTarget?.kind === 'cluster' &&
+            ((focusTarget.rawId && Number(cluster.id) === Number(focusTarget.rawId)) ||
+              cluster.name === focusTarget.name);
+          return (
+          <div
+            key={cluster.id}
+            id={`hd-focus-cls-${cluster.id}`}
+            className="card"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '20px',
+              ...(isFocused ? { borderColor: 'var(--accent-primary)', boxShadow: '0 0 0 2px var(--accent-primary)' } : {}),
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 <div style={{ background: 'var(--accent-primary-light)', padding: '10px', borderRadius: '12px', color: 'var(--accent-primary)' }}>
@@ -520,7 +547,8 @@ const ClusterPanel = ({ vms, onRefreshVms }) => {
               Добавить ВМ
             </button>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Slide-over Side Panel for Cluster Creation */}

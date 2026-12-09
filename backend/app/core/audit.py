@@ -112,6 +112,8 @@ _RULES = [
     ("POST",   r"^/api/helpdesk/tickets/\d+/messages$", "Ответ в обращении HelpDesk"),
     ("PATCH",  r"^/api/helpdesk/tickets/\d+/status$", "Смена статуса обращения HelpDesk"),
     ("PATCH",  r"^/api/helpdesk/tickets/\d+/triage$", "Триаж и назначение обращения HelpDesk"),
+    ("PATCH",  r"^/api/helpdesk/tickets/\d+/resource$", "Привязка сервиса к обращению HelpDesk"),
+    ("DELETE", r"^/api/helpdesk/tickets/\d+$",        "Удаление обращения HelpDesk"),
 ]
 
 

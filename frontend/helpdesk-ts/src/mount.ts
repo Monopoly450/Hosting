@@ -15,6 +15,7 @@ import type {
   HelpDeskActor,
   HelpDeskGateway,
   HostingResourceRef,
+  ResourceNavigationTarget,
   SupportTicket,
   TicketCategory,
   TicketFilterState,
@@ -57,6 +58,7 @@ export interface HelpDeskMountOptions {
   readonly initialActor?: HelpDeskActor;
   readonly getHostingAuthToken?: () => string | null;
   readonly initialSimulateFailure?: boolean;
+  readonly onNavigateToResource?: (target: ResourceNavigationTarget) => void;
 }
 
 export interface HelpDeskMountedApp {
@@ -73,6 +75,7 @@ function createEmptyDetailDraft(): DetailUiDraftState {
     triagePriorityDraft: null,
     replyBodyDraft: '',
     replyIsInternal: false,
+    confirmDelete: false,
     fieldErrors: [],
   };
 }
@@ -131,6 +134,8 @@ export function mountHelpDesk(
   let viewMode: HelpDeskViewMode = 'split';
   let clientScope: 'active' | 'done' = 'active';
   let clientReopenMode = false;
+  let clientEditingResource = false;
+  let clientConfirmDelete = false;
   let createUrgent = false;
 
   let openSelectId: string | null = null;
@@ -182,6 +187,8 @@ export function mountHelpDesk(
         selectedTicketId = targetPool[0]?.id ?? null;
         detailDraft = createEmptyDetailDraft();
         clientReopenMode = false;
+        clientEditingResource = false;
+        clientConfirmDelete = false;
       }
       return;
     }
@@ -348,12 +355,16 @@ export function mountHelpDesk(
           ${renderClientSupportTabHtml({
             tickets: ticketsCache,
             selectedTicket: selectedClientTicket,
+            resources: resourcesCache,
             scope: clientScope,
             replyDraft: detailDraft.replyBodyDraft,
             replyError: replyErr,
             reopenMode: clientReopenMode,
             reopenReasonDraft: detailDraft.transitionCommentDraft,
             ratingDraft: detailDraft.ratingDraft,
+            isEditingResource: clientEditingResource,
+            openSelectId,
+            isConfirmingDelete: clientConfirmDelete,
             isLoading: listState.status === 'loading',
             isBusy: isMutating,
           })}
@@ -412,11 +423,14 @@ export function mountHelpDesk(
         </div>
       `;
 
+      const canNavigateToResource = Boolean(options.onNavigateToResource);
+
       const adminWorkspaceHtml =
         viewMode === 'table'
           ? renderTicketTableViewHtml({
               tickets: visibleTickets,
               actorRole: actor.role,
+              canNavigateToResource,
               hasActiveFilters: hasNonDefaultFilters(filters),
               nowMs,
             })
@@ -437,6 +451,7 @@ export function mountHelpDesk(
                 actor,
                 draft: detailDraft,
                 openSelectId,
+                canNavigateToResource,
                 isBusy: isMutating,
                 nowMs,
               })}
@@ -548,7 +563,16 @@ export function mountHelpDesk(
       isLoading: false,
       totalCount: ticketsCache.length,
     });
-    headerEl.innerHTML = renderClientChatHeaderHtml(currentTicket, isMutating);
+    if (!clientEditingResource && !clientConfirmDelete && openSelectId === null) {
+      headerEl.innerHTML = renderClientChatHeaderHtml({
+        selectedTicket: currentTicket,
+        resources: resourcesCache,
+        isEditingResource: clientEditingResource,
+        openSelectId,
+        isConfirmingDelete: clientConfirmDelete,
+        isBusy: isMutating,
+      });
+    }
     streamEl.innerHTML = renderClientMessagesStreamOnlyHtml({
       ticket: currentTicket,
       replyError:
@@ -610,6 +634,18 @@ export function mountHelpDesk(
     }
   };
 
+  const refreshAvailableResources = async (): Promise<void> => {
+    try {
+      const loadedResources = await gateway.listAvailableResources(actor);
+      if (loadedResources.resources.length > 0) {
+        resourcesCache = loadedResources.resources;
+        render();
+      }
+    } catch {
+      // non-fatal background refresh
+    }
+  };
+
   const replaceUpdatedTicket = (updated: SupportTicket): void => {
     const exists = ticketsCache.some((t) => t.id === updated.id);
     ticketsCache = exists
@@ -645,6 +681,45 @@ export function mountHelpDesk(
         };
         render();
         break;
+      case 'attach-live-resource': {
+        const currentTicket =
+          ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
+        const attachable = resourcesCache.filter((r) => r.kind !== 'quota');
+        const pickedRes = attachable[Number(val) || 0];
+        if (!currentTicket || !pickedRes) {
+          clientEditingResource = false;
+          render();
+          break;
+        }
+        void (async (): Promise<void> => {
+          isMutating = true;
+          toastBanner = null;
+          render();
+          try {
+            const updated = await gateway.updateResource(
+              actor,
+              currentTicket.id,
+              pickedRes
+            );
+            replaceUpdatedTicket(updated);
+            clientEditingResource = false;
+            notifySync();
+            toastBanner = {
+              tone: 'success',
+              text: 'Сервис привязан к обращению — администратор сможет сразу перейти к нему.',
+            };
+          } catch (err: unknown) {
+            toastBanner = {
+              tone: 'danger',
+              text: normalizeUnknownError(err).message,
+            };
+          } finally {
+            isMutating = false;
+            render();
+          }
+        })();
+        break;
+      }
       case 'standalone-actor': {
         const nextActor = DEMO_ACTORS.find((a) => a.username === val);
         if (nextActor) {
@@ -652,6 +727,8 @@ export function mountHelpDesk(
           modalDraft = createInitialModalDraft();
           detailDraft = createEmptyDetailDraft();
           clientReopenMode = false;
+          clientEditingResource = false;
+          clientConfirmDelete = false;
           toastBanner = null;
           void loadData();
         }
@@ -694,11 +771,68 @@ export function mountHelpDesk(
       return;
     }
 
+    const quickPickResBtn = target.closest<HTMLElement>('[data-hd-quick-pick-res]');
+    if (quickPickResBtn) {
+      const idx = Number(quickPickResBtn.getAttribute('data-hd-quick-pick-res')) || 0;
+      modalDraft = { ...modalDraft, selectedResourceIndex: idx };
+      openSelectId = null;
+      render();
+      return;
+    }
+
+    const jumpTicketBtn = target.closest<HTMLElement>('[data-hd-jump-ticket]');
+    if (jumpTicketBtn) {
+      const jumpId = jumpTicketBtn.getAttribute('data-hd-jump-ticket');
+      const jumpTicket = ticketsCache.find((t) => t.id === jumpId) ?? null;
+      if (jumpTicket && options.onNavigateToResource) {
+        options.onNavigateToResource({
+          resource: jumpTicket.resource,
+          authorUsername: jumpTicket.authorUsername,
+        });
+      }
+      return;
+    }
+
+    const jumpVmBtn = target.closest<HTMLElement>('[data-hd-jump-vm]');
+    if (jumpVmBtn) {
+      const vmName = jumpVmBtn.getAttribute('data-hd-jump-vm')?.trim() ?? '';
+      const currentTicket =
+        ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
+      if (vmName && options.onNavigateToResource) {
+        options.onNavigateToResource({
+          resource: {
+            kind: 'vm',
+            id: `vm-${vmName}`,
+            name: vmName,
+          },
+          authorUsername: currentTicket?.authorUsername ?? '',
+        });
+      }
+      return;
+    }
+
+    const tableDeleteBtn = target.closest<HTMLElement>('[data-hd-table-delete]');
+    if (tableDeleteBtn) {
+      const delId = tableDeleteBtn.getAttribute('data-hd-table-delete');
+      if (delId) {
+        selectedTicketId = delId;
+        viewMode = 'split';
+        detailDraft = {
+          ...createEmptyDetailDraft(),
+          confirmDelete: true,
+        };
+        render();
+      }
+      return;
+    }
+
     const clientScopeBtn = target.closest<HTMLElement>('[data-hd-client-scope]');
     if (clientScopeBtn) {
       const sc = clientScopeBtn.getAttribute('data-hd-client-scope');
       if (sc === 'active' || sc === 'done') {
         clientScope = sc;
+        clientEditingResource = false;
+        clientConfirmDelete = false;
         syncSelection(ticketsCache);
         render();
         scrollClientFeedBottom();
@@ -737,6 +871,8 @@ export function mountHelpDesk(
         selectedTicketId = nextId;
         detailDraft = createEmptyDetailDraft();
         clientReopenMode = false;
+        clientEditingResource = false;
+        clientConfirmDelete = false;
         render();
         scrollClientFeedBottom();
       }
@@ -878,12 +1014,76 @@ export function mountHelpDesk(
         createUrgent = false;
         openSelectId = null;
         render();
+        void refreshAvailableResources();
         break;
       case 'close-create':
         modalDraft = { ...modalDraft, isOpen: false };
         openSelectId = null;
         render();
         break;
+      case 'toggle-edit-resource':
+        clientEditingResource = !clientEditingResource;
+        clientConfirmDelete = false;
+        openSelectId = clientEditingResource ? 'attach-live-resource' : null;
+        render();
+        if (clientEditingResource) {
+          void refreshAvailableResources();
+        }
+        break;
+      case 'ask-delete-ticket':
+        if (actor.role === 'student') {
+          clientConfirmDelete = true;
+          clientEditingResource = false;
+        } else {
+          detailDraft = {
+            ...detailDraft,
+            confirmDelete: true,
+            pendingTransitionTo: null,
+          };
+        }
+        openSelectId = null;
+        render();
+        break;
+      case 'cancel-delete-ticket':
+        clientConfirmDelete = false;
+        detailDraft = { ...detailDraft, confirmDelete: false };
+        render();
+        break;
+      case 'confirm-delete-ticket': {
+        const currentTicket =
+          ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
+        if (!currentTicket) break;
+        const deletedCode = currentTicket.code;
+        void (async (): Promise<void> => {
+          isMutating = true;
+          toastBanner = null;
+          render();
+          try {
+            await gateway.deleteTicket(actor, currentTicket.id);
+            ticketsCache = ticketsCache.filter((t) => t.id !== currentTicket.id);
+            lastTicketsSig = computeTicketsSignature(ticketsCache);
+            clientConfirmDelete = false;
+            clientEditingResource = false;
+            detailDraft = createEmptyDetailDraft();
+            syncSelection(ticketsCache);
+            listState = { status: 'success', data: ticketsCache };
+            notifySync();
+            toastBanner = {
+              tone: 'success',
+              text: `Обращение ${deletedCode} удалено.`,
+            };
+          } catch (err: unknown) {
+            toastBanner = {
+              tone: 'danger',
+              text: normalizeUnknownError(err).message,
+            };
+          } finally {
+            isMutating = false;
+            render();
+          }
+        })();
+        break;
+      }
       case 'start-client-reopen':
         clientReopenMode = true;
         detailDraft = { ...detailDraft, fieldErrors: [] };
@@ -1058,6 +1258,11 @@ export function mountHelpDesk(
     if (event.key === 'Escape') {
       if (openSelectId !== null) {
         openSelectId = null;
+        render();
+      } else if (clientConfirmDelete || detailDraft.confirmDelete || clientEditingResource) {
+        clientConfirmDelete = false;
+        clientEditingResource = false;
+        detailDraft = { ...detailDraft, confirmDelete: false };
         render();
       } else if (modalDraft.isOpen && !isMutating) {
         modalDraft = { ...modalDraft, isOpen: false };
@@ -1346,6 +1551,9 @@ export function mountHelpDesk(
       !modalDraft.isOpen &&
       openSelectId === null &&
       !isMutating &&
+      !clientEditingResource &&
+      !clientConfirmDelete &&
+      !detailDraft.confirmDelete &&
       detailDraft.pendingTransitionTo === null
     ) {
       void loadData(true);
@@ -1400,6 +1608,8 @@ export function mountHelpDesk(
         detailDraft = createEmptyDetailDraft();
         modalDraft = createInitialModalDraft();
         clientReopenMode = false;
+        clientEditingResource = false;
+        clientConfirmDelete = false;
         void loadData();
       }
     },

@@ -17,16 +17,22 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from sqlalchemy import text
+from sqlalchemy import or_, text
 from app.core.auth import get_current_user
+from app.core.rbac import visible_project_ids
 from app.db import SessionLocal
 from app.models.models import (
+    AppDeployment,
+    Cluster,
     Domain,
+    ExternalAgentNode,
     HelpDeskMessage,
     HelpDeskTicket,
     User,
     UserBucket,
     UserDatabase,
+    UserMailbox,
+    UserVolume,
     VMTask,
 )
 
@@ -93,6 +99,10 @@ class ChangeStatusRequest(BaseModel):
 class UpdateTriageRequest(BaseModel):
     priority: str
     assigneeUsername: Optional[str] = None
+
+
+class UpdateResourceRequest(BaseModel):
+    resource: Dict[str, Any]
 
 
 def _iso_utc(dt: Optional[datetime.datetime]) -> Optional[str]:
@@ -230,60 +240,148 @@ def _get_accessible_ticket(db, ticket_id: str, user: User) -> HelpDeskTicket:
 
 @router.get("/resources")
 def list_available_resources(current_user: User = Depends(get_current_user)):
-    """Возвращает реальные ресурсы аккаунта (ВМ, БД, S3, домены и квоты) для привязки к тикету."""
+    """Возвращает все реальные сервисы пользователя (включая ресурсы его проектов),
+    сортируя запущенные/активные сервисы наверх списка."""
     db = SessionLocal()
     try:
         is_admin = _effective_role(current_user) == "admin"
+        proj_ids = [] if is_admin else visible_project_ids(db, current_user)
         resources: List[Dict[str, Any]] = []
 
-        vm_q = db.query(VMTask)
-        if not is_admin:
-            vm_q = vm_q.filter(VMTask.owner_id == current_user.id)
-        for vm in vm_q.order_by(VMTask.id.desc()).limit(40).all():
+        def _owner_or_proj(model_cls):
+            if is_admin:
+                return db.query(model_cls)
+            if hasattr(model_cls, "project_id") and proj_ids:
+                return db.query(model_cls).filter(
+                    or_(
+                        model_cls.owner_id == current_user.id,
+                        model_cls.project_id.in_(proj_ids),
+                    )
+                )
+            return db.query(model_cls).filter(model_cls.owner_id == current_user.id)
+
+        # Карта id ВМ -> имя ВМ для отображения связей БД и сетевых дисков
+        all_user_vms = _owner_or_proj(VMTask).order_by(VMTask.id.desc()).limit(60).all()
+        vm_name_by_id = {v.id: v.name for v in all_user_vms}
+
+        # 1. Виртуальные машины (сначала Running)
+        sorted_vms = sorted(
+            all_user_vms,
+            key=lambda v: (0 if (v.status or "").lower() == "running" else 1, -(v.id or 0)),
+        )
+        for vm in sorted_vms:
             resources.append({
                 "kind": "vm",
                 "id": f"vm-{vm.id}",
+                "rawId": vm.id,
                 "name": vm.name,
                 "osName": vm.os_type or "Linux",
                 "vcpus": vm.cpu_cores or 1,
                 "ramMb": int((vm.memory_gb or 1) * 1024),
                 "vmStatus": vm.status or "Running",
+                **({"ipAddress": vm.static_ip} if getattr(vm, "static_ip", None) else {}),
             })
 
-        db_q = db.query(UserDatabase)
-        if not is_admin:
-            db_q = db_q.filter(UserDatabase.owner_id == current_user.id)
-        for udb in db_q.order_by(UserDatabase.id.desc()).limit(30).all():
+        # 2. Деплои приложений и сервисы из Маркетплейса
+        deps = _owner_or_proj(AppDeployment).order_by(AppDeployment.id.desc()).limit(40).all()
+        for dep in sorted(deps, key=lambda d: (0 if (d.status or "").lower() == "running" else 1, -(d.id or 0))):
+            resources.append({
+                "kind": "deployment",
+                "id": f"dep-{dep.id}",
+                "rawId": dep.id,
+                "name": dep.name,
+                "stack": dep.stack or "compose",
+                "appPort": dep.app_port or 3000,
+                "deployStatus": dep.status or "Running",
+                **({"vmName": dep.vm_name} if dep.vm_name else {}),
+            })
+
+        # 3. Управляемые базы данных (PostgreSQL / MySQL)
+        for udb in _owner_or_proj(UserDatabase).order_by(UserDatabase.id.desc()).limit(40).all():
             engine = "postgresql" if (udb.db_type or "").startswith("postgres") else "mysql"
+            bound_vm = vm_name_by_id.get(udb.associated_vm_id) if udb.associated_vm_id else None
             resources.append({
                 "kind": "database",
                 "id": f"db-{udb.id}",
+                "rawId": udb.id,
                 "name": udb.db_name,
                 "engine": engine,
+                "dbStatus": udb.status or "Active",
+                **({"boundVmName": bound_vm} if bound_vm else {}),
             })
 
-        b_q = db.query(UserBucket).filter(UserBucket.purpose == "user")
-        if not is_admin:
-            b_q = b_q.filter(UserBucket.owner_id == current_user.id)
-        for bucket in b_q.order_by(UserBucket.id.desc()).limit(30).all():
+        # 4. S3-бакеты
+        b_q = _owner_or_proj(UserBucket).filter(UserBucket.purpose == "user")
+        for bucket in b_q.order_by(UserBucket.id.desc()).limit(40).all():
             resources.append({
                 "kind": "s3",
                 "id": f"s3-{bucket.id}",
+                "rawId": bucket.id,
                 "name": bucket.bucket_name,
             })
 
-        d_q = db.query(Domain)
-        if not is_admin:
-            d_q = d_q.filter(Domain.owner_id == current_user.id)
-        for dom in d_q.order_by(Domain.id.desc()).limit(30).all():
+        # 5. Сетевые LVM-диски
+        vol_q = db.query(UserVolume) if is_admin else db.query(UserVolume).filter(UserVolume.owner_id == current_user.id)
+        for vol in vol_q.order_by(UserVolume.id.desc()).limit(40).all():
+            att_vm = vm_name_by_id.get(vol.attached_vm_id) if vol.attached_vm_id else None
+            resources.append({
+                "kind": "volume",
+                "id": f"vol-{vol.id}",
+                "rawId": vol.id,
+                "name": vol.name,
+                "sizeGb": vol.size_gb or 10,
+                "volumeStatus": vol.status or "Available",
+                **({"attachedVmName": att_vm} if att_vm else {}),
+            })
+
+        # 6. Кластеры ВМ
+        cl_q = db.query(Cluster) if is_admin else db.query(Cluster).filter(Cluster.owner_id == current_user.id)
+        for cl in cl_q.order_by(Cluster.id.desc()).limit(30).all():
+            resources.append({
+                "kind": "cluster",
+                "id": f"cluster-{cl.id}",
+                "rawId": cl.id,
+                "name": cl.name,
+                "clusterStatus": cl.status or "Active",
+            })
+
+        # 7. Домены и TLS
+        d_q = db.query(Domain) if is_admin else db.query(Domain).filter(Domain.owner_id == current_user.id)
+        for dom in d_q.order_by(Domain.id.desc()).limit(40).all():
             tls_st = "active" if dom.ssl_ok else ("error" if dom.ssl_status == "error" else "pending")
             resources.append({
                 "kind": "domain",
                 "id": f"dom-{dom.id}",
+                "rawId": dom.id,
                 "name": dom.domain,
                 "tlsStatus": tls_st,
+                "targetPort": dom.target_port,
             })
 
+        # 8. Почтовые ящики
+        m_q = db.query(UserMailbox) if is_admin else db.query(UserMailbox).filter(UserMailbox.owner_id == current_user.id)
+        for mb in m_q.order_by(UserMailbox.id.desc()).limit(30).all():
+            resources.append({
+                "kind": "mail",
+                "id": f"mail-{mb.id}",
+                "rawId": mb.id,
+                "name": mb.email,
+                "quotaMb": mb.quota_mb or 500,
+            })
+
+        # 9. Подключённые внешние серверы (агенты)
+        ext_q = db.query(ExternalAgentNode) if is_admin else db.query(ExternalAgentNode).filter(ExternalAgentNode.owner_id == current_user.id)
+        for node in ext_q.order_by(ExternalAgentNode.id.desc()).limit(30).all():
+            resources.append({
+                "kind": "external_server",
+                "id": f"ext-{node.id}",
+                "rawId": node.id,
+                "name": node.display_name or node.hostname,
+                **({"ipAddress": node.ip_address} if node.ip_address else {}),
+                "nodeStatus": node.status or "Online",
+            })
+
+        # 10. Квота аккаунта и общий вопрос
         resources.append({
             "kind": "quota",
             "id": "quota-account",
@@ -677,5 +775,54 @@ def update_ticket_triage(
         db.commit()
         db.refresh(ticket)
         return _serialize_ticket(db, ticket, "admin")
+    finally:
+        db.close()
+
+
+@router.patch("/tickets/{ticket_id}/resource")
+def update_ticket_resource(
+    ticket_id: str,
+    req: UpdateResourceRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Позволяет привязать или сменить привязанный работающий сервис у обращения."""
+    db = SessionLocal()
+    try:
+        role = _effective_role(current_user)
+        ticket = _get_accessible_ticket(db, ticket_id, current_user)
+        res = req.resource if isinstance(req.resource, dict) else {}
+        res_kind = str(res.get("kind") or "general")
+        res_name = str(res.get("name") or "Общий вопрос").strip() or "Общий вопрос"
+
+        normalized = {
+            **res,
+            "kind": res_kind,
+            "id": str(res.get("id") or res_kind),
+            "name": res_name,
+        }
+        ticket.resource_json = json.dumps(normalized, ensure_ascii=False)
+        ticket.updated_at = datetime.datetime.utcnow()
+        db.commit()
+        db.refresh(ticket)
+        return _serialize_ticket(db, ticket, role)
+    finally:
+        db.close()
+
+
+@router.delete("/tickets/{ticket_id}")
+def delete_ticket(
+    ticket_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Удаляет обращение вместе с историей сообщений (доступно автору тикета и администратору)."""
+    db = SessionLocal()
+    try:
+        ticket = _get_accessible_ticket(db, ticket_id, current_user)
+        deleted_id = str(ticket.id)
+        deleted_code = ticket.code
+        db.query(HelpDeskMessage).filter(HelpDeskMessage.ticket_id == ticket.id).delete()
+        db.delete(ticket)
+        db.commit()
+        return {"deleted": True, "deletedId": deleted_id, "code": deleted_code}
     finally:
         db.close()

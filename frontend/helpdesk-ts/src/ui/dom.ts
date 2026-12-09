@@ -96,13 +96,21 @@ export function statusBadgeClass(status: TicketStatus): string {
 export function resourceKindIcon(kind: ResourceKind): IconName {
   switch (kind) {
     case 'vm':
+    case 'external_server':
       return 'server';
+    case 'deployment':
+      return 'rocket';
     case 'database':
       return 'database';
     case 's3':
+    case 'volume':
       return 'hardDrive';
+    case 'cluster':
+      return 'layers';
     case 'domain':
       return 'globe';
+    case 'mail':
+      return 'mail';
     case 'quota':
       return 'sliders';
     case 'general':
