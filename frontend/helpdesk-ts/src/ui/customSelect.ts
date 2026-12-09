@@ -39,14 +39,14 @@ export function renderCustomSelectHtml(options: {
   const selected = items.find((opt) => opt.value === value);
   const displayLabel = selected ? selected.label : placeholder;
   const padStyle = compact
-    ? 'padding: 8px 12px; height: 38px; font-size: 0.85rem;'
-    : '';
+    ? 'padding: 0 12px; height: 38px; font-size: 0.85rem;'
+    : 'padding: 11px 14px;';
 
   return `
     <div
-      class="custom-select-container"
+      class="custom-select-container ${compact ? 'is-compact' : ''} ${isOpen ? 'is-dropdown-open' : ''}"
       data-hd-select-root="${escapeHtml(id)}"
-      style="position: relative; ${style}"
+      style="position: relative; width: 100%; ${style}"
     >
       <button
         type="button"
@@ -61,7 +61,7 @@ export function renderCustomSelectHtml(options: {
         ${iconSvg(
           'chevronDown',
           15,
-          `opacity:0.75;transform:${isOpen ? 'rotate(180deg)' : 'rotate(0deg)'};transition:transform 0.2s cubic-bezier(0.22,1,0.36,1);`
+          `opacity:0.75;transform:${isOpen ? 'rotate(180deg)' : 'rotate(0deg)'};transition:transform 0.18s cubic-bezier(0.22,1,0.36,1);`
         )}
       </button>
 

@@ -264,6 +264,48 @@ export function mountHelpDesk(
   };
 
   /**
+   * Выравнивает открытый выпадающий список по свободному месту во viewport / шторке:
+   * если снизу мало места, раскрывает меню строго вверх (.open-upward) или плавно докручивает.
+   */
+  const adjustOpenSelectPlacement = (): void => {
+    if (!openSelectId) return;
+    requestAnimationFrame(() => {
+      const rootScope = portalRoot.querySelector(
+        `[data-hd-select-root="${openSelectId}"]`
+      )
+        ? portalRoot
+        : container;
+      const selectRoot = rootScope.querySelector<HTMLElement>(
+        `[data-hd-select-root="${openSelectId}"]`
+      );
+      const optionsEl = selectRoot?.querySelector<HTMLElement>(
+        '.custom-select-options'
+      );
+      if (!selectRoot || !optionsEl) return;
+
+      const rect = selectRoot.getBoundingClientRect();
+      const scrollParent = selectRoot.closest<HTMLElement>('.slide-over-body');
+      const bottomBound = scrollParent
+        ? scrollParent.getBoundingClientRect().bottom
+        : window.visualViewport?.height || window.innerHeight;
+      const topBound = scrollParent
+        ? scrollParent.getBoundingClientRect().top
+        : 0;
+      const spaceBelow = bottomBound - rect.bottom;
+      const spaceAbove = rect.top - topBound;
+
+      if (spaceBelow < 220 && spaceAbove > spaceBelow && spaceAbove > 150) {
+        optionsEl.classList.add('open-upward');
+      } else {
+        optionsEl.classList.remove('open-upward');
+        if (scrollParent && spaceBelow < 220) {
+          optionsEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    });
+  };
+
+  /**
    * Обновляет только внутренний слот шторки создания заявки (`#hd-create-drawer-slot`),
    * не трогая основную вкладку и не перезапуская CSS-анимации `.slide-over-overlay` / `.slide-over-content`.
    */
@@ -307,6 +349,7 @@ export function mountHelpDesk(
     } else {
       portalRoot.innerHTML = renderSimpleClientCreateDrawerHtml(drawerOptions);
     }
+    adjustOpenSelectPlacement();
   };
 
   const render = (): void => {
@@ -703,6 +746,7 @@ export function mountHelpDesk(
         }
       }
     }
+    adjustOpenSelectPlacement();
   };
 
   /**

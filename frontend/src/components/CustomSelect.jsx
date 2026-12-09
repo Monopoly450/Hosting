@@ -49,13 +49,13 @@ export default function CustomSelect({ value, onChange, options, placeholder = '
 
     return (
         <div
-            className={`custom-select-container ${className}`}
+            className={`custom-select-container ${isOpen ? 'is-dropdown-open' : ''} ${className}`}
             ref={containerRef}
             style={{ position: 'relative', width: '100%', ...style }}
         >
             <button
                 type="button"
-                className={`custom-select-trigger form-control ${isOpen ? 'is-open' : ''}`}
+                className={`custom-select-trigger form-control ${isOpen ? 'is-open' : ''} ${isOpen && openUpward ? 'is-open-upward' : ''}`}
                 onClick={() => !disabled && setIsOpen(!isOpen)}
                 disabled={disabled}
                 style={{
@@ -94,21 +94,19 @@ export default function CustomSelect({ value, onChange, options, placeholder = '
                                     opacity: opt.disabled ? 0.5 : 1,
                                 }}
                             >
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
-                                    <span style={{ fontWeight: opt.sublabel ? 600 : 500, lineHeight: 1.3 }}>{opt.label}</span>
+                                <div className="custom-select-opt-text">
+                                    <span className="custom-select-opt-label">{opt.label}</span>
                                     {opt.sublabel && (
-                                        <span
-                                            style={{
-                                                fontSize: '0.76rem',
-                                                opacity: isSelected ? 0.9 : 0.72,
-                                                lineHeight: 1.3,
-                                            }}
-                                        >
+                                        <span className="custom-select-opt-sub">
                                             {opt.sublabel}
                                         </span>
                                     )}
                                 </div>
-                                {isSelected && <Check size={14} style={{ flexShrink: 0 }} />}
+                                {isSelected && (
+                                    <span className="custom-select-opt-check">
+                                        <Check size={15} style={{ flexShrink: 0 }} />
+                                    </span>
+                                )}
                             </li>
                         );
                     })}

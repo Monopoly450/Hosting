@@ -220,7 +220,7 @@ export function renderAdminLiveChatHeaderHtml(options: {
           : ''
       }
 
-      <div style="min-width: 215px;">
+      <div style="width: 240px; max-width: 100%;">
         ${renderCustomSelectHtml({
           id: 'chat-assign-specialist',
           value: thread.assigneeUsername ?? '',

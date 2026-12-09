@@ -37,11 +37,11 @@ html:has(#helpdesk-app) {
   --sidebar-active-border: rgba(255, 92, 0, 0.4);
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', Consolas, monospace;
-  --radius-sm: 4px;
-  --radius-md: 4px;
-  --radius-lg: 4px;
-  --radius-xl: 4px;
-  --radius-pill: 4px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-pill: 0px;
   --shadow-sm: none;
   --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.16);
   --transition-fast: 100ms ease;
@@ -131,7 +131,7 @@ body:has(#helpdesk-app) *::after {
   background: var(--accent-primary);
   width: 30px;
   height: 30px;
-  border-radius: 4px;
+  border-radius: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -224,7 +224,7 @@ body:has(#helpdesk-app) *::after {
   min-width: 22px;
   height: 20px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: 0;
   font-size: 0.74rem;
   font-weight: 700;
   font-family: var(--font-mono);
@@ -543,9 +543,12 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 /* Выровненная панель фильтров и поиска очереди администратора */
 .hd-toolbar-card {
+  position: relative;
+  z-index: 30;
+  overflow: visible;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
+  border-radius: 0;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
@@ -632,7 +635,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   gap: 6px;
   max-width: 100%;
   padding: 3px 9px;
-  border-radius: 4px;
+  border-radius: 0;
   border: 1px solid var(--border-default);
   background: var(--bg-surface-hover);
   color: var(--text-heading);
@@ -753,7 +756,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-queue-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
+  border-radius: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -766,7 +769,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   min-height: 310px;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
+  border-radius: 0;
 }
 
 .hd-queue-head {
@@ -848,7 +852,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 .hd-pipe-step {
   padding: 9px 12px;
-  border-radius: var(--radius-sm);
+  border-radius: 0;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-hover);
   display: flex;
@@ -862,7 +866,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-pipe-dot {
   width: 20px;
   height: 20px;
-  border-radius: 50%;
+  border-radius: 0;
   border: 1.5px solid var(--border-hover);
   display: inline-flex;
   align-items: center;
@@ -925,7 +929,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-avatar {
   width: 34px;
   height: 34px;
-  border-radius: var(--radius-sm);
+  border-radius: 0;
   background: var(--bg-surface-active);
   border: 1px solid var(--border-default);
   color: var(--text-heading);
@@ -956,7 +960,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   min-width: 0;
   padding: 12px 16px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: 0;
   background: var(--bg-surface-hover);
 }
 
@@ -990,7 +994,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 .hd-priority-tile {
   padding: 10px 12px;
-  border-radius: var(--radius-md);
+  border-radius: 0;
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   cursor: pointer;
@@ -1119,7 +1123,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-client-sidebar {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 8px;
+  border-radius: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1190,7 +1194,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-client-chat-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 8px;
+  border-radius: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1198,6 +1202,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-client-chat-header {
+  position: relative;
+  z-index: 25;
   padding: 15px 22px;
   border-bottom: 1px solid var(--border-default);
   background: var(--bg-surface);
@@ -1213,8 +1219,9 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   width: 54px;
   height: 54px;
   margin: 0 auto;
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--accent-primary-light);
+  border: 1px solid rgba(255, 92, 0, 0.28);
   color: var(--accent-primary);
   display: flex;
   align-items: center;
@@ -1256,7 +1263,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
   border-left: 3.5px solid var(--accent-primary);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 14px 16px;
   margin-bottom: 6px;
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
@@ -1277,7 +1284,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   color: var(--accent-primary);
   background: var(--accent-primary-light);
   padding: 2px 7px;
-  border-radius: 4px;
+  border-radius: 0;
 }
 
 .hd-brief-res {
@@ -1285,7 +1292,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--bg-surface-hover);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
@@ -1333,7 +1340,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
-  border-radius: 999px;
+  border-radius: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
   font-size: 0.78rem;
@@ -1363,7 +1370,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 .hd-day-divider span {
   padding: 3px 11px;
-  border-radius: 999px;
+  border-radius: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
   font-size: 0.73rem;
@@ -1401,7 +1408,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-support-badge-avatar {
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--accent-primary);
   color: #fff;
   font-family: var(--font-mono);
@@ -1424,14 +1431,14 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-bubble--outgoing {
   background: linear-gradient(135deg, #FF5C00 0%, #EA580C 100%);
   color: #ffffff;
-  border-radius: 14px 14px 3px 14px;
+  border-radius: 0;
 }
 
 .hd-bubble--incoming {
   background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-default);
-  border-radius: 14px 14px 14px 3px;
+  border-radius: 0;
 }
 
 .hd-bubble-author {
@@ -1469,7 +1476,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-client-resolution-box {
   margin-top: 6px;
   padding: 14px 16px;
-  border-radius: 8px;
+  border-radius: 0;
   border: 1px solid rgba(16, 185, 129, 0.45);
   background: var(--bg-surface);
   box-shadow: 0 2px 10px rgba(16, 185, 129, 0.06);
@@ -1526,7 +1533,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   padding: 6px 6px 6px 14px;
   background: var(--bg-body);
   border: 1.5px solid var(--border-default);
-  border-radius: 8px;
+  border-radius: 0;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
@@ -1561,7 +1568,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-composer-send {
   width: 36px;
   height: 36px;
-  border-radius: 6px;
+  border-radius: 0;
   border: none;
   background: var(--accent-primary);
   color: #ffffff;
@@ -1616,9 +1623,9 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-float-launcher {
-  height: 48px;
+  height: 46px;
   padding: 0 18px;
-  border-radius: 999px;
+  border-radius: 0;
   border: none;
   background: var(--accent-primary);
   color: #ffffff;
@@ -1648,7 +1655,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   min-width: 20px;
   height: 20px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: 0;
   background: rgba(255, 255, 255, 0.24);
   color: #ffffff;
   font-family: var(--font-mono);
@@ -1669,7 +1676,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   height: min(565px, calc(100dvh - 106px));
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: 12px;
+  border-radius: 0;
   box-shadow: 0 22px 54px rgba(15, 23, 42, 0.28);
   display: flex;
   flex-direction: column;
@@ -1702,7 +1709,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-float-brand-icon {
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--accent-primary);
   color: #ffffff;
   display: inline-flex;
@@ -1714,7 +1721,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-float-icon-btn {
   width: 30px;
   height: 30px;
-  border-radius: 6px;
+  border-radius: 0;
   border: none;
   background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
@@ -1776,7 +1783,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-create-tabs-card {
   background: var(--bg-surface-hover);
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 10px;
   margin-bottom: 16px;
 }
@@ -1784,9 +1791,9 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-create-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 4px;
   padding: 4px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--bg-body);
   border: 1px solid var(--border-subtle);
 }
@@ -1798,7 +1805,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   justify-content: center;
   gap: 7px;
   padding: 9px 10px;
-  border-radius: 6px;
+  border-radius: 0;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -1838,7 +1845,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   min-width: 19px;
   height: 19px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: 0;
   font-family: var(--font-mono);
   font-size: 0.71rem;
   font-weight: 700;
@@ -1908,7 +1915,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   align-items: center;
   gap: 11px;
   padding: 11px 13px;
-  border-radius: 8px;
+  border-radius: 0;
   border: 1.5px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
@@ -1955,7 +1962,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-service-pick-card__icon {
   width: 34px;
   height: 34px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--bg-surface-hover);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
@@ -2010,7 +2017,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-service-pick-card__check {
   width: 22px;
   height: 22px;
-  border-radius: 50%;
+  border-radius: 0;
   border: 1.5px solid var(--border-default);
   color: transparent;
   display: inline-flex;
@@ -2020,21 +2027,19 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   transition:
     background 150ms ease,
     border-color 150ms ease,
-    color 150ms ease,
-    transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    color 150ms ease;
 }
 
 .hd-service-pick-card.is-selected .hd-service-pick-card__check {
   background: var(--accent-primary);
   border-color: var(--accent-primary);
   color: #ffffff;
-  transform: scale(1.06);
 }
 
 .hd-service-empty-box {
   background: var(--bg-surface);
   border: 1px dashed var(--border-hover);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 18px 16px;
   text-align: center;
   display: flex;
@@ -2046,7 +2051,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-service-empty-box__icon {
   width: 38px;
   height: 38px;
-  border-radius: 9px;
+  border-radius: 0;
   background: var(--accent-primary-light);
   color: var(--accent-primary);
   display: inline-flex;
@@ -2149,7 +2154,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 .hd-float-spec-pill {
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: 0;
   border: 1px solid var(--border-default);
   background: var(--bg-surface-hover);
   color: var(--text-secondary);
@@ -2182,7 +2187,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--bg-body);
   border: 1px solid var(--border-default);
 }
@@ -2193,7 +2198,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   gap: 7px;
   height: 34px;
   padding: 0 13px;
-  border-radius: 6px;
+  border-radius: 0;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -2229,7 +2234,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   min-width: 20px;
   height: 20px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: 0;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 700;
@@ -2339,7 +2344,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   position: relative;
   width: 36px;
   height: 36px;
-  border-radius: 9px;
+  border-radius: 0;
   background: var(--bg-surface-active);
   border: 1px solid var(--border-default);
   color: var(--text-heading);
@@ -2356,7 +2361,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-admin-chat-avatar.is-lg {
   width: 40px;
   height: 40px;
-  border-radius: 10px;
+  border-radius: 0;
   font-size: 0.8rem;
 }
 
@@ -2380,7 +2385,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-student-badge-avatar {
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--bg-surface-active);
   border: 1px solid var(--border-default);
   color: var(--text-heading);
@@ -2399,7 +2404,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 0;
   font-size: 0.7rem;
   font-weight: 700;
   white-space: nowrap;
@@ -2437,7 +2442,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 3px;
+  border-radius: 0;
   font-family: var(--font-mono);
   font-size: 0.69rem;
   font-weight: 700;
@@ -2477,55 +2482,135 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 /* =====================================================================
-   Аккуратное выпадающее меню CustomSelect без резкой сплошной заливки и сдвига текста
+   Строгие прямые углы и 100% симметрия выпадающего списка CustomSelect
    ===================================================================== */
 
+.hd-stack .form-control,
+.hd-stack .btn,
+.hd-stack .badge,
+.hd-stack .alert,
+.hd-stack .explorer-kpi-card,
+.hd-stack .explorer-seg-tabs,
+.hd-stack .explorer-seg-tab,
+.hd-stack .explorer-gauge-box,
+.hd-stack .ext-top-bar,
+.hd-stack .glass-card,
+.hd-client-layout .form-control,
+.hd-client-layout .btn,
+.hd-client-layout .badge,
+.hd-client-layout .explorer-seg-tabs,
+.hd-client-layout .explorer-seg-tab,
+[data-hd-portal] .form-control,
+[data-hd-portal] .btn,
+[data-hd-portal] .badge,
+[data-hd-portal] .btn-close,
+.hd-float-root .form-control,
+.hd-float-root .btn,
+.hd-float-root .badge,
+.hd-float-root .alert {
+  border-radius: 0 !important;
+}
+
+[data-hd-select-root] {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+[data-hd-select-root].is-dropdown-open {
+  z-index: 1450;
+}
+
+[data-hd-select-root] .custom-select-trigger {
+  width: 100% !important;
+  box-sizing: border-box !important;
+  border-radius: 0 !important;
+  transform: none !important;
+}
+
+[data-hd-select-root] .custom-select-trigger.is-open,
+[data-hd-select-root] .custom-select-trigger:focus {
+  border-color: var(--accent-primary) !important;
+  box-shadow: none !important;
+}
+
 [data-hd-select-root] .custom-select-options {
-  z-index: 1400 !important;
-  padding: 6px !important;
+  position: absolute !important;
+  top: calc(100% - 1px) !important;
+  left: 0 !important;
+  right: 0 !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  z-index: 1450 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  list-style: none !important;
   background: var(--bg-surface) !important;
-  border: 1px solid var(--border-default) !important;
-  border-radius: 8px !important;
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06) !important;
+  border: 1px solid var(--accent-primary) !important;
+  border-radius: 0 !important;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16) !important;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 0;
+}
+
+[data-hd-select-root] .custom-select-options.open-upward {
+  top: auto !important;
+  bottom: calc(100% - 1px) !important;
+  transform-origin: bottom center;
 }
 
 [data-theme="dark"] [data-hd-select-root] .custom-select-options {
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(255, 255, 255, 0.04) !important;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.54) !important;
 }
 
 [data-hd-select-root] .custom-select-option {
-  padding: 9px 11px !important;
-  border-radius: 6px !important;
-  border: 1px solid transparent !important;
+  margin: 0 !important;
+  padding: 10px 14px !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  border-radius: 0 !important;
+  border: none !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
   background: transparent !important;
   color: var(--text-primary) !important;
   transform: none !important;
   transition:
-    background-color 130ms ease,
-    border-color 130ms ease,
-    color 130ms ease !important;
+    background-color 120ms ease,
+    color 120ms ease !important;
+}
+
+[data-hd-select-root] .custom-select-option:last-child {
+  border-bottom: none !important;
+}
+
+[data-hd-select-root].is-compact .custom-select-option {
+  padding: 9px 12px !important;
 }
 
 [data-hd-select-root] .custom-select-option:hover:not(.selected) {
-  padding-left: 11px !important;
+  padding-left: 14px !important;
   background: var(--bg-surface-hover) !important;
-  border-color: var(--border-default) !important;
   color: var(--text-heading) !important;
 }
 
+[data-hd-select-root].is-compact .custom-select-option:hover:not(.selected) {
+  padding-left: 12px !important;
+}
+
 [data-hd-select-root] .custom-select-option.selected {
-  padding-left: 11px !important;
+  padding-left: 14px !important;
   background: var(--accent-primary-light) !important;
-  border-color: rgba(255, 92, 0, 0.34) !important;
   color: var(--text-heading) !important;
+  box-shadow: inset 3px 0 0 var(--accent-primary) !important;
+}
+
+[data-hd-select-root].is-compact .custom-select-option.selected {
+  padding-left: 12px !important;
 }
 
 [data-hd-select-root] .custom-select-option.selected:hover {
   background: rgba(255, 92, 0, 0.13) !important;
-  border-color: var(--accent-primary) !important;
 }
 
 [data-theme="dark"] [data-hd-select-root] .custom-select-option.selected:hover {
