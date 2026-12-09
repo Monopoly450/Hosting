@@ -8,6 +8,7 @@ import { evaluateTicketSla } from '../domain/sla.ts';
 import type { SupportTicket, UserRole } from '../types/helpdesk.ts';
 import {
   escapeHtml,
+  renderCountBadgeHtml,
   resourceKindIcon,
   slaBadgeClass,
   statusBadgeClass,
@@ -151,7 +152,7 @@ export function renderTicketListPaneHtml(options: {
                           ${iconSvg('user', 12)} ${escapeHtml(ticket.authorUsername)}
                           ${ticket.assigneeUsername ? `→ <strong style="color: var(--text-secondary);">${escapeHtml(ticket.assigneeUsername)}</strong>` : ''}
                         </span>
-                        <span style="flex-shrink: 0;">Сообщ.: ${ticket.messages.length}</span>
+                        ${ticket.messages.length > 0 ? `<span style="flex-shrink: 0;">Ответов: ${ticket.messages.length}</span>` : ''}
                        </div>`
                     : ''
                 }
@@ -163,11 +164,18 @@ export function renderTicketListPaneHtml(options: {
     `;
   }
 
+  const queueBadgeHtml =
+    totalScopedCount <= 0
+      ? ''
+      : tickets.length === totalScopedCount
+        ? renderCountBadgeHtml(totalScopedCount, 'muted')
+        : `<span class="hd-notif-num hd-notif-num--muted">${tickets.length} из ${totalScopedCount}</span>`;
+
   return `
     <aside class="hd-queue-card">
       <div class="hd-queue-head">
         <span class="stat-box-title">Очередь обращений</span>
-        <span class="badge" style="font-family: var(--font-mono);">${tickets.length} / ${totalScopedCount}</span>
+        ${queueBadgeHtml}
       </div>
       ${bodyHtml}
     </aside>

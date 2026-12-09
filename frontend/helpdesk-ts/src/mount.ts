@@ -51,7 +51,7 @@ import {
   type CreateModalDraftState,
 } from './ui/createTicketModal.ts';
 import { renderCustomSelectHtml } from './ui/customSelect.ts';
-import { escapeHtml } from './ui/dom.ts';
+import { escapeHtml, renderCountBadgeHtml } from './ui/dom.ts';
 import {
   hasNonDefaultFilters,
   renderFilterBarHtml,
@@ -507,8 +507,6 @@ export function mountHelpDesk(
       const awaitingChatsCount = liveChatsCache.filter(
         (th) => th.awaitingSupport
       ).length;
-      const chatBadgeValue =
-        awaitingChatsCount > 0 ? awaitingChatsCount : liveChatsCache.length;
 
       const adminTopBarHtml = `
         <div class="ext-top-bar">
@@ -547,7 +545,7 @@ export function mountHelpDesk(
               >
                 ${iconSvg('layers', 15)}
                 <span>Обращения и SLA</span>
-                <span class="hd-admin-section-tab__badge">${metrics.openCount}</span>
+                ${renderCountBadgeHtml(metrics.openCount, metrics.breachedCount > 0 ? 'alert' : 'accent')}
               </button>
               <button
                 type="button"
@@ -558,10 +556,10 @@ export function mountHelpDesk(
               >
                 ${iconSvg('messageSquare', 15)}
                 <span>Чат</span>
-                <span
-                  id="hd-admin-top-chat-badge"
-                  class="hd-admin-section-tab__badge ${awaitingChatsCount > 0 ? 'is-alert' : ''}"
-                >${chatBadgeValue}</span>
+                <span id="hd-admin-top-chat-badge" style="display:inline-flex;">${renderCountBadgeHtml(
+                  awaitingChatsCount,
+                  'alert'
+                )}</span>
               </button>
             </div>
 
@@ -754,8 +752,12 @@ export function mountHelpDesk(
     const doneCntEl = container.querySelector<HTMLElement>(
       '#hd-client-done-count'
     );
-    if (openCntEl) openCntEl.textContent = String(activeTickets.length);
-    if (doneCntEl) doneCntEl.textContent = String(doneTickets.length);
+    if (openCntEl) {
+      openCntEl.innerHTML = renderCountBadgeHtml(activeTickets.length, 'accent');
+    }
+    if (doneCntEl) {
+      doneCntEl.innerHTML = renderCountBadgeHtml(doneTickets.length, 'muted');
+    }
 
     listEl.innerHTML = renderClientConversationListItemsHtml({
       displayed,
@@ -842,20 +844,20 @@ export function mountHelpDesk(
       '#hd-admin-top-chat-badge'
     );
     if (topBadge) {
-      topBadge.textContent = String(
-        awaitingCount > 0 ? awaitingCount : liveChatsCache.length
-      );
-      topBadge.classList.toggle('is-alert', awaitingCount > 0);
+      topBadge.innerHTML = renderCountBadgeHtml(awaitingCount, 'alert');
     }
     const cntAll = container.querySelector<HTMLElement>('#hd-chat-cnt-all');
     const cntWait = container.querySelector<HTMLElement>('#hd-chat-cnt-wait');
     const cntMine = container.querySelector<HTMLElement>('#hd-chat-cnt-mine');
-    if (cntAll) cntAll.textContent = String(liveChatsCache.length);
-    if (cntWait) {
-      cntWait.textContent = String(awaitingCount);
-      cntWait.classList.toggle('is-alert', awaitingCount > 0);
+    if (cntAll) {
+      cntAll.innerHTML = renderCountBadgeHtml(liveChatsCache.length, 'muted');
     }
-    if (cntMine) cntMine.textContent = String(mineCount);
+    if (cntWait) {
+      cntWait.innerHTML = renderCountBadgeHtml(awaitingCount, 'alert');
+    }
+    if (cntMine) {
+      cntMine.innerHTML = renderCountBadgeHtml(mineCount, 'accent');
+    }
 
     listEl.innerHTML = renderAdminLiveChatThreadListHtml({
       threads: filtered,

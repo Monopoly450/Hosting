@@ -81,19 +81,19 @@ export function renderCustomSelectHtml(options: {
                       data-hd-select-val="${escapeHtml(item.value)}"
                       style="cursor: pointer;"
                     >
-                      <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0;">
-                        <span style="font-weight: ${item.sublabel ? '600' : '500'}; line-height: 1.3;">
+                      <div class="hd-select-opt-text">
+                        <span class="hd-select-opt-label">
                           ${escapeHtml(item.label)}
                         </span>
                         ${
                           item.sublabel
-                            ? `<span style="font-size: 0.75rem; opacity: ${isSelected ? '0.92' : '0.72'}; line-height: 1.3;">
+                            ? `<span class="hd-select-opt-sub">
                                 ${escapeHtml(item.sublabel)}
                                </span>`
                             : ''
                         }
                       </div>
-                      ${isSelected ? iconSvg('check', 14) : ''}
+                      ${isSelected ? `<span class="hd-select-opt-check">${iconSvg('check', 15)}</span>` : ''}
                     </li>
                   `;
                 })

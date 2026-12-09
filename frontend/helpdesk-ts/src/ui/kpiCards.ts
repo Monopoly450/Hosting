@@ -51,9 +51,19 @@ export function renderKpiCardsHtml(
           <span>${role === 'admin' ? 'Активная очередь' : 'Мои открытые обращения'}</span>
           <span style="color: var(--accent-primary); display: inline-flex;">${iconSvg('messageSquare', 18)}</span>
         </div>
-        <div class="explorer-kpi-value">${metrics.openCount}</div>
+        <div class="explorer-kpi-value" style="${metrics.openCount === 0 ? 'font-size: 1.35rem; color: var(--text-secondary);' : ''}">
+          ${metrics.openCount > 0 ? metrics.openCount : 'Свободно'}
+        </div>
         <div class="explorer-kpi-sub">
-          Всего обращений: <strong>${metrics.totalVisible}</strong> · Решено: <strong>${metrics.resolvedOrClosedCount}</strong>
+          ${
+            metrics.totalVisible === 0
+              ? 'Активных обращений пока нет'
+              : `Всего обращений: <strong>${metrics.totalVisible}</strong>${
+                  metrics.resolvedOrClosedCount > 0
+                    ? ` · Решено: <strong>${metrics.resolvedOrClosedCount}</strong>`
+                    : ''
+                }`
+          }
         </div>
       </button>
 
@@ -92,9 +102,11 @@ export function renderKpiCardsHtml(
           <span>Ожидание клиента</span>
           <span style="color: #0284c7; display: inline-flex;">${iconSvg('pauseCircle', 18)}</span>
         </div>
-        <div class="explorer-kpi-value">${metrics.waitingCustomerCount}</div>
+        <div class="explorer-kpi-value" style="${metrics.waitingCustomerCount === 0 ? 'font-size: 1.35rem; color: var(--text-secondary);' : ''}">
+          ${metrics.waitingCustomerCount > 0 ? metrics.waitingCustomerCount : 'Нет пауз'}
+        </div>
         <div class="explorer-kpi-sub">
-          Таймер SLA поставлен на паузу
+          ${metrics.waitingCustomerCount > 0 ? 'Таймер SLA поставлен на паузу' : 'Все открытые заявки в работе'}
         </div>
       </button>
 

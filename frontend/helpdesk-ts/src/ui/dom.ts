@@ -128,3 +128,23 @@ export function initialsFromUsername(username: string): string {
   }
   return clean.slice(0, 2).toUpperCase();
 }
+
+/**
+ * Компактный счётчик в стиле верхнего индикатора уведомлений (.notif-badge-pill).
+ * Никогда не рендерит «0»: бейдж появляется только когда count > 0.
+ */
+export function renderCountBadgeHtml(
+  count: number,
+  tone: 'accent' | 'alert' | 'muted' = 'accent'
+): string {
+  if (count <= 0) return '';
+  const text = count > 99 ? '99+' : String(count);
+  return `<span class="hd-notif-num hd-notif-num--${tone}">${text}</span>`;
+}
+
+/** Подпись текущей загрузки специалиста без вывода нулей */
+export function formatSpecialistLoadSublabel(activeCount: number): string {
+  return activeCount > 0
+    ? `В работе обращений: ${activeCount}`
+    : 'Свободен для новых обращений';
+}

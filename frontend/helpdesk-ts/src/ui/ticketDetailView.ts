@@ -26,6 +26,7 @@ import { renderCustomSelectHtml, type SelectOptionItem } from './customSelect.ts
 import {
   escapeHtml,
   formatDateTimeRu,
+  formatSpecialistLoadSublabel,
   resourceKindIcon,
   slaBadgeClass,
   slaProgressClass,
@@ -590,7 +591,7 @@ export function renderTicketDetailPaneHtml(options: {
                           items: specialists.map((sp) => ({
                             value: sp.username,
                             label: `${sp.username} (${sp.roleLabel})`,
-                            sublabel: `Активных заявок: ${sp.activeTicketsCount}`,
+                            sublabel: formatSpecialistLoadSublabel(sp.activeTicketsCount),
                           })),
                           openSelectId,
                           compact: true,

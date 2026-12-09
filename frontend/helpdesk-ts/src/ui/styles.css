@@ -1895,10 +1895,11 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-service-cards-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  max-height: 214px;
+  gap: 8px;
+  max-height: 222px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding: 4px;
+  margin: -4px;
 }
 
 .hd-service-pick-card {
@@ -1906,7 +1907,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 10px 12px;
+  padding: 11px 13px;
   border-radius: 8px;
   border: 1.5px solid var(--border-default);
   background: var(--bg-surface);
@@ -1917,14 +1918,23 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   transition:
     border-color 150ms ease,
     background 150ms ease,
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 150ms ease;
 }
 
-.hd-service-pick-card:hover {
-  border-color: var(--border-hover);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+.hd-service-pick-card:hover:not(.is-selected) {
+  border-color: rgba(255, 92, 0, 0.48);
+  background: var(--bg-surface);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+}
+
+.hd-service-pick-card:hover:not(.is-selected) .hd-service-pick-card__icon {
+  border-color: rgba(255, 92, 0, 0.35);
+  background: var(--accent-primary-light);
+  color: var(--accent-primary);
+}
+
+.hd-service-pick-card:hover:not(.is-selected) .hd-service-pick-card__check {
+  border-color: rgba(255, 92, 0, 0.45);
 }
 
 .hd-service-pick-card.is-selected {
@@ -1932,9 +1942,14 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   background: linear-gradient(
     90deg,
     var(--accent-primary-light) 0%,
-    var(--bg-surface) 78%
+    var(--bg-surface) 82%
   );
-  box-shadow: 0 3px 12px rgba(255, 92, 0, 0.12);
+  box-shadow: 0 0 0 2px rgba(255, 92, 0, 0.12);
+}
+
+.hd-service-pick-card.is-selected:hover {
+  border-color: var(--accent-primary-hover);
+  box-shadow: 0 0 0 3px rgba(255, 92, 0, 0.16);
 }
 
 .hd-service-pick-card__icon {
@@ -2414,6 +2429,147 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   border-color: #86EFAC;
 }
 
+/* =====================================================================
+   Компактный цифровой бейдж (в стиле верхнего колокольчика .notif-badge-pill)
+   ===================================================================== */
+
+.hd-notif-num {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  animation: hdBadgePopIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes hdBadgePopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.78);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.hd-notif-num--alert {
+  background: #EF4444;
+  color: #FFFFFF;
+}
+
+.hd-notif-num--accent {
+  background: var(--accent-primary);
+  color: #FFFFFF;
+}
+
+.hd-notif-num--muted {
+  background: var(--bg-surface-active);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+}
+
+/* =====================================================================
+   Аккуратное выпадающее меню CustomSelect без резкой сплошной заливки и сдвига текста
+   ===================================================================== */
+
+[data-hd-select-root] .custom-select-options {
+  z-index: 1400 !important;
+  padding: 6px !important;
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border-default) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06) !important;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+[data-theme="dark"] [data-hd-select-root] .custom-select-options {
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(255, 255, 255, 0.04) !important;
+}
+
+[data-hd-select-root] .custom-select-option {
+  padding: 9px 11px !important;
+  border-radius: 6px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--text-primary) !important;
+  transform: none !important;
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    color 130ms ease !important;
+}
+
+[data-hd-select-root] .custom-select-option:hover:not(.selected) {
+  padding-left: 11px !important;
+  background: var(--bg-surface-hover) !important;
+  border-color: var(--border-default) !important;
+  color: var(--text-heading) !important;
+}
+
+[data-hd-select-root] .custom-select-option.selected {
+  padding-left: 11px !important;
+  background: var(--accent-primary-light) !important;
+  border-color: rgba(255, 92, 0, 0.34) !important;
+  color: var(--text-heading) !important;
+}
+
+[data-hd-select-root] .custom-select-option.selected:hover {
+  background: rgba(255, 92, 0, 0.13) !important;
+  border-color: var(--accent-primary) !important;
+}
+
+[data-theme="dark"] [data-hd-select-root] .custom-select-option.selected:hover {
+  background: rgba(255, 92, 0, 0.24) !important;
+}
+
+.hd-select-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hd-select-opt-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.32;
+  color: var(--text-heading);
+}
+
+[data-hd-select-root] .custom-select-option.selected .hd-select-opt-label {
+  color: var(--accent-primary);
+}
+
+[data-theme="dark"] [data-hd-select-root] .custom-select-option.selected .hd-select-opt-label {
+  color: #FB923C;
+}
+
+.hd-select-opt-sub {
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.32;
+  color: var(--text-secondary) !important;
+}
+
+.hd-select-opt-check {
+  color: var(--accent-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hd-create-tab-panel.is-animating,
   .hd-quota-reveal,
@@ -2422,7 +2578,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   .hd-float-window,
   .hd-float-window.is-closing,
   .hd-header-online-dot,
-  .hd-admin-section-tab__badge.is-alert {
+  .hd-admin-section-tab__badge.is-alert,
+  .hd-notif-num {
     animation: none !important;
   }
 }

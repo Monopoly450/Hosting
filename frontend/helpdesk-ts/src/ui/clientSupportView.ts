@@ -20,7 +20,9 @@ import {
   escapeHtml,
   formatDateTimeRu,
   formatDayLabelRu,
+  formatSpecialistLoadSublabel,
   formatTimeShortRu,
+  renderCountBadgeHtml,
   resourceKindIcon,
   statusBadgeClass,
 } from './dom.ts';
@@ -670,7 +672,7 @@ export function renderClientSupportTabHtml(options: {
               data-hd-client-scope="active"
               style="justify-content: center; padding: 6px 10px; font-size: 0.82rem;"
             >
-              Открытые <span class="explorer-seg-count" id="hd-client-open-count">${activeTickets.length}</span>
+              <span>Открытые</span><span id="hd-client-open-count" style="display:inline-flex;">${renderCountBadgeHtml(activeTickets.length, 'accent')}</span>
             </button>
             <button
               type="button"
@@ -678,7 +680,7 @@ export function renderClientSupportTabHtml(options: {
               data-hd-client-scope="done"
               style="justify-content: center; padding: 6px 10px; font-size: 0.82rem;"
             >
-              Архив <span class="explorer-seg-count" id="hd-client-done-count">${doneTickets.length}</span>
+              <span>Архив</span><span id="hd-client-done-count" style="display:inline-flex;">${renderCountBadgeHtml(doneTickets.length, 'muted')}</span>
             </button>
           </div>
         </div>
@@ -774,13 +776,15 @@ export function renderSimpleClientCreateDrawerInnerHtml(
       value: '',
       label: 'Автоматически — наименее загруженному специалисту',
       sublabel: leastLoaded
-        ? `Сейчас получит: ${leastLoaded.username} (${leastLoaded.roleLabel} · активных: ${leastLoaded.activeTicketsCount})`
+        ? leastLoaded.activeTicketsCount > 0
+          ? `Сейчас получит: ${leastLoaded.username} (${leastLoaded.roleLabel} · в работе: ${leastLoaded.activeTicketsCount})`
+          : `Сейчас свободен: ${leastLoaded.username} (${leastLoaded.roleLabel})`
         : 'Заявка уйдёт свободному преподавателю или администратору',
     },
     ...specialists.map((spec) => ({
       value: spec.username,
       label: `${spec.username} — ${spec.roleLabel}`,
-      sublabel: `Активных обращений в очереди: ${spec.activeTicketsCount}`,
+      sublabel: formatSpecialistLoadSublabel(spec.activeTicketsCount),
     })),
   ];
 
@@ -832,7 +836,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
                     <span class="hd-service-pick-card__title">${escapeHtml(res.name)}</span>
                     <span class="hd-service-pick-card__sub">
                       <span class="hd-service-live-dot"></span>
-                      <span>${escapeHtml(formatResourceSummary(res))}${liveSub ? ` · ${escapeHtml(liveSub)}` : ''}</span>
+                      <span>${escapeHtml(liveSub || formatResourceSummary(res))}</span>
                     </span>
                   </span>
                   <span class="hd-service-pick-card__check">
@@ -946,7 +950,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
             >
               ${iconSvg('layers', 15)}
               <span>Выбор сервиса</span>
-              <span class="hd-create-tab__badge">${liveServices.length}</span>
+              ${renderCountBadgeHtml(liveServices.length, 'accent')}
             </button>
             <button
               type="button"

@@ -7,8 +7,10 @@ import { renderCustomSelectHtml, type SelectOptionItem } from './customSelect.ts
 import {
   escapeHtml,
   formatDayLabelRu,
+  formatSpecialistLoadSublabel,
   formatTimeShortRu,
   initialsFromUsername,
+  renderCountBadgeHtml,
 } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
@@ -156,7 +158,7 @@ export function renderAdminLiveChatHeaderHtml(options: {
     ...specialists.map((sp) => ({
       value: sp.username,
       label: `${sp.username} (${sp.roleLabel})`,
-      sublabel: `Активных задач: ${sp.activeTicketsCount}`,
+      sublabel: formatSpecialistLoadSublabel(sp.activeTicketsCount),
     })),
   ];
 
@@ -193,8 +195,11 @@ export function renderAdminLiveChatHeaderHtml(options: {
           }
         </div>
         <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 3px;">
-          Сообщений в диалоге: <strong style="color: var(--text-secondary);">${thread.messages.length}</strong>
-          · Прямая синхронизация каждые 2 с
+          ${
+            thread.messages.length > 0
+              ? `Сообщений в диалоге: <strong style="color: var(--text-secondary);">${thread.messages.length}</strong> · `
+              : ''
+          }Прямая синхронизация каждые 2 с
         </div>
       </div>
     </div>
@@ -418,9 +423,7 @@ export function renderAdminLiveChatWorkspaceHtml(options: {
               <strong style="font-size: 0.98rem; color: var(--text-heading);">Онлайн-диалоги</strong>
               <span class="hd-live-dot-tiny" title="Синхронизация каждые 2 с"></span>
             </div>
-            <span class="badge badge-neutral" style="font-family: var(--font-mono); font-size: 0.73rem;">
-              ${allThreads.length}
-            </span>
+            ${renderCountBadgeHtml(allThreads.length, 'muted')}
           </div>
 
           <div class="explorer-seg-tabs" style="width: 100%; display: grid; grid-template-columns: 1fr 1.25fr 0.9fr;">
@@ -430,7 +433,7 @@ export function renderAdminLiveChatWorkspaceHtml(options: {
               data-hd-chat-scope="all"
               style="justify-content: center; padding: 6px 6px; font-size: 0.78rem;"
             >
-              Все <span class="explorer-seg-count" id="hd-chat-cnt-all">${allThreads.length}</span>
+              <span>Все</span><span id="hd-chat-cnt-all" style="display:inline-flex;">${renderCountBadgeHtml(allThreads.length, 'muted')}</span>
             </button>
             <button
               type="button"
@@ -438,7 +441,7 @@ export function renderAdminLiveChatWorkspaceHtml(options: {
               data-hd-chat-scope="awaiting"
               style="justify-content: center; padding: 6px 6px; font-size: 0.78rem;"
             >
-              Ждут <span class="explorer-seg-count ${awaitingCount > 0 ? 'is-alert' : ''}" id="hd-chat-cnt-wait">${awaitingCount}</span>
+              <span>Ждут</span><span id="hd-chat-cnt-wait" style="display:inline-flex;">${renderCountBadgeHtml(awaitingCount, 'alert')}</span>
             </button>
             <button
               type="button"
@@ -446,7 +449,7 @@ export function renderAdminLiveChatWorkspaceHtml(options: {
               data-hd-chat-scope="mine"
               style="justify-content: center; padding: 6px 6px; font-size: 0.78rem;"
             >
-              Мои <span class="explorer-seg-count" id="hd-chat-cnt-mine">${mineCount}</span>
+              <span>Мои</span><span id="hd-chat-cnt-mine" style="display:inline-flex;">${renderCountBadgeHtml(mineCount, 'accent')}</span>
             </button>
           </div>
 

@@ -6,7 +6,7 @@ import type {
   TicketSortBy,
 } from '../types/helpdesk.ts';
 import { renderCustomSelectHtml, type SelectOptionItem } from './customSelect.ts';
-import { escapeHtml } from './dom.ts';
+import { escapeHtml, renderCountBadgeHtml } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
 export type HelpDeskViewMode = 'split' | 'table';
@@ -71,14 +71,14 @@ export function renderFilterBarHtml(options: {
   return `
     <div class="hd-toolbar-card">
       <div class="hd-toolbar-top">
-        <!-- Сегментированные фильтры статусов со счётчиками -->
+        <!-- Сегментированные фильтры статусов со счётчиками (нули не выводятся) -->
         <div class="explorer-seg-tabs hd-seg-tabs-uniform">
           <button
             type="button"
             class="explorer-seg-tab ${isAll ? 'active' : ''}"
             data-hd-chip="all"
           >
-            Все <span class="explorer-seg-count">${metrics.totalVisible}</span>
+            Все ${renderCountBadgeHtml(metrics.totalVisible, 'muted')}
           </button>
           <button
             type="button"
@@ -86,22 +86,21 @@ export function renderFilterBarHtml(options: {
             data-hd-chip="assigned_mine"
             title="Обращения, назначенные лично вам"
           >
-            Назначены мне <span class="explorer-seg-count">${myAssignedCount}</span>
+            Назначены мне ${renderCountBadgeHtml(myAssignedCount, 'accent')}
           </button>
           <button
             type="button"
             class="explorer-seg-tab ${isActive ? 'active' : ''}"
             data-hd-chip="active_only"
           >
-            Открытые <span class="explorer-seg-count">${metrics.openCount}</span>
+            Открытые ${renderCountBadgeHtml(metrics.openCount, 'accent')}
           </button>
           <button
             type="button"
             class="explorer-seg-tab ${isWaiting ? 'active' : ''}"
             data-hd-chip="waiting_customer"
           >
-            Ожидают ответа
-            ${metrics.waitingCustomerCount > 0 ? `<span class="explorer-seg-count">${metrics.waitingCustomerCount}</span>` : ''}
+            Ожидают ответа ${renderCountBadgeHtml(metrics.waitingCustomerCount, 'accent')}
           </button>
           <button
             type="button"
@@ -115,8 +114,7 @@ export function renderFilterBarHtml(options: {
             class="explorer-seg-tab ${isBreached ? 'active' : ''}"
             data-hd-chip="sla_breached"
           >
-            Просрочен SLA
-            ${metrics.breachedCount > 0 ? `<span class="explorer-seg-count danger">${metrics.breachedCount}</span>` : ''}
+            Просрочен SLA ${renderCountBadgeHtml(metrics.breachedCount, 'alert')}
           </button>
         </div>
 

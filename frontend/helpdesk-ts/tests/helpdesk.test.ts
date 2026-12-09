@@ -40,6 +40,10 @@ import { buildInitialSeedTickets } from '../src/services/seedData.ts';
 import type { HelpDeskActor, SupportTicket } from '../src/types/helpdesk.ts';
 import { filterLiveChatThreads } from '../src/ui/adminLiveChatView.ts';
 import { renderSimpleClientCreateDrawerInnerHtml } from '../src/ui/clientSupportView.ts';
+import {
+  formatSpecialistLoadSublabel,
+  renderCountBadgeHtml,
+} from '../src/ui/dom.ts';
 
 const CLIENT_IVAN: HelpDeskActor = {
   username: 'student_ivan',
@@ -685,4 +689,13 @@ test('Шторка создания обращения рендерит 2 вкл
   });
   assert.ok(quotaHtml.includes('Увеличение квот и лимитов'));
   assert.ok(quotaHtml.includes('hd-create-quota-delta'));
+
+  // Проверка отсутствия нулей на счётчиках и в подписях специалистов
+  assert.equal(renderCountBadgeHtml(0), '');
+  assert.ok(renderCountBadgeHtml(4, 'alert').includes('4'));
+  assert.equal(
+    formatSpecialistLoadSublabel(0),
+    'Свободен для новых обращений'
+  );
+  assert.equal(formatSpecialistLoadSublabel(2), 'В работе обращений: 2');
 });
