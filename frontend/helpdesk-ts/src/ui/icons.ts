@@ -40,7 +40,10 @@ export type IconName =
   | 'externalLink'
   | 'rocket'
   | 'mail'
-  | 'link';
+  | 'link'
+  | 'play'
+  | 'ban'
+  | 'fileText';
 
 const ICON_PATHS: Readonly<Record<IconName, string>> = {
   layers:
@@ -103,12 +106,16 @@ const ICON_PATHS: Readonly<Record<IconName, string>> = {
     '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
   link:
     '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  fileText:
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
 };
 
 export function iconSvg(
   name: IconName,
-  size: number = 15,
+  size: number = 16,
   extraStyle: string = ''
 ): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;${extraStyle}" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;flex-shrink:0;${extraStyle}" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
 }

@@ -125,14 +125,14 @@ export function renderFilterBarHtml(options: {
             class="explorer-seg-tab ${viewMode === 'split' ? 'active' : ''}"
             data-hd-view-mode="split"
           >
-            ${iconSvg('columns', 15)} Инспектор
+            ${iconSvg('columns', 16)} Инспектор
           </button>
           <button
             type="button"
             class="explorer-seg-tab ${viewMode === 'table' ? 'active' : ''}"
             data-hd-view-mode="table"
           >
-            ${iconSvg('table', 15)} Таблица
+            ${iconSvg('table', 16)} Таблица
           </button>
         </div>
       </div>
@@ -141,7 +141,7 @@ export function renderFilterBarHtml(options: {
       <div class="hd-toolbar-controls ${showReset ? 'has-reset' : ''}">
         <div class="hd-search-box">
           <span class="hd-search-icon">
-            ${iconSvg('search', 15)}
+            ${iconSvg('search', 16)}
           </span>
           <input
             type="text"
@@ -172,7 +172,7 @@ export function renderFilterBarHtml(options: {
 
         ${
           showReset
-            ? `<button type="button" class="btn btn-secondary btn-sm hd-toolbar-reset" data-hd-action="reset-filters">${iconSvg('x', 13)} Сбросить</button>`
+            ? `<button type="button" class="btn btn-secondary btn-sm hd-toolbar-reset" data-hd-action="reset-filters">${iconSvg('x', 15)} Сбросить</button>`
             : ''
         }
       </div>

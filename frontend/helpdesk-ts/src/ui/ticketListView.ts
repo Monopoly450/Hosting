@@ -66,7 +66,7 @@ export function renderTicketListPaneHtml(options: {
           hasActiveFilters
             ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="reset-filters">Сбросить фильтры</button>`
             : actorRole !== 'admin'
-              ? `<button type="button" class="btn btn-primary btn-sm" data-hd-action="open-create">${iconSvg('plus', 14)} Создать обращение</button>`
+              ? `<button type="button" class="btn btn-primary btn-sm" data-hd-action="open-create">${iconSvg('plus', 15)} Создать обращение</button>`
               : ''
         }
       </div>
@@ -105,14 +105,14 @@ export function renderTicketListPaneHtml(options: {
                   data-hd-jump-ticket="${escapeHtml(ticket.id)}"
                   title="${escapeHtml(jumpTitle)}"
                 >
-                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 12, 'flex-shrink:0;')}
+                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 14)}
                   <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
-                  ${iconSvg('externalLink', 10, 'flex-shrink:0;opacity:0.75;')}
+                  ${iconSvg('externalLink', 13, 'opacity:0.85;')}
                 </button>
               `
               : `
                 <span class="hd-meta-pill is-compact" style="max-width: 195px;">
-                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 12)}
+                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 14)}
                   <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
                 </span>
               `;
@@ -152,8 +152,8 @@ export function renderTicketListPaneHtml(options: {
                 ${
                   actorRole === 'admin'
                     ? `<div style="display: flex; justify-content: space-between; align-items: center; width: 100%; font-size: 0.75rem; color: var(--text-muted); gap: 8px;">
-                        <span style="display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                          ${iconSvg('user', 12)} ${escapeHtml(ticket.authorUsername)}
+                        <span style="display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                          ${iconSvg('user', 14)} ${escapeHtml(ticket.authorUsername)}
                           ${ticket.assigneeUsername ? `→ <strong style="color: var(--text-secondary);">${escapeHtml(ticket.assigneeUsername)}</strong>` : ''}
                         </span>
                         ${ticket.messages.length > 0 ? `<span style="flex-shrink: 0;">Ответов: ${ticket.messages.length}</span>` : ''}

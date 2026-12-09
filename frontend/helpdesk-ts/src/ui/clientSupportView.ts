@@ -99,7 +99,6 @@ export function renderClientMessagesStreamOnlyHtml(options: {
     reopenMode,
     reopenReasonDraft,
     ratingDraft,
-    canNavigateToResource = false,
     isBusy,
     compact = false,
   } = options;
@@ -241,19 +240,21 @@ export function renderClientMessagesStreamOnlyHtml(options: {
                   <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                     <button
                       type="button"
-                      class="btn btn-secondary btn-sm"
+                      class="hd-action-btn is-sm"
                       data-hd-action="start-client-reopen"
                       ${isBusy ? 'disabled' : ''}
                     >
-                      Проблема осталась
+                      ${iconSvg('rotateCcw', 15)}
+                      <span>Проблема осталась</span>
                     </button>
                     <button
                       type="button"
-                      class="btn btn-primary btn-sm"
+                      class="hd-action-btn is-sm is-primary"
                       data-hd-action="client-confirm-close"
                       ${isBusy ? 'disabled' : ''}
                     >
-                      ${iconSvg('check', 14)} Подтвердить и закрыть
+                      ${iconSvg('check', 15)}
+                      <span>Подтвердить и закрыть</span>
                     </button>
                   </div>
                 </div>
@@ -275,34 +276,15 @@ export function renderClientMessagesStreamOnlyHtml(options: {
 
   return `
     <div class="hd-chat-column ${compact ? 'hd-chat-column--compact' : ''}">
-      <!-- Структурированная карточка исходного обращения -->
+      <!-- Лаконичная карточка исходного описания без дублирования заголовка и плашек шапки -->
       <article class="hd-brief-card">
-        <div class="hd-brief-top">
-          <span class="hd-meta-pill is-mono">${escapeHtml(ticket.code)}</span>
-          ${
-            canNavigateToResource
-              ? `
-                <button
-                  type="button"
-                  class="hd-meta-pill is-interactive"
-                  data-hd-jump-ticket="${escapeHtml(ticket.id)}"
-                  title="${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, 'student'))}"
-                >
-                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
-                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
-                  ${iconSvg('externalLink', 11)}
-                </button>
-              `
-              : `
-                <span class="hd-meta-pill">
-                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
-                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
-                </span>
-              `
-          }
+        <div class="hd-brief-top" style="justify-content: space-between; margin-bottom: 6px;">
+          <span style="display: inline-flex; align-items: center; gap: 7px; font-weight: 700; font-size: 0.8rem; color: var(--text-secondary);">
+            ${iconSvg('fileText', 15, 'color:var(--accent-primary);')}
+            <span>Исходное описание обращения</span>
+          </span>
           <span class="hd-brief-date">${escapeHtml(formatDateTimeRu(ticket.createdAt))}</span>
         </div>
-        <div class="hd-brief-title">${escapeHtml(ticket.title)}</div>
         <div class="hd-brief-desc">${escapeHtml(ticket.description)}</div>
       </article>
 
@@ -431,13 +413,14 @@ export function renderClientConversationListItemsHtml(options: {
             ${escapeHtml(previewText)}
           </div>
 
-          <div style="display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 4px; min-width: 0;">
+          <div style="display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 4px; min-width: 0;">
             <span class="hd-meta-pill is-compact">
               <span class="hd-dot hd-dot--${statusDotTone(t.status)}"></span>
               <span>${escapeHtml(STATUS_META[t.status].label)}</span>
             </span>
-            <span style="font-size: 0.75rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">
-              ${escapeHtml(formatResourceSummary(t.resource))}
+            <span style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">
+              ${iconSvg(resourceKindIcon(t.resource.kind), 14)}
+              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(formatResourceSummary(t.resource))}</span>
             </span>
           </div>
         </button>
@@ -483,62 +466,130 @@ export function renderClientChatHeaderHtml(options: {
     );
 
   return `
-    <div class="hd-header-main">
-      <div class="hd-header-title-row">
-        <h3 class="hd-header-title" title="${escapeHtml(selectedTicket.title)}">
-          ${escapeHtml(selectedTicket.title)}
-        </h3>
-        <span class="hd-meta-pill">
-          <span class="hd-dot hd-dot--${statusDotTone(selectedTicket.status)}"></span>
-          <span>${escapeHtml(friendlyClientStatusText(selectedTicket.status))}</span>
-        </span>
+    <div class="hd-client-ticket-header">
+      <!-- Верхний ряд: иконка сервиса + тема + статус слева, симметричные кнопки с иконками справа -->
+      <div class="hd-client-ticket-header__top">
+        <div class="hd-header-title-row">
+          <span class="hd-icon-box is-md is-accent">
+            ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 18)}
+          </span>
+          <div class="hd-header-title-group">
+            <h3 class="hd-header-title" title="${escapeHtml(selectedTicket.title)}">
+              ${escapeHtml(selectedTicket.title)}
+            </h3>
+            <span class="hd-meta-pill">
+              <span class="hd-dot hd-dot--${statusDotTone(selectedTicket.status)}"></span>
+              <span>${escapeHtml(friendlyClientStatusText(selectedTicket.status))}</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="hd-header-actions">
+          ${
+            isConfirmingDelete
+              ? `
+                <span style="font-size: 0.8rem; font-weight: 600; color: var(--status-danger);">Удалить заявку?</span>
+                <button
+                  type="button"
+                  class="hd-action-btn is-sm is-danger-confirm"
+                  data-hd-action="confirm-delete-ticket"
+                  ${isBusy ? 'disabled' : ''}
+                >
+                  ${iconSvg('trash', 15)}
+                  <span>Да, удалить</span>
+                </button>
+                <button
+                  type="button"
+                  class="hd-action-btn is-sm"
+                  data-hd-action="cancel-delete-ticket"
+                  ${isBusy ? 'disabled' : ''}
+                >
+                  ${iconSvg('x', 15)}
+                  <span>Отмена</span>
+                </button>
+              `
+              : `
+                ${
+                  selectedTicket.status === 'new' ||
+                  selectedTicket.status === 'in_progress' ||
+                  selectedTicket.status === 'waiting_customer'
+                    ? `
+                      <button
+                        type="button"
+                        class="hd-action-btn is-sm is-danger-hover"
+                        data-hd-transition-to="cancelled"
+                        ${isBusy ? 'disabled' : ''}
+                      >
+                        ${iconSvg('ban', 15)}
+                        <span>Отменить</span>
+                      </button>
+                    `
+                    : ''
+                }
+                <button
+                  type="button"
+                  class="hd-action-btn is-sm is-danger-hover"
+                  data-hd-action="ask-delete-ticket"
+                  title="Удалить обращение"
+                  ${isBusy ? 'disabled' : ''}
+                >
+                  ${iconSvg('trash', 15)}
+                  <span>Удалить</span>
+                </button>
+              `
+          }
+        </div>
       </div>
 
-      <div class="hd-header-meta-row">
-        <span class="hd-meta-pill is-mono">
-          ${escapeHtml(selectedTicket.code)}
-        </span>
-        ${
-          canNavigateToResource
-            ? `
-              <button
-                type="button"
-                class="hd-meta-pill is-interactive"
-                data-hd-jump-ticket="${escapeHtml(selectedTicket.id)}"
-                title="${escapeHtml(getServiceNavigationLabel(selectedTicket.resource, selectedTicket.category, selectedTicket.authorUsername, 'student'))}"
-              >
-                ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13, 'flex-shrink:0;')}
-                <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
-                ${iconSvg('externalLink', 11, 'flex-shrink:0;opacity:0.75;')}
-              </button>
-            `
-            : `
-              <span class="hd-meta-pill">
-                ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13)}
-                <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
-              </span>
-            `
-        }
-        ${
-          canAttachService && attachableItems.length > 1
-            ? `
-              <button
-                type="button"
-                class="hd-meta-pill is-interactive"
-                data-hd-action="toggle-edit-resource"
-                ${isBusy ? 'disabled' : ''}
-              >
-                ${iconSvg('link', 12)}
-                <span>${isEditingResource ? 'Скрыть список' : selectedTicket.resource.kind === 'general' ? 'Привязать сервис' : 'Сменить сервис'}</span>
-              </button>
-            `
-            : ''
-        }
+      <!-- Нижний ряд: код и связанный сервис слева, назначенный специалист справа по правому краю -->
+      <div class="hd-client-ticket-header__meta">
+        <div class="hd-header-meta-row">
+          <span class="hd-meta-pill is-mono">
+            ${escapeHtml(selectedTicket.code)}
+          </span>
+          ${
+            canNavigateToResource
+              ? `
+                <button
+                  type="button"
+                  class="hd-meta-pill is-interactive"
+                  data-hd-jump-ticket="${escapeHtml(selectedTicket.id)}"
+                  title="${escapeHtml(getServiceNavigationLabel(selectedTicket.resource, selectedTicket.category, selectedTicket.authorUsername, 'student'))}"
+                >
+                  ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 15)}
+                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
+                  ${iconSvg('externalLink', 14, 'opacity:0.85;')}
+                </button>
+              `
+              : `
+                <span class="hd-meta-pill">
+                  ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 15)}
+                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
+                </span>
+              `
+          }
+          ${
+            canAttachService && attachableItems.length > 1
+              ? `
+                <button
+                  type="button"
+                  class="hd-meta-pill is-interactive"
+                  data-hd-action="toggle-edit-resource"
+                  ${isBusy ? 'disabled' : ''}
+                >
+                  ${iconSvg('link', 14)}
+                  <span>${isEditingResource ? 'Скрыть список' : selectedTicket.resource.kind === 'general' ? 'Привязать сервис' : 'Сменить сервис'}</span>
+                </button>
+              `
+              : ''
+          }
+        </div>
+
         ${
           selectedTicket.assigneeUsername
             ? `
               <span class="hd-meta-pill">
-                ${iconSvg('user', 12)}
+                ${iconSvg('user', 15)}
                 <span>Специалист: <strong style="color: var(--text-heading); font-weight: 600;">${escapeHtml(selectedTicket.assigneeUsername)}</strong></span>
               </span>
             `
@@ -549,7 +600,7 @@ export function renderClientChatHeaderHtml(options: {
       ${
         isEditingResource && canAttachService
           ? `
-            <div style="margin-top: 8px; max-width: 420px;">
+            <div style="max-width: 440px;">
               ${renderCustomSelectHtml({
                 id: 'attach-live-resource',
                 value: currentIdx >= 0 ? String(currentIdx) : '0',
@@ -561,58 +612,6 @@ export function renderClientChatHeaderHtml(options: {
             </div>
           `
           : ''
-      }
-    </div>
-
-    <div class="hd-header-actions">
-      ${
-        isConfirmingDelete
-          ? `
-            <span style="font-size: 0.79rem; font-weight: 600; color: var(--status-danger);">Удалить заявку?</span>
-            <button
-              type="button"
-              class="hd-action-btn is-danger-confirm"
-              data-hd-action="confirm-delete-ticket"
-              ${isBusy ? 'disabled' : ''}
-            >
-              ${iconSvg('trash', 13)} Да, удалить
-            </button>
-            <button
-              type="button"
-              class="hd-action-btn"
-              data-hd-action="cancel-delete-ticket"
-              ${isBusy ? 'disabled' : ''}
-            >
-              Отмена
-            </button>
-          `
-          : `
-            ${
-              selectedTicket.status === 'new' ||
-              selectedTicket.status === 'in_progress' ||
-              selectedTicket.status === 'waiting_customer'
-                ? `
-                  <button
-                    type="button"
-                    class="hd-action-btn"
-                    data-hd-transition-to="cancelled"
-                    ${isBusy ? 'disabled' : ''}
-                  >
-                    Отменить заявку
-                  </button>
-                `
-                : ''
-            }
-            <button
-              type="button"
-              class="hd-action-btn is-danger-hover"
-              data-hd-action="ask-delete-ticket"
-              title="Удалить обращение"
-              ${isBusy ? 'disabled' : ''}
-            >
-              ${iconSvg('trash', 13)} Удалить
-            </button>
-          `
       }
     </div>
   `;
@@ -666,8 +665,9 @@ export function renderClientSupportTabHtml(options: {
               <strong style="font-size: 1rem; color: var(--text-heading);">Мои обращения</strong>
               <span class="hd-live-dot-tiny" title="Обновление в реальном времени активно"></span>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" data-hd-action="open-create">
-              ${iconSvg('plus', 14)} Новый вопрос
+            <button type="button" class="hd-action-btn is-sm is-primary" data-hd-action="open-create">
+              ${iconSvg('plus', 15)}
+              <span>Новый вопрос</span>
             </button>
           </div>
 
@@ -676,16 +676,18 @@ export function renderClientSupportTabHtml(options: {
               type="button"
               class="explorer-seg-tab ${scope === 'active' ? 'active' : ''}"
               data-hd-client-scope="active"
-              style="justify-content: center; padding: 6px 10px; font-size: 0.82rem;"
+              style="justify-content: center; padding: 7px 10px; font-size: 0.83rem;"
             >
+              ${iconSvg('inbox', 15)}
               <span>Открытые</span><span id="hd-client-open-count" style="display:inline-flex;">${renderCountBadgeHtml(activeTickets.length, 'accent')}</span>
             </button>
             <button
               type="button"
               class="explorer-seg-tab ${scope === 'done' ? 'active' : ''}"
               data-hd-client-scope="done"
-              style="justify-content: center; padding: 6px 10px; font-size: 0.82rem;"
+              style="justify-content: center; padding: 7px 10px; font-size: 0.83rem;"
             >
+              ${iconSvg('checkCircle', 15)}
               <span>Архив</span><span id="hd-client-done-count" style="display:inline-flex;">${renderCountBadgeHtml(doneTickets.length, 'muted')}</span>
             </button>
           </div>
@@ -836,7 +838,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
                   data-hd-quick-pick-res="${idx}"
                 >
                   <span class="hd-service-pick-card__icon">
-                    ${iconSvg(resourceKindIcon(res.kind), 17)}
+                    ${iconSvg(resourceKindIcon(res.kind), 18)}
                   </span>
                   <span class="hd-service-pick-card__body">
                     <span class="hd-service-pick-card__title">${escapeHtml(res.name)}</span>
@@ -846,7 +848,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
                     </span>
                   </span>
                   <span class="hd-service-pick-card__check">
-                    ${iconSvg('check', 13)}
+                    ${iconSvg('check', 15)}
                   </span>
                 </button>
               `;
@@ -869,7 +871,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
             style="margin-top: 4px;"
             data-hd-create-tab="general"
           >
-            Перейти в «Общие вопросы» ${iconSvg('arrowRight', 13)}
+            Перейти в «Общие вопросы» ${iconSvg('arrowRight', 15)}
           </button>
         </div>
       `;
@@ -885,7 +887,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
         data-hd-general-topic="general"
       >
         <span class="hd-service-pick-card__icon">
-          ${iconSvg('messageSquare', 17)}
+          ${iconSvg('messageSquare', 18)}
         </span>
         <span class="hd-service-pick-card__body">
           <span class="hd-service-pick-card__title">Общий вопрос по хостингу</span>
@@ -894,7 +896,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
           </span>
         </span>
         <span class="hd-service-pick-card__check">
-          ${iconSvg('check', 13)}
+          ${iconSvg('check', 15)}
         </span>
       </button>
 
@@ -904,7 +906,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
         data-hd-general-topic="quota"
       >
         <span class="hd-service-pick-card__icon">
-          ${iconSvg('sliders', 17)}
+          ${iconSvg('sliders', 18)}
         </span>
         <span class="hd-service-pick-card__body">
           <span class="hd-service-pick-card__title">Увеличение квот и лимитов</span>
@@ -913,7 +915,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
           </span>
         </span>
         <span class="hd-service-pick-card__check">
-          ${iconSvg('check', 13)}
+          ${iconSvg('check', 15)}
         </span>
       </button>
     </div>
@@ -954,7 +956,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
               class="hd-create-tab ${activeTab === 'service' ? 'is-active' : ''}"
               data-hd-create-tab="service"
             >
-              ${iconSvg('layers', 15)}
+              ${iconSvg('layers', 16)}
               <span>Выбор сервиса</span>
               ${renderCountBadgeHtml(liveServices.length, 'accent')}
             </button>
@@ -965,7 +967,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
               class="hd-create-tab ${activeTab === 'general' ? 'is-active' : ''}"
               data-hd-create-tab="general"
             >
-              ${iconSvg('messageSquare', 15)}
+              ${iconSvg('messageSquare', 16)}
               <span>Общие вопросы</span>
             </button>
           </div>
@@ -1034,7 +1036,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
           Отмена
         </button>
         <button type="submit" class="btn btn-primary" ${options.isSubmitting ? 'disabled' : ''}>
-          ${options.isSubmitting ? '<span class="spinner"></span> Отправка...' : `${iconSvg('send', 15)} Отправить обращение`}
+          ${options.isSubmitting ? '<span class="spinner"></span> Отправка...' : `${iconSvg('send', 16)} Отправить обращение`}
         </button>
       </div>
     </form>

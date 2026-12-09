@@ -93,7 +93,7 @@ export function renderTicketTableViewHtml(options: {
                                     data-hd-jump-category-ticket="${escapeHtml(ticket.id)}"
                                     title="Открыть вкладку «${escapeHtml(getCategoryTabLabel(ticket.category, actorRole))}»"
                                   >
-                                    ${escapeHtml(catMeta.label)} ${iconSvg('externalLink', 11)}
+                                    ${escapeHtml(catMeta.label)} ${iconSvg('externalLink', 14)}
                                   </button>
                                 `
                                 : `<span>${escapeHtml(catMeta.label)}</span>`
@@ -111,14 +111,14 @@ export function renderTicketTableViewHtml(options: {
                                   data-hd-jump-ticket="${escapeHtml(ticket.id)}"
                                   title="${escapeHtml(jumpLabel)}"
                                 >
-                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13, 'flex-shrink:0;')}
+                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 15)}
                                   <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
-                                  ${iconSvg('externalLink', 11, 'flex-shrink:0;opacity:0.75;')}
+                                  ${iconSvg('externalLink', 14, 'opacity:0.85;')}
                                 </button>
                               `
                               : `
                                 <span class="hd-meta-pill">
-                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
+                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 15)}
                                   <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
                                 </span>
                               `
@@ -129,7 +129,7 @@ export function renderTicketTableViewHtml(options: {
                             ? `<td style="font-weight: 600;">
                                 ${
                                   canNavigateToResource
-                                    ? `<button type="button" class="hd-inline-link" data-hd-jump-user="${escapeHtml(ticket.authorUsername)}" title="Открыть пользователя в разделе «Пользователи»">${escapeHtml(ticket.authorUsername)} ${iconSvg('externalLink', 11)}</button>`
+                                    ? `<button type="button" class="hd-inline-link" data-hd-jump-user="${escapeHtml(ticket.authorUsername)}" title="Открыть пользователя в разделе «Пользователи»">${escapeHtml(ticket.authorUsername)} ${iconSvg('externalLink', 14)}</button>`
                                     : escapeHtml(ticket.authorUsername)
                                 }
                                </td>`
@@ -154,15 +154,16 @@ export function renderTicketTableViewHtml(options: {
                         <td style="text-align: right; white-space: nowrap;">
                           <div style="display: inline-flex; gap: 6px;">
                             <button type="button" class="hd-action-btn is-sm" data-hd-open-in-split="${escapeHtml(ticket.id)}">
-                              Открыть
+                              ${iconSvg('arrowRight', 15)}
+                              <span>Открыть</span>
                             </button>
                             <button
                               type="button"
-                              class="hd-action-btn is-sm is-danger-hover"
+                              class="hd-action-btn is-sm is-icon-only is-danger-hover"
                               title="Удалить обращение"
                               data-hd-table-delete="${escapeHtml(ticket.id)}"
                             >
-                              ${iconSvg('trash', 13)}
+                              ${iconSvg('trash', 15)}
                             </button>
                           </div>
                         </td>

@@ -273,7 +273,7 @@ export function mountFloatingSupportChat(
 
     return `
       <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
-        <span class="hd-float-brand-icon">${iconSvg('messageSquare', 16)}</span>
+        <span class="hd-float-brand-icon">${iconSvg('messageSquare', 17)}</span>
         <div style="min-width: 0;">
           <div style="font-weight: 700; font-size: 0.93rem; color: #fff; line-height: 1.2;">
             Онлайн-чат поддержки
@@ -302,11 +302,11 @@ export function mountFloatingSupportChat(
                 <button
                   type="button"
                   class="hd-float-icon-btn"
-                  style="width: 26px; height: 26px; font-size: 0.72rem;"
+                  style="width: 28px; height: 28px; font-size: 0.72rem;"
                   data-hd-float-action="cancel-clear"
                   title="Отмена"
                 >
-                  ${iconSvg('x', 13)}
+                  ${iconSvg('x', 15)}
                 </button>
               `
               : `
@@ -317,7 +317,7 @@ export function mountFloatingSupportChat(
                   title="Очистить историю чата"
                   ${isSending ? 'disabled' : ''}
                 >
-                  ${iconSvg('trash', 14)}
+                  ${iconSvg('trash', 16)}
                 </button>
               `
             : ''
@@ -328,7 +328,7 @@ export function mountFloatingSupportChat(
           data-hd-float-action="toggle-open"
           title="Свернуть чат"
         >
-          ${iconSvg('x', 17)}
+          ${iconSvg('x', 18)}
         </button>
       </div>
     `;
@@ -415,7 +415,7 @@ export function mountFloatingSupportChat(
               ${
                 isSending
                   ? '<span class="spinner" style="border-top-color:#fff;"></span>'
-                  : iconSvg('send', 15)
+                  : iconSvg('send', 16)
               }
             </button>
           </div>

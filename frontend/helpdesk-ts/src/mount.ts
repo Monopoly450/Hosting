@@ -423,7 +423,7 @@ export function mountHelpDesk(
                         compact: true,
                         style: 'width: 235px;',
                       })
-                    : `<span class="badge badge-info">${iconSvg('user', 12)} ${escapeHtml(actor.username)}</span>`
+                    : `<span class="badge badge-info">${iconSvg('user', 14)} ${escapeHtml(actor.username)}</span>`
                 }
 
                 <button
@@ -432,14 +432,14 @@ export function mountHelpDesk(
                   style="height: 38px;"
                   data-hd-action="toggle-failure"
                 >
-                  ${iconSvg('wifiOff', 14)} ${failActive ? 'Сбой API: вкл' : 'Тест отказа API'}
+                  ${iconSvg('wifiOff', 15)} ${failActive ? 'Сбой API: вкл' : 'Тест отказа API'}
                 </button>
 
                 ${
                   gateway.kind === 'local'
                     ? `
                       <button type="button" class="btn btn-secondary btn-sm" style="height: 38px;" data-hd-action="reset-demo" ${isMutating ? 'disabled' : ''}>
-                        ${iconSvg('rotateCcw', 14)} Сброс
+                        ${iconSvg('rotateCcw', 15)} Сброс
                       </button>
                     `
                     : ''
@@ -470,7 +470,7 @@ export function mountHelpDesk(
               }
               ${
                 listState.retryable
-                  ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="refresh">${iconSvg('refresh', 13)} Повторить</button>`
+                  ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="refresh">${iconSvg('refresh', 15)} Повторить</button>`
                   : ''
               }
             </div>
@@ -482,8 +482,8 @@ export function mountHelpDesk(
       ? `
         <div class="alert alert-${toastBanner.tone}" role="status" style="margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
           <span>${escapeHtml(toastBanner.text)}</span>
-          <button type="button" class="btn-close" style="width: 26px; height: 26px;" data-hd-action="dismiss-toast">
-            ${iconSvg('x', 14)}
+          <button type="button" class="btn-close" style="width: 28px; height: 28px;" data-hd-action="dismiss-toast">
+            ${iconSvg('x', 15)}
           </button>
         </div>
       `
@@ -568,7 +568,7 @@ export function mountHelpDesk(
                     : 'Очередь обращений пользователей и контроль SLA'
                 }
               </strong>
-              <span class="hd-meta-pill">${iconSvg('user', 12)} <span>Специалист: ${escapeHtml(actor.username)}</span></span>
+              <span class="hd-meta-pill">${iconSvg('user', 15)} <span>Специалист: ${escapeHtml(actor.username)}</span></span>
               <span class="hd-meta-pill is-mono">
                 <span class="hd-dot hd-dot--success"></span>
                 <span>${gateway.kind === 'hosting-api' ? 'PostgreSQL · Live' : 'localStorage · Live'}</span>
@@ -592,7 +592,7 @@ export function mountHelpDesk(
                 class="hd-admin-section-tab ${adminSection === 'tickets' ? 'is-active' : ''}"
                 data-hd-admin-section="tickets"
               >
-                ${iconSvg('layers', 15)}
+                ${iconSvg('layers', 16)}
                 <span>Обращения и SLA</span>
                 ${renderCountBadgeHtml(metrics.openCount, metrics.breachedCount > 0 ? 'alert' : 'accent')}
               </button>
@@ -603,7 +603,7 @@ export function mountHelpDesk(
                 class="hd-admin-section-tab ${adminSection === 'chat' ? 'is-active' : ''}"
                 data-hd-admin-section="chat"
               >
-                ${iconSvg('messageSquare', 15)}
+                ${iconSvg('messageSquare', 16)}
                 <span>Чат</span>
                 <span id="hd-admin-top-chat-badge" style="display:inline-flex;">${renderCountBadgeHtml(
                   awaitingChatsCount,
@@ -618,7 +618,7 @@ export function mountHelpDesk(
               data-hd-action="refresh"
               ${listState.status === 'loading' ? 'disabled' : ''}
             >
-              ${iconSvg('refresh', 15)} Обновить
+              ${iconSvg('refresh', 16)} Обновить
             </button>
           </div>
         </div>

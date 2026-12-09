@@ -851,27 +851,28 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-pipe-step {
-  padding: 9px 12px;
+  min-height: 42px;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-hover);
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.8rem;
+  gap: 10px;
+  font-size: 0.83rem;
   font-weight: 600;
   color: var(--text-muted);
 }
 
 .hd-pipe-dot {
-  width: 20px;
-  height: 20px;
-  border-radius: 2px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
   border: 1.5px solid var(--border-hover);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.7rem;
+  font-size: 0.76rem;
   font-family: var(--font-mono);
   font-weight: 700;
   flex-shrink: 0;
@@ -958,9 +959,9 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-avatar.is-inline {
-  width: 24px;
-  height: 24px;
-  font-size: 0.68rem;
+  width: 28px;
+  height: 28px;
+  font-size: 0.72rem;
 }
 
 .hd-chat-bubble {
@@ -1725,8 +1726,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-float-brand-icon {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--radius-sm);
   background: var(--accent-primary);
   color: #ffffff;
@@ -1737,8 +1738,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-float-icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-sm);
   border: none;
   background: rgba(255, 255, 255, 0.1);
@@ -1978,8 +1979,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-service-pick-card__icon {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--radius-sm);
   background: var(--bg-surface-hover);
   border: 1px solid var(--border-subtle);
@@ -2033,8 +2034,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-service-pick-card__check {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-sm);
   border: 1.5px solid var(--border-default);
   color: transparent;
@@ -2666,30 +2667,60 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   border-left-color: var(--accent-primary);
 }
 
+/* Оформленные контейнеры для иконок шапок и карточек (вместо мелких «голых» иконок) */
+.hd-icon-box {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-heading);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hd-icon-box.is-accent {
+  background: var(--accent-primary-light);
+  border-color: rgba(255, 92, 0, 0.32);
+  color: var(--accent-primary);
+}
+
+.hd-icon-box.is-md {
+  width: 36px;
+  height: 36px;
+}
+
+.hd-icon-box.is-lg {
+  width: 40px;
+  height: 40px;
+}
+
 /* Единые нейтральные мета-плашки одинаковой высоты (вместо разноцветных бейджей) */
 .hd-meta-pill {
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
   background: var(--bg-surface-hover);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   font-weight: 600;
   line-height: 1;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   white-space: nowrap;
   max-width: 100%;
   box-sizing: border-box;
 }
 
 .hd-meta-pill.is-compact {
-  height: 22px;
-  padding: 0 7px;
-  font-size: 0.72rem;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 0.74rem;
   gap: 5px;
 }
 
@@ -2757,21 +2788,21 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 /* Единые симметричные кнопки действий одинаковой высоты и спокойного цвета */
 .hd-action-btn {
-  height: 32px;
-  padding: 0 12px;
+  height: 36px;
+  padding: 0 14px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   white-space: nowrap;
   box-sizing: border-box;
   transition:
@@ -2781,9 +2812,20 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-action-btn.is-sm {
-  height: 29px;
-  padding: 0 10px;
-  font-size: 0.77rem;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 0.79rem;
+  gap: 7px;
+}
+
+.hd-action-btn.is-icon-only {
+  width: 36px;
+  padding: 0;
+}
+
+.hd-action-btn.is-sm.is-icon-only {
+  width: 34px;
+  padding: 0;
 }
 
 .hd-action-btn:hover:not(:disabled) {
@@ -2829,10 +2871,33 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 /* Выровненная структура шапки клиентского диалога и шапки инспектора */
+.hd-client-ticket-header {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hd-client-ticket-header__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hd-client-ticket-header__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .hd-header-main {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
@@ -2840,18 +2905,27 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-header-title-row {
   display: flex;
   align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hd-header-title-group {
+  display: flex;
+  align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .hd-header-title {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.06rem;
   font-weight: 700;
   color: var(--text-heading);
   letter-spacing: -0.2px;
   line-height: 1.3;
-  max-width: 560px;
+  max-width: 520px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2860,7 +2934,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 .hd-header-meta-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -2877,25 +2951,58 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .hd-inspector-header__top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
+}
+
+.hd-inspector-header__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
 }
 
 .hd-inspector-title {
   margin: 0;
-  font-size: 1.14rem;
+  font-size: 1.12rem;
   font-weight: 700;
   color: var(--text-heading);
   letter-spacing: -0.2px;
-  line-height: 1.35;
+  line-height: 1.32;
   word-break: break-word;
+}
+
+/* Равномерная симметричная сетка кнопок действий инспектора (все одинаковой ширины и с иконками) */
+.hd-inspector-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.hd-inspector-actions-grid .hd-action-btn {
+  width: 100%;
+}
+
+.hd-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  border-radius: var(--radius-sm);
+  background: var(--status-danger-bg);
+  width: 100%;
 }
 
 /* 3 симметричные карточки одинаковой высоты и выравнивания по нижнему краю */
@@ -2906,7 +3013,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   align-items: stretch;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 680px) {
   .hd-detail-cards-grid {
     grid-template-columns: 1fr;
   }
@@ -2919,16 +3026,23 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
 .hd-detail-card__head {
-  min-height: 22px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.hd-detail-card__heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .hd-detail-card__body {
@@ -2939,7 +3053,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-detail-card__title {
-  font-size: 0.91rem;
+  font-size: 0.92rem;
   font-weight: 700;
   color: var(--text-heading);
   line-height: 1.35;
@@ -2947,23 +3061,27 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-detail-card__sub {
-  font-size: 0.77rem;
+  font-size: 0.78rem;
   color: var(--text-secondary);
-  line-height: 1.4;
+  line-height: 1.42;
 }
 
 .hd-detail-card__foot {
   margin-top: auto;
-  min-height: 29px;
+  min-height: 34px;
   display: flex;
   flex-direction: column;
   justify-content: center;
 }
 
 .hd-detail-card__btn-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.hd-detail-card__btn-row .hd-action-btn {
   width: 100%;
 }
 

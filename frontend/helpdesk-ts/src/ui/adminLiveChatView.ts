@@ -186,9 +186,9 @@ export function renderAdminLiveChatHeaderHtml(options: {
                   data-hd-jump-user="${escapeHtml(thread.studentUsername)}"
                   title="Открыть пользователя ${escapeHtml(thread.studentUsername)} во вкладке «Пользователи»"
                 >
-                  ${iconSvg('user', 12)}
+                  ${iconSvg('user', 15)}
                   <span>Профиль и квоты</span>
-                  ${iconSvg('externalLink', 11, 'opacity:0.75;')}
+                  ${iconSvg('externalLink', 14, 'opacity:0.85;')}
                 </button>
               `
               : ''
@@ -215,7 +215,8 @@ export function renderAdminLiveChatHeaderHtml(options: {
               data-hd-chat-action="take-chat"
               ${isBusy ? 'disabled' : ''}
             >
-              ${iconSvg('user', 13)} Взять себе
+              ${iconSvg('user', 15)}
+              <span>Взять себе</span>
             </button>
           `
           : ''
@@ -242,7 +243,8 @@ export function renderAdminLiveChatHeaderHtml(options: {
               data-hd-chat-action="confirm-delete-chat"
               ${isBusy ? 'disabled' : ''}
             >
-              ${iconSvg('trash', 13)} Да, удалить
+              ${iconSvg('trash', 15)}
+              <span>Да, удалить</span>
             </button>
             <button
               type="button"
@@ -251,19 +253,20 @@ export function renderAdminLiveChatHeaderHtml(options: {
               data-hd-chat-action="cancel-delete-chat"
               ${isBusy ? 'disabled' : ''}
             >
-              Отмена
+              ${iconSvg('x', 15)}
+              <span>Отмена</span>
             </button>
           `
           : `
             <button
               type="button"
               class="hd-action-btn is-danger-hover"
-              style="height: 38px;"
+              style="height: 38px; width: 38px; padding: 0;"
               data-hd-chat-action="ask-delete-chat"
               title="Удалить историю этого чата"
               ${isBusy ? 'disabled' : ''}
             >
-              ${iconSvg('trash', 14)}
+              ${iconSvg('trash', 16)}
             </button>
           `
       }
@@ -458,7 +461,7 @@ export function renderAdminLiveChatWorkspaceHtml(options: {
           </div>
 
           <div class="hd-chat-search-box">
-            <span class="hd-chat-search-box__icon">${iconSvg('search', 14)}</span>
+            <span class="hd-chat-search-box__icon">${iconSvg('search', 15)}</span>
             <input
               type="text"
               id="hd-chat-search-input"
