@@ -1,4 +1,5 @@
 import { STATUS_META, formatResourceSummary } from './domain/metadata.ts';
+import { computeTicketsSignature } from './domain/realtime.ts';
 import { normalizeUnknownError } from './services/errors.ts';
 import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
 import type {
@@ -12,6 +13,7 @@ import {
   friendlyClientStatusText,
   inferCategoryFromResource,
   renderClientConversationBodyHtml,
+  renderClientMessagesStreamOnlyHtml,
 } from './ui/clientSupportView.ts';
 import { renderCustomSelectHtml } from './ui/customSelect.ts';
 import { escapeHtml, statusBadgeClass } from './ui/dom.ts';
@@ -71,6 +73,7 @@ export function mountFloatingSupportChat(
   let isLoading = false;
   let isBusy = false;
   let errorBanner: string | null = null;
+  let lastSignature = '';
 
   // Черновики диалога
   let replyDraft = '';
@@ -366,22 +369,69 @@ export function mountFloatingSupportChat(
       render();
     }
     try {
-      const [loadedTickets, loadedRes] = await Promise.all([
-        gateway.listTickets(actor),
-        gateway.listAvailableResources(actor),
-      ]);
-      tickets = loadedTickets;
-      if (loadedRes.resources.length > 0) {
-        resources = loadedRes.resources;
+      const loadedTickets = await gateway.listTickets(actor);
+      if (!silent || resources.length <= 1) {
+        const loadedRes = await gateway.listAvailableResources(actor);
+        if (loadedRes.resources.length > 0) {
+          resources = loadedRes.resources;
+        }
       }
+      const nextSig = computeTicketsSignature(loadedTickets);
+      const changed = nextSig !== lastSignature;
+      tickets = loadedTickets;
+      lastSignature = nextSig;
       errorBanner = null;
+
+      if (silent && !changed) {
+        return;
+      }
+
+      // Точечное обновление открытого чата без потери фокуса поля ввода
+      const activeInput = document.activeElement;
+      const isTypingReply =
+        isOpen &&
+        screen === 'chat' &&
+        activeInput instanceof HTMLTextAreaElement &&
+        activeInput.id === 'hd-reply-textarea' &&
+        root.contains(activeInput);
+
+      if (isTypingReply) {
+        const currentTicket =
+          tickets.find((t) => t.id === activeTicketId) ?? null;
+        const feedEl = root.querySelector<HTMLElement>('#hd-messenger-scroll');
+        if (
+          currentTicket &&
+          feedEl &&
+          !STATUS_META[currentTicket.status].isTerminal
+        ) {
+          feedEl.innerHTML = renderClientMessagesStreamOnlyHtml({
+            ticket: currentTicket,
+            replyError,
+            reopenMode,
+            reopenReasonDraft,
+            ratingDraft,
+            isBusy,
+            compact: true,
+          });
+          scrollFeedToBottom();
+          return;
+        }
+      }
+
+      render();
+      if (isOpen && screen === 'chat' && changed) {
+        scrollFeedToBottom();
+      }
     } catch (err: unknown) {
       if (!silent) {
         errorBanner = normalizeUnknownError(err).message;
+        render();
       }
     } finally {
-      isLoading = false;
-      render();
+      if (!silent) {
+        isLoading = false;
+        render();
+      }
     }
   };
 
@@ -681,22 +731,27 @@ export function mountFloatingSupportChat(
     void refreshTickets(true);
   };
 
+  const onVisibilityOrFocus = (): void => {
+    if (document.visibilityState === 'visible' && !isBusy) {
+      void refreshTickets(true);
+    }
+  };
+
   root.addEventListener('click', onClick);
   root.addEventListener('input', onInput);
   root.addEventListener('change', onInput);
   root.addEventListener('keydown', onKeyDown);
   root.addEventListener('submit', onSubmit);
   window.addEventListener(HELPDESK_SYNC_EVENT, onExternalSync);
+  window.addEventListener('focus', onVisibilityOrFocus);
+  document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
-  // Фоновый опрос новых ответов инженера раз в 20 секунд
+  // Живая синхронизация сообщений и статусов каждые 2 секунды (даже во время набора текста!)
   const pollId = window.setInterval(() => {
-    const active = document.activeElement;
-    const typingInside =
-      active instanceof HTMLElement && root.contains(active);
-    if (!typingInside && !isBusy) {
+    if (document.visibilityState === 'visible' && !isBusy && screen !== 'create') {
       void refreshTickets(true);
     }
-  }, 20_000);
+  }, 2_000);
 
   void refreshTickets(false);
 
@@ -704,6 +759,8 @@ export function mountFloatingSupportChat(
     destroy(): void {
       window.clearInterval(pollId);
       window.removeEventListener(HELPDESK_SYNC_EVENT, onExternalSync);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       root.removeEventListener('click', onClick);
       root.removeEventListener('input', onInput);
       root.removeEventListener('change', onInput);

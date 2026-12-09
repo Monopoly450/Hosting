@@ -5,18 +5,20 @@ import type {
   ResourceKind,
   SupportTicket,
   TicketCategory,
+  TicketMessage,
   TicketStatus,
 } from '../types/helpdesk.ts';
 import { renderCustomSelectHtml, type SelectOptionItem } from './customSelect.ts';
 import {
   escapeHtml,
   formatDateTimeRu,
+  formatDayLabelRu,
+  formatTimeShortRu,
   resourceKindIcon,
   statusBadgeClass,
 } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
-/** Автоматически подбирает категорию по выбранному ресурсу, чтобы не грузить клиента лишними полями */
 export function inferCategoryFromResource(kind: ResourceKind): TicketCategory {
   switch (kind) {
     case 'vm':
@@ -33,21 +35,20 @@ export function inferCategoryFromResource(kind: ResourceKind): TicketCategory {
   }
 }
 
-/** Понятное человеку описание статуса без внутреннего SLA-жаргона */
 export function friendlyClientStatusText(status: TicketStatus): string {
   switch (status) {
     case 'new':
-      return 'Ожидает подключения инженера';
+      return 'Передано в поддержку';
     case 'in_progress':
-      return 'Инженер работает над вопросом';
+      return 'В работе у инженера';
     case 'waiting_customer':
-      return 'Инженер ждёт вашего ответа';
+      return 'Ждёт вашего ответа';
     case 'resolved':
-      return 'Решение предложено — подтвердите результат';
+      return 'Решение предложено';
     case 'closed':
-      return 'Обращение решено и закрыто';
+      return 'Решено и закрыто';
     case 'cancelled':
-      return 'Отменено вами';
+      return 'Отменено';
   }
 }
 
@@ -63,15 +64,20 @@ export interface ClientChatFeedOptions {
 }
 
 /**
- * Рендерит чистую переписку в виде современного мессенджера:
- * сообщения клиента — справа в акцентных баблах, ответы инженера — слева с аватаром BB.
+ * Формирует только внутреннюю прокручиваемую ленту сообщений (без формы ввода),
+ * чтобы при фоновом real-time обновлении можно было обновлять ленту, не сбрасывая фокус textarea!
  */
-export function renderClientConversationBodyHtml(
-  options: ClientChatFeedOptions
-): string {
+export function renderClientMessagesStreamOnlyHtml(options: {
+  readonly ticket: SupportTicket;
+  readonly replyError: string | null;
+  readonly reopenMode: boolean;
+  readonly reopenReasonDraft: string;
+  readonly ratingDraft: number;
+  readonly isBusy: boolean;
+  readonly compact?: boolean;
+}): string {
   const {
     ticket,
-    replyDraft,
     replyError,
     reopenMode,
     reopenReasonDraft,
@@ -80,42 +86,94 @@ export function renderClientConversationBodyHtml(
     compact = false,
   } = options;
 
-  const isTerminal = STATUS_META[ticket.status].isTerminal;
+  const publicMessages: readonly TicketMessage[] = ticket.messages.filter(
+    (m) => !m.isInternal
+  );
 
-  // Объединяем исходное описание и последующие сообщения в единый поток чата
-  const allChatItems: readonly {
-    readonly authorUsername: string;
-    readonly isSupport: boolean;
-    readonly body: string;
-    readonly createdAt: string;
-    readonly systemEvent?: string;
-  }[] = [
-    {
-      authorUsername: ticket.authorUsername,
-      isSupport: false,
-      body: ticket.description,
-      createdAt: ticket.createdAt,
-    },
-    ...ticket.messages
-      .filter((m) => !m.isInternal)
-      .map((m) => ({
-        authorUsername: m.authorUsername,
-        isSupport: m.authorRole === 'admin',
-        body: m.body,
-        createdAt: m.createdAt,
-        systemEvent: m.systemEvent,
-      })),
-  ];
+  // Группируем сообщения по дням и подряд идущему автору
+  let lastDay = '';
+  const streamChunks: string[] = [];
+
+  publicMessages.forEach((msg, idx) => {
+    const dayLabel = formatDayLabelRu(msg.createdAt);
+    if (dayLabel && dayLabel !== lastDay) {
+      lastDay = dayLabel;
+      streamChunks.push(
+        `<div class="hd-day-divider"><span>${escapeHtml(dayLabel)}</span></div>`
+      );
+    }
+
+    const isSupport = msg.authorRole === 'admin';
+    const prev = idx > 0 ? publicMessages[idx - 1] : undefined;
+    const next =
+      idx < publicMessages.length - 1 ? publicMessages[idx + 1] : undefined;
+
+    const samePrevSender =
+      prev !== undefined &&
+      (prev.authorRole === 'admin') === isSupport &&
+      formatDayLabelRu(prev.createdAt) === dayLabel;
+    const sameNextSender =
+      next !== undefined &&
+      (next.authorRole === 'admin') === isSupport &&
+      formatDayLabelRu(next.createdAt) === dayLabel;
+
+    const timeShort = formatTimeShortRu(msg.createdAt);
+
+    if (isSupport) {
+      streamChunks.push(`
+        <div class="hd-bubble-row hd-bubble-row--incoming ${samePrevSender ? 'is-grouped' : ''}">
+          <div class="hd-avatar-slot">
+            ${!sameNextSender ? '<div class="hd-support-badge-avatar">BB</div>' : ''}
+          </div>
+          <div class="hd-bubble hd-bubble--incoming">
+            ${!samePrevSender ? '<div class="hd-bubble-author">Инженер поддержки</div>' : ''}
+            <div class="hd-bubble-content">
+              <span class="hd-bubble-text">${escapeHtml(msg.body)}</span>
+              <span class="hd-inline-time">${escapeHtml(timeShort)}</span>
+            </div>
+          </div>
+        </div>
+      `);
+    } else {
+      streamChunks.push(`
+        <div class="hd-bubble-row hd-bubble-row--outgoing ${samePrevSender ? 'is-grouped' : ''}">
+          <div class="hd-bubble hd-bubble--outgoing">
+            <div class="hd-bubble-content">
+              <span class="hd-bubble-text">${escapeHtml(msg.body)}</span>
+              <span class="hd-inline-time hd-inline-time--outgoing">${escapeHtml(timeShort)}</span>
+            </div>
+          </div>
+        </div>
+      `);
+    }
+  });
+
+  const engineerPresenceHtml =
+    ticket.status === 'new'
+      ? `
+        <div class="hd-presence-note">
+          <span class="hd-live-pulse"></span>
+          <span>Заявка передана дежурному инженеру — ответы приходят в этот чат автоматически</span>
+        </div>
+      `
+      : ticket.assigneeUsername && publicMessages.every((m) => m.authorRole !== 'admin')
+        ? `
+          <div class="hd-presence-note">
+            <span class="hd-live-pulse is-green"></span>
+            <span>Инженер <strong>${escapeHtml(ticket.assigneeUsername)}</strong> подключился и разбирает обращение</span>
+          </div>
+        `
+        : '';
 
   const resolutionCardHtml =
     ticket.resolutionSummary && ticket.status === 'resolved'
       ? `
         <div class="hd-client-resolution-box">
-          <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.88rem; color: var(--status-success); margin-bottom: 6px;">
-            ${iconSvg('checkCircle', 16)}
-            <span>Инженер предложил решение</span>
+          <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.9rem; color: var(--status-success); margin-bottom: 6px;">
+            ${iconSvg('checkCircle', 17)}
+            <span>Решение инженера поддержки</span>
           </div>
-          <div style="font-size: 0.88rem; line-height: 1.5; color: var(--text-primary); white-space: pre-wrap; margin-bottom: 12px;">${escapeHtml(ticket.resolutionSummary)}</div>
+          <div style="font-size: 0.89rem; line-height: 1.55; color: var(--text-primary); white-space: pre-wrap; margin-bottom: 12px;">${escapeHtml(ticket.resolutionSummary)}</div>
 
           ${
             reopenMode
@@ -126,20 +184,20 @@ export function renderClientConversationBodyHtml(
                     id="hd-transition-comment"
                     class="form-control"
                     style="font-size: 0.85rem; padding: 8px 11px;"
-                    placeholder="Уточните, что ещё не работает (минимум 8 символов)..."
+                    placeholder="Опишите, что ещё работает некорректно (от 8 символов)..."
                     value="${escapeHtml(reopenReasonDraft)}"
                   />
                   ${replyError ? `<div class="hd-field-error">${escapeHtml(replyError)}</div>` : ''}
                   <div style="display: flex; gap: 8px;">
-                    <button type="submit" class="btn btn-primary btn-sm" ${isBusy ? 'disabled' : ''}>Вернуть инженеру</button>
+                    <button type="submit" class="btn btn-primary btn-sm" ${isBusy ? 'disabled' : ''}>Вернуть в работу</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-hd-action="cancel-client-reopen" ${isBusy ? 'disabled' : ''}>Отмена</button>
                   </div>
                 </form>
               `
               : `
                 <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle);">
-                  <div style="display: inline-flex; align-items: center; gap: 4px;">
-                    <span style="font-size: 0.78rem; color: var(--text-secondary); margin-right: 4px;">Оценка:</span>
+                  <div style="display: inline-flex; align-items: center; gap: 3px;">
+                    <span style="font-size: 0.79rem; color: var(--text-secondary); margin-right: 4px;">Оцените помощь:</span>
                     ${[1, 2, 3, 4, 5]
                       .map(
                         (star) => `
@@ -147,9 +205,9 @@ export function renderClientConversationBodyHtml(
                             type="button"
                             class="hd-star-btn ${star <= ratingDraft ? 'is-lit' : ''}"
                             data-hd-set-rating="${star}"
-                            title="Оценить на ${star} из 5"
+                            title="${star} из 5"
                           >
-                            ${iconSvg('star', 15)}
+                            ${iconSvg('star', 16)}
                           </button>
                         `
                       )
@@ -170,7 +228,7 @@ export function renderClientConversationBodyHtml(
                       data-hd-action="client-confirm-close"
                       ${isBusy ? 'disabled' : ''}
                     >
-                      ${iconSvg('check', 14)} Вопрос решён
+                      ${iconSvg('check', 14)} Подтвердить и закрыть
                     </button>
                   </div>
                 </div>
@@ -180,89 +238,222 @@ export function renderClientConversationBodyHtml(
       `
       : ticket.resolutionSummary && ticket.status === 'closed'
         ? `
-          <div class="hd-client-resolution-box" style="opacity: 0.92;">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.82rem; font-weight: 700; color: var(--status-success); margin-bottom: 4px;">
-              <span style="display: inline-flex; align-items: center; gap: 6px;">${iconSvg('checkCircle', 15)} Решение подтверждено</span>
-              ${ticket.satisfactionRating ? `<span>Оценка: ${ticket.satisfactionRating}/5</span>` : ''}
+          <div class="hd-client-resolution-box">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.83rem; font-weight: 700; color: var(--status-success); margin-bottom: 4px;">
+              <span style="display: inline-flex; align-items: center; gap: 6px;">${iconSvg('checkCircle', 15)} Обращение решено</span>
+              ${ticket.satisfactionRating ? `<span>Оценка: ${ticket.satisfactionRating} / 5</span>` : ''}
             </div>
-            <div style="font-size: 0.85rem; color: var(--text-primary); white-space: pre-wrap;">${escapeHtml(ticket.resolutionSummary)}</div>
+            <div style="font-size: 0.86rem; color: var(--text-primary); white-space: pre-wrap;">${escapeHtml(ticket.resolutionSummary)}</div>
           </div>
         `
         : '';
 
   return `
-    <div class="hd-messenger-feed ${compact ? 'hd-messenger-feed--compact' : ''}" id="hd-messenger-scroll">
-      ${allChatItems
-        .map((item) =>
-          item.isSupport
-            ? `
-              <div class="hd-bubble-row hd-bubble-row--incoming">
-                <div class="hd-support-badge-avatar">BB</div>
-                <div class="hd-bubble-col">
-                  <div class="hd-bubble hd-bubble--incoming">
-                    <div class="hd-bubble-author">Поддержка ByteBurners</div>
-                    <div class="hd-bubble-text">${escapeHtml(item.body)}</div>
-                  </div>
-                  <span class="hd-bubble-time">${escapeHtml(formatDateTimeRu(item.createdAt))}</span>
-                </div>
-              </div>
-            `
-            : `
-              <div class="hd-bubble-row hd-bubble-row--outgoing">
-                <div class="hd-bubble-col hd-bubble-col--outgoing">
-                  <div class="hd-bubble hd-bubble--outgoing">
-                    <div class="hd-bubble-text">${escapeHtml(item.body)}</div>
-                  </div>
-                  <span class="hd-bubble-time">${escapeHtml(formatDateTimeRu(item.createdAt))}</span>
-                </div>
-              </div>
-            `
-        )
-        .join('')}
+    <div class="hd-chat-column ${compact ? 'hd-chat-column--compact' : ''}">
+      <!-- Структурированная карточка исходного обращения -->
+      <article class="hd-brief-card">
+        <div class="hd-brief-top">
+          <span class="hd-brief-code">${escapeHtml(ticket.code)}</span>
+          <span class="hd-brief-res">
+            ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
+            ${escapeHtml(formatResourceSummary(ticket.resource))}
+          </span>
+          <span class="hd-brief-date">${escapeHtml(formatDateTimeRu(ticket.createdAt))}</span>
+        </div>
+        <div class="hd-brief-title">${escapeHtml(ticket.title)}</div>
+        <div class="hd-brief-desc">${escapeHtml(ticket.description)}</div>
+      </article>
 
+      ${engineerPresenceHtml}
+      ${streamChunks.join('')}
       ${resolutionCardHtml}
+    </div>
+  `;
+}
+
+export function renderClientConversationBodyHtml(
+  options: ClientChatFeedOptions
+): string {
+  const { ticket, replyDraft, replyError, reopenMode, isBusy, compact = false } =
+    options;
+  const isTerminal = STATUS_META[ticket.status].isTerminal;
+
+  return `
+    <div class="hd-messenger-feed ${compact ? 'hd-messenger-feed--compact' : ''}" id="hd-messenger-scroll">
+      ${renderClientMessagesStreamOnlyHtml(options)}
     </div>
 
     ${
       !isTerminal
         ? `
-          <form class="hd-composer-bar" id="hd-reply-form">
-            ${replyError && !reopenMode ? `<div class="hd-field-error" style="padding: 0 4px 4px;">${escapeHtml(replyError)}</div>` : ''}
-            <div class="hd-composer-inner">
-              <textarea
-                id="hd-reply-textarea"
-                rows="1"
-                class="hd-composer-input"
-                placeholder="${
-                  ticket.status === 'waiting_customer'
-                    ? 'Инженер ждёт вашего ответа — напишите сообщение...'
-                    : 'Напишите сообщение в поддержку... (Enter — отправить)'
-                }"
-              >${escapeHtml(replyDraft)}</textarea>
-              <button
-                type="submit"
-                class="hd-composer-send"
-                title="Отправить сообщение"
-                ${isBusy ? 'disabled' : ''}
-              >
-                ${isBusy ? '<span class="spinner" style="border-top-color:#fff;"></span>' : iconSvg('send', 16)}
-              </button>
+          <form class="hd-composer-bar ${compact ? 'hd-composer-bar--compact' : ''}" id="hd-reply-form">
+            <div class="hd-composer-wrap ${compact ? 'hd-composer-wrap--compact' : ''}">
+              ${replyError && !reopenMode ? `<div class="hd-field-error" style="padding: 0 4px 6px;">${escapeHtml(replyError)}</div>` : ''}
+              <div class="hd-composer-inner">
+                <textarea
+                  id="hd-reply-textarea"
+                  rows="1"
+                  class="hd-composer-input"
+                  placeholder="${
+                    ticket.status === 'waiting_customer'
+                      ? 'Инженер ждёт вашего ответа — введите сообщение...'
+                      : 'Напишите сообщение... (Enter — отправить)'
+                  }"
+                >${escapeHtml(replyDraft)}</textarea>
+                <button
+                  type="submit"
+                  class="hd-composer-send"
+                  title="Отправить (Enter)"
+                  ${isBusy ? 'disabled' : ''}
+                >
+                  ${isBusy ? '<span class="spinner" style="border-top-color:#fff;"></span>' : iconSvg('send', 16)}
+                </button>
+              </div>
             </div>
           </form>
         `
         : `
           <div class="hd-composer-closed">
-            Диалог завершён (${escapeHtml(STATUS_META[ticket.status].label.toLowerCase())}). Если возник новый вопрос — создайте новое обращение.
+            Обращение закрыто. Если потребуется помощь по новому вопросу — нажмите «Новый вопрос».
           </div>
         `
     }
   `;
 }
 
-/**
- * Лаконичный двухколоночный интерфейс вкладки «Поддержка» специально для обычного пользователя (`student`):
- * без админских SLA-метрик, таблиц, сортировок и технических блоков.
- */
+export function renderClientConversationListItemsHtml(options: {
+  readonly displayed: readonly SupportTicket[];
+  readonly selectedTicketId: string | null;
+  readonly scope: 'active' | 'done';
+  readonly isLoading: boolean;
+  readonly totalCount: number;
+}): string {
+  const { displayed, selectedTicketId, scope, isLoading, totalCount } = options;
+
+  if (isLoading && totalCount === 0) {
+    return `<div style="display:flex;justify-content:center;padding:42px;"><div class="spinner spinner-lg"></div></div>`;
+  }
+
+  if (displayed.length === 0) {
+    return `
+      <div style="padding: 40px 20px; text-align: center;">
+        <div style="color: var(--text-muted); margin-bottom: 10px; display: flex; justify-content: center;">
+          ${iconSvg('messageSquare', 30)}
+        </div>
+        <div style="font-weight: 700; font-size: 0.9rem; color: var(--text-heading); margin-bottom: 4px;">
+          ${scope === 'active' ? 'Активных обращений нет' : 'Архив пока пуст'}
+        </div>
+        <div class="text-muted" style="font-size: 0.81rem;">
+          ${scope === 'active' ? 'Нажмите «Новый вопрос», чтобы связаться с поддержкой.' : 'Завершённые диалоги сохраняются здесь.'}
+        </div>
+      </div>
+    `;
+  }
+
+  return displayed
+    .map((t) => {
+      const isSelected = selectedTicketId === t.id;
+      const publicMsgs = t.messages.filter((m) => !m.isInternal);
+      const lastMsg = publicMsgs[publicMsgs.length - 1];
+      const previewPrefix = lastMsg
+        ? lastMsg.authorRole === 'admin'
+          ? 'Инженер: '
+          : 'Вы: '
+        : '';
+      const previewText = `${previewPrefix}${lastMsg ? lastMsg.body : t.description}`;
+      const lastTime = formatTimeShortRu(lastMsg ? lastMsg.createdAt : t.updatedAt);
+      const needsAttention =
+        t.status === 'waiting_customer' || t.status === 'resolved';
+
+      return `
+        <button
+          type="button"
+          class="hd-client-conv-item ${isSelected ? 'is-active' : ''}"
+          data-hd-select-ticket="${escapeHtml(t.id)}"
+        >
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%;">
+            <span style="font-family: var(--font-mono); font-size: 0.74rem; font-weight: 700; color: var(--text-muted);">
+              ${escapeHtml(t.code)}
+            </span>
+            <span style="display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 0.73rem; color: var(--text-muted);">
+              ${needsAttention ? '<span class="hd-attention-dot"></span>' : ''}
+              ${escapeHtml(lastTime)}
+            </span>
+          </div>
+
+          <div style="font-weight: 700; font-size: 0.92rem; color: var(--text-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%;">
+            ${escapeHtml(t.title)}
+          </div>
+
+          <div style="font-size: 0.81rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%;">
+            ${escapeHtml(previewText)}
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 3px; min-width: 0;">
+            <span class="${statusBadgeClass(t.status)}" style="font-size: 0.7rem; padding: 2px 8px; white-space: nowrap; flex-shrink: 0;">
+              ${escapeHtml(STATUS_META[t.status].label)}
+            </span>
+            <span style="font-size: 0.75rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">
+              ${escapeHtml(formatResourceSummary(t.resource))}
+            </span>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+export function renderClientChatHeaderHtml(
+  selectedTicket: SupportTicket,
+  isBusy: boolean
+): string {
+  return `
+    <div style="min-width: 0; flex: 1;">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <h3 style="margin: 0; font-size: 1.08rem; font-weight: 800; color: var(--text-heading); letter-spacing: -0.2px;">
+          ${escapeHtml(selectedTicket.title)}
+        </h3>
+        <span class="${statusBadgeClass(selectedTicket.status)}" style="white-space: nowrap;">
+          ${escapeHtml(friendlyClientStatusText(selectedTicket.status))}
+        </span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 5px; font-size: 0.81rem; color: var(--text-secondary);">
+        <span style="font-family: var(--font-mono); font-weight: 600; color: var(--accent-primary);">
+          ${escapeHtml(selectedTicket.code)}
+        </span>
+        <span style="display: inline-flex; align-items: center; gap: 5px;">
+          ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13)}
+          ${escapeHtml(formatResourceSummary(selectedTicket.resource))}
+        </span>
+        ${
+          selectedTicket.assigneeUsername
+            ? `<span style="display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted);">
+                · Инженер: <strong style="color: var(--text-primary);">${escapeHtml(selectedTicket.assigneeUsername)}</strong>
+               </span>`
+            : ''
+        }
+      </div>
+    </div>
+
+    ${
+      selectedTicket.status === 'new' ||
+      selectedTicket.status === 'in_progress' ||
+      selectedTicket.status === 'waiting_customer'
+        ? `
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-hd-transition-to="cancelled"
+            ${isBusy ? 'disabled' : ''}
+          >
+            Отменить заявку
+          </button>
+        `
+        : ''
+    }
+  `;
+}
+
 export function renderClientSupportTabHtml(options: {
   readonly tickets: readonly SupportTicket[];
   readonly selectedTicket: SupportTicket | null;
@@ -294,11 +485,13 @@ export function renderClientSupportTabHtml(options: {
 
   return `
     <div class="hd-client-layout">
-      <!-- Левая колонка: простые диалоги пользователя -->
       <aside class="hd-client-sidebar">
         <div class="hd-client-sidebar-top">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
-            <strong style="font-size: 1rem; color: var(--text-heading);">Мои обращения</strong>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <strong style="font-size: 1rem; color: var(--text-heading);">Мои обращения</strong>
+              <span class="hd-live-dot-tiny" title="Обновление в реальном времени активно"></span>
+            </div>
             <button type="button" class="btn btn-primary btn-sm" data-hd-action="open-create">
               ${iconSvg('plus', 14)} Новый вопрос
             </button>
@@ -311,7 +504,7 @@ export function renderClientSupportTabHtml(options: {
               data-hd-client-scope="active"
               style="justify-content: center; padding: 6px 10px; font-size: 0.82rem;"
             >
-              Открытые <span class="explorer-seg-count">${activeTickets.length}</span>
+              Открытые <span class="explorer-seg-count" id="hd-client-open-count">${activeTickets.length}</span>
             </button>
             <button
               type="button"
@@ -319,84 +512,32 @@ export function renderClientSupportTabHtml(options: {
               data-hd-client-scope="done"
               style="justify-content: center; padding: 6px 10px; font-size: 0.82rem;"
             >
-              Архив <span class="explorer-seg-count">${doneTickets.length}</span>
+              Архив <span class="explorer-seg-count" id="hd-client-done-count">${doneTickets.length}</span>
             </button>
           </div>
         </div>
 
-        <div class="hd-client-conv-list">
-          ${
-            isLoading && tickets.length === 0
-              ? `<div style="display:flex;justify-content:center;padding:42px;"><div class="spinner spinner-lg"></div></div>`
-              : displayed.length === 0
-                ? `
-                  <div style="padding: 36px 18px; text-align: center;">
-                    <div style="color: var(--text-muted); margin-bottom: 8px; display: flex; justify-content: center;">
-                      ${iconSvg('messageSquare', 30)}
-                    </div>
-                    <div style="font-weight: 600; font-size: 0.88rem; color: var(--text-heading); margin-bottom: 4px;">
-                      ${scope === 'active' ? 'Нет открытых вопросов' : 'Архив пока пуст'}
-                    </div>
-                    <div class="text-muted" style="font-size: 0.8rem;">
-                      ${scope === 'active' ? 'Нажмите «Новый вопрос», чтобы написать инженеру поддержки.' : 'Здесь будут храниться решённые обращения.'}
-                    </div>
-                  </div>
-                `
-                : displayed
-                    .map((t) => {
-                      const isSelected = selectedTicket?.id === t.id;
-                      const publicMsgs = t.messages.filter((m) => !m.isInternal);
-                      const lastText =
-                        publicMsgs[publicMsgs.length - 1]?.body ?? t.description;
-                      const needsAttention =
-                        t.status === 'waiting_customer' || t.status === 'resolved';
-
-                      return `
-                        <button
-                          type="button"
-                          class="hd-client-conv-item ${isSelected ? 'is-active' : ''}"
-                          data-hd-select-ticket="${escapeHtml(t.id)}"
-                        >
-                          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%;">
-                            <span style="font-weight: 700; font-size: 0.9rem; color: var(--text-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                              ${escapeHtml(t.title)}
-                            </span>
-                            ${
-                              needsAttention
-                                ? `<span class="hd-attention-dot" title="Требует вашего внимания"></span>`
-                                : ''
-                            }
-                          </div>
-                          <div style="font-size: 0.8rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%;">
-                            ${escapeHtml(lastText)}
-                          </div>
-                          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; width: 100%; margin-top: 2px;">
-                            <span class="${statusBadgeClass(t.status)}" style="font-size: 0.7rem; padding: 2px 8px;">
-                              ${escapeHtml(STATUS_META[t.status].label)}
-                            </span>
-                            <span style="font-size: 0.73rem; color: var(--text-muted);">
-                              ${escapeHtml(formatResourceSummary(t.resource))}
-                            </span>
-                          </div>
-                        </button>
-                      `;
-                    })
-                    .join('')
-          }
+        <div class="hd-client-conv-list" id="hd-client-conv-list">
+          ${renderClientConversationListItemsHtml({
+            displayed,
+            selectedTicketId: selectedTicket?.id ?? null,
+            scope,
+            isLoading,
+            totalCount: tickets.length,
+          })}
         </div>
       </aside>
 
-      <!-- Правая колонка: чистый чат по выбранному обращению -->
-      <section class="hd-client-chat-card">
+      <section class="hd-client-chat-card" data-hd-active-ticket="${escapeHtml(selectedTicket?.id ?? '')}">
         ${
           !selectedTicket
             ? `
               <div style="margin: auto; padding: 48px 24px; text-align: center; max-width: 420px;">
                 <div class="hd-welcome-icon">${iconSvg('messageSquare', 26)}</div>
                 <h3 style="margin: 14px 0 6px; font-size: 1.12rem; font-weight: 700; color: var(--text-heading);">
-                  Поддержка ByteBurners
+                  Чат с поддержкой ByteBurners
                 </h3>
-                <p class="text-muted" style="margin: 0 0 18px; line-height: 1.5;">
+                <p class="text-muted" style="margin: 0 0 18px; line-height: 1.55;">
                   Поможем с настройкой виртуальных машин, баз данных, доменов, хранилища S3 и увеличением лимитов ресурсов.
                 </p>
                 <button type="button" class="btn btn-primary" data-hd-action="open-create">
@@ -405,41 +546,8 @@ export function renderClientSupportTabHtml(options: {
               </div>
             `
             : `
-              <header class="hd-client-chat-header">
-                <div style="min-width: 0;">
-                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                    <h3 style="margin: 0; font-size: 1.06rem; font-weight: 700; color: var(--text-heading);">
-                      ${escapeHtml(selectedTicket.title)}
-                    </h3>
-                    <span class="${statusBadgeClass(selectedTicket.status)}">
-                      ${escapeHtml(friendlyClientStatusText(selectedTicket.status))}
-                    </span>
-                  </div>
-                  <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; font-size: 0.8rem; color: var(--text-secondary);">
-                    <span style="font-family: var(--font-mono); color: var(--text-muted);">${escapeHtml(selectedTicket.code)}</span>
-                    <span style="display: inline-flex; align-items: center; gap: 5px;">
-                      ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13)}
-                      ${escapeHtml(formatResourceSummary(selectedTicket.resource))}
-                    </span>
-                  </div>
-                </div>
-
-                ${
-                  selectedTicket.status === 'new' ||
-                  selectedTicket.status === 'in_progress' ||
-                  selectedTicket.status === 'waiting_customer'
-                    ? `
-                      <button
-                        type="button"
-                        class="btn btn-secondary btn-sm"
-                        data-hd-transition-to="cancelled"
-                        ${isBusy ? 'disabled' : ''}
-                      >
-                        Отменить вопрос
-                      </button>
-                    `
-                    : ''
-                }
+              <header class="hd-client-chat-header" id="hd-client-chat-header">
+                ${renderClientChatHeaderHtml(selectedTicket, isBusy)}
               </header>
 
               ${renderClientConversationBodyHtml({
@@ -458,9 +566,6 @@ export function renderClientSupportTabHtml(options: {
   `;
 }
 
-/**
- * Упрощённая клиентская шторка создания вопроса (только 3 понятных поля без лишней инженерии).
- */
 export function renderSimpleClientCreateDrawerHtml(options: {
   readonly isOpen: boolean;
   readonly resources: readonly HostingResourceRef[];
@@ -504,7 +609,7 @@ export function renderSimpleClientCreateDrawerHtml(options: {
           <div>
             <h2>Написать в поддержку</h2>
             <div class="text-muted" style="font-size: 0.8rem; margin-top: 2px;">
-              Ответ инженера придёт прямо в чат панели
+              Ответ инженера появится в чате в реальном времени
             </div>
           </div>
           <button type="button" class="btn-close" data-hd-action="close-create" ${options.isSubmitting ? 'disabled' : ''}>

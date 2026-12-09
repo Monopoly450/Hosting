@@ -4,6 +4,7 @@ import {
   queryTickets,
 } from './domain/collections.ts';
 import { STATUS_META } from './domain/metadata.ts';
+import { computeTicketsSignature } from './domain/realtime.ts';
 import { HELPDESK_SYNC_EVENT } from './floatingChat.ts';
 import { normalizeUnknownError } from './services/errors.ts';
 import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
@@ -23,6 +24,9 @@ import type {
 } from './types/helpdesk.ts';
 import {
   inferCategoryFromResource,
+  renderClientChatHeaderHtml,
+  renderClientConversationListItemsHtml,
+  renderClientMessagesStreamOnlyHtml,
   renderClientSupportTabHtml,
   renderSimpleClientCreateDrawerHtml,
 } from './ui/clientSupportView.ts';
@@ -135,6 +139,7 @@ export function mountHelpDesk(
   let detailDraft: DetailUiDraftState = createEmptyDetailDraft();
   let modalDraft: CreateModalDraftState = createInitialModalDraft();
   let isMutating = false;
+  let lastTicketsSig = '';
   let toastBanner: {
     readonly tone: 'success' | 'danger' | 'warning';
     readonly text: string;
@@ -190,10 +195,33 @@ export function mountHelpDesk(
 
   const render = (): void => {
     const activeEl = document.activeElement;
-    const preserveSearchFocus =
-      activeEl instanceof HTMLInputElement && activeEl.id === 'hd-search-input';
-    const searchSelStart = preserveSearchFocus ? activeEl.selectionStart : null;
-    const searchSelEnd = preserveSearchFocus ? activeEl.selectionEnd : null;
+    const focusedInputId =
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement
+        ? activeEl.id
+        : '';
+    const preserveFocusIds = new Set([
+      'hd-search-input',
+      'hd-reply-textarea',
+      'hd-triage-assignee',
+      'hd-resolution-input',
+      'hd-transition-comment',
+    ]);
+    const shouldRestoreFocus = preserveFocusIds.has(focusedInputId);
+    const savedSelStart =
+      shouldRestoreFocus &&
+      (activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement)
+        ? activeEl.selectionStart
+        : null;
+    const savedSelEnd =
+      shouldRestoreFocus &&
+      (activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement)
+        ? activeEl.selectionEnd
+        : null;
+    const prevQueueScrollTop =
+      container.querySelector<HTMLElement>('.hd-queue-list')?.scrollTop ?? null;
 
     const nowMs = Date.now();
     const currentTheme =
@@ -362,6 +390,9 @@ export function mountHelpDesk(
                 Очередь обращений пользователей и контроль SLA
               </strong>
               <span class="badge badge-info">Инженер: ${escapeHtml(actor.username)}</span>
+              <span class="badge badge-success" style="font-family: var(--font-mono);">
+                ${gateway.kind === 'hosting-api' ? 'PostgreSQL · Live' : 'localStorage · Live'}
+              </span>
             </div>
             <span style="font-size: 0.84rem; color: var(--text-secondary);">
               Обработка запросов клиентов хостинга, триаж приоритетов, внутренние заметки и контроль дедлайнов
@@ -436,16 +467,100 @@ export function mountHelpDesk(
         ? `${standaloneTopHeaderHtml}<main class="content-container">${bodyContentHtml}</main>`
         : bodyContentHtml;
 
-    if (preserveSearchFocus) {
-      const nextSearch =
-        container.querySelector<HTMLInputElement>('#hd-search-input');
-      if (nextSearch) {
-        nextSearch.focus();
-        if (searchSelStart !== null && searchSelEnd !== null) {
-          nextSearch.setSelectionRange(searchSelStart, searchSelEnd);
+    if (prevQueueScrollTop !== null) {
+      const nextQueue = container.querySelector<HTMLElement>('.hd-queue-list');
+      if (nextQueue) {
+        nextQueue.scrollTop = prevQueueScrollTop;
+      }
+    }
+
+    if (shouldRestoreFocus && focusedInputId) {
+      const restored = container.querySelector<
+        HTMLInputElement | HTMLTextAreaElement
+      >(`#${focusedInputId}`);
+      if (restored) {
+        restored.focus({ preventScroll: true });
+        if (savedSelStart !== null && savedSelEnd !== null) {
+          try {
+            restored.setSelectionRange(savedSelStart, savedSelEnd);
+          } catch {
+            // ignore unsupported input types
+          }
         }
       }
     }
+  };
+
+  /**
+   * Точечный патч открытого клиентского чата при фоновом приходе новых сообщений/смене статуса,
+   * чтобы поле ввода #hd-reply-textarea вообще не пересоздавалось во время набора текста.
+   */
+  const trySurgicalClientPatch = (): boolean => {
+    if (actor.role !== 'student') return false;
+    const activeEl = document.activeElement;
+    const typingInReply =
+      activeEl instanceof HTMLTextAreaElement &&
+      activeEl.id === 'hd-reply-textarea' &&
+      container.contains(activeEl);
+    if (!typingInReply) return false;
+
+    const listEl = container.querySelector<HTMLElement>('#hd-client-conv-list');
+    const headerEl = container.querySelector<HTMLElement>(
+      '#hd-client-chat-header'
+    );
+    const streamEl = container.querySelector<HTMLElement>(
+      '#hd-messenger-scroll'
+    );
+    const cardEl = container.querySelector<HTMLElement>('.hd-client-chat-card');
+    if (!listEl || !headerEl || !streamEl || !cardEl) return false;
+
+    const activeTickets = ticketsCache.filter(
+      (t) => !STATUS_META[t.status].isTerminal
+    );
+    const doneTickets = ticketsCache.filter(
+      (t) => STATUS_META[t.status].isTerminal
+    );
+    const displayed = clientScope === 'active' ? activeTickets : doneTickets;
+    const currentTicket =
+      displayed.find((t) => t.id === selectedTicketId) ?? null;
+
+    if (
+      !currentTicket ||
+      STATUS_META[currentTicket.status].isTerminal ||
+      cardEl.getAttribute('data-hd-active-ticket') !== currentTicket.id
+    ) {
+      return false;
+    }
+
+    const openCntEl = container.querySelector<HTMLElement>(
+      '#hd-client-open-count'
+    );
+    const doneCntEl = container.querySelector<HTMLElement>(
+      '#hd-client-done-count'
+    );
+    if (openCntEl) openCntEl.textContent = String(activeTickets.length);
+    if (doneCntEl) doneCntEl.textContent = String(doneTickets.length);
+
+    listEl.innerHTML = renderClientConversationListItemsHtml({
+      displayed,
+      selectedTicketId: currentTicket.id,
+      scope: clientScope,
+      isLoading: false,
+      totalCount: ticketsCache.length,
+    });
+    headerEl.innerHTML = renderClientChatHeaderHtml(currentTicket, isMutating);
+    streamEl.innerHTML = renderClientMessagesStreamOnlyHtml({
+      ticket: currentTicket,
+      replyError:
+        detailDraft.fieldErrors.find((e) => e.field === 'messageBody')
+          ?.message ?? null,
+      reopenMode: clientReopenMode,
+      reopenReasonDraft: detailDraft.transitionCommentDraft,
+      ratingDraft: detailDraft.ratingDraft,
+      isBusy: isMutating,
+    });
+    scrollClientFeedBottom();
+    return true;
   };
 
   const loadData = async (silent = false): Promise<void> => {
@@ -454,16 +569,33 @@ export function mountHelpDesk(
       render();
     }
     try {
-      const [loadedTickets, loadedResources] = await Promise.all([
-        gateway.listTickets(actor),
-        gateway.listAvailableResources(actor),
-      ]);
-      ticketsCache = loadedTickets;
-      if (loadedResources.resources.length > 0) {
-        resourcesCache = loadedResources.resources;
+      const loadedTickets = await gateway.listTickets(actor);
+      if (!silent || resourcesCache.length <= 1) {
+        const loadedResources = await gateway.listAvailableResources(actor);
+        if (loadedResources.resources.length > 0) {
+          resourcesCache = loadedResources.resources;
+        }
       }
+
+      const nextSig = computeTicketsSignature(loadedTickets);
+      const changed = nextSig !== lastTicketsSig;
+      ticketsCache = loadedTickets;
+      lastTicketsSig = nextSig;
       syncSelection(ticketsCache);
       listState = { status: 'success', data: ticketsCache };
+
+      if (silent && !changed) {
+        return;
+      }
+
+      if (silent && trySurgicalClientPatch()) {
+        return;
+      }
+
+      render();
+      if (!silent || changed) {
+        scrollClientFeedBottom();
+      }
     } catch (err: unknown) {
       if (!silent) {
         const normalized = normalizeUnknownError(err);
@@ -473,10 +605,9 @@ export function mountHelpDesk(
           message: normalized.message,
           retryable: normalized.retryable,
         };
+        render();
       }
     }
-    render();
-    scrollClientFeedBottom();
   };
 
   const replaceUpdatedTicket = (updated: SupportTicket): void => {
@@ -484,6 +615,7 @@ export function mountHelpDesk(
     ticketsCache = exists
       ? ticketsCache.map((t) => (t.id === updated.id ? updated : t))
       : [updated, ...ticketsCache];
+    lastTicketsSig = computeTicketsSignature(ticketsCache);
     selectedTicketId = updated.id;
     listState = { status: 'success', data: ticketsCache };
   };
@@ -1187,6 +1319,12 @@ export function mountHelpDesk(
     }
   };
 
+  const onVisibilityOrFocus = (): void => {
+    if (document.visibilityState === 'visible' && !isMutating && !modalDraft.isOpen) {
+      void loadData(true);
+    }
+  };
+
   container.addEventListener('click', handleDomClick);
   portalRoot.addEventListener('click', handleDomClick);
   container.addEventListener('input', handleInput);
@@ -1198,23 +1336,48 @@ export function mountHelpDesk(
   document.addEventListener('pointerdown', handleOutsidePointerDown);
   document.addEventListener('keydown', handleKeyDown);
   window.addEventListener(HELPDESK_SYNC_EVENT, onExternalSync);
+  window.addEventListener('focus', onVisibilityOrFocus);
+  document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
+  // Живое обновление заявок и сообщений каждые 2 секунды (работает даже когда курсор стоит в поле ввода!)
   const slaTickerId = window.setInterval(() => {
+    if (
+      document.visibilityState === 'visible' &&
+      !modalDraft.isOpen &&
+      openSelectId === null &&
+      !isMutating &&
+      detailDraft.pendingTransitionTo === null
+    ) {
+      void loadData(true);
+    }
+  }, 2_000);
+
+  // Раз в 30 секунд перерисовываем счётчик минут SLA у админа, если он не печатает
+  const slaClockId = window.setInterval(() => {
     const active = document.activeElement;
     const isTyping =
       active instanceof HTMLInputElement ||
       active instanceof HTMLTextAreaElement;
-    if (!isTyping && !modalDraft.isOpen && openSelectId === null && !isMutating) {
-      void loadData(true);
+    if (
+      actor.role === 'admin' &&
+      !isTyping &&
+      !modalDraft.isOpen &&
+      openSelectId === null &&
+      !isMutating
+    ) {
+      render();
     }
-  }, 25_000);
+  }, 30_000);
 
   void loadData();
 
   return {
     destroy(): void {
       window.clearInterval(slaTickerId);
+      window.clearInterval(slaClockId);
       window.removeEventListener(HELPDESK_SYNC_EVENT, onExternalSync);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       container.removeEventListener('click', handleDomClick);
       portalRoot.removeEventListener('click', handleDomClick);
       container.removeEventListener('input', handleInput);

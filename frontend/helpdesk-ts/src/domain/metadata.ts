@@ -156,12 +156,8 @@ export function formatResourceSummary(resource: HostingResourceRef): string {
       return `S3 · ${resource.name}`;
     case 'domain':
       return `Домен · ${resource.name}`;
-    case 'quota': {
-      const cleanBase = resource.name.replace(/^квота\s*:?\s*/i, '').trim();
-      return cleanBase
-        ? `Квота: ${resource.requestedDelta} (${cleanBase})`
-        : `Квота: ${resource.requestedDelta}`;
-    }
+    case 'quota':
+      return `Запрос квоты · ${resource.requestedDelta}`;
     case 'general':
       return resource.name;
   }

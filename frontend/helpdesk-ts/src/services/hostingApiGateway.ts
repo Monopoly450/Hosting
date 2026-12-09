@@ -92,8 +92,10 @@ export class HostingApiHelpDeskGateway implements HelpDeskGateway {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
+        cache: 'no-store',
         ...init,
         headers: {
+          'Cache-Control': 'no-cache',
           ...headers,
           ...(init.headers as Record<string, string> | undefined),
         },

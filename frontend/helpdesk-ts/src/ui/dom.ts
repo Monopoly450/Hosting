@@ -24,6 +24,26 @@ export function formatDateTimeRu(iso: string): string {
   }).format(new Date(parsed));
 }
 
+/** Короткое время сообщения (ЧЧ:ММ) для отображения внутри бабла чата */
+export function formatTimeShortRu(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return '';
+  return new Intl.DateTimeFormat('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(parsed));
+}
+
+/** Дата дня для разделителя в ленте чата (например, «9 декабря») */
+export function formatDayLabelRu(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return '';
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+  }).format(new Date(parsed));
+}
+
 /** Нативный класс бейджа ByteBurners (`badge-success` / `badge-warning` / `badge-danger` / `badge-info` / `badge`) */
 export function slaBadgeClass(state: SlaHealthState): string {
   switch (state) {

@@ -13,10 +13,11 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from sqlalchemy import text
 from app.core.auth import get_current_user
 from app.db import SessionLocal
 from app.models.models import (
@@ -300,8 +301,28 @@ def list_available_resources(current_user: User = Depends(get_current_user)):
         db.close()
 
 
+@router.get("/health")
+def helpdesk_db_health(current_user: User = Depends(get_current_user)):
+    """Проверяет живое подключение модуля HelpDesk к системной БД PostgreSQL."""
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+        total_tickets = db.query(HelpDeskTicket).count()
+        total_messages = db.query(HelpDeskMessage).count()
+        dialect = db.bind.dialect.name if db.bind is not None else "unknown"
+        return {
+            "connected": True,
+            "dialect": dialect,
+            "ticketsCount": total_tickets,
+            "messagesCount": total_messages,
+        }
+    finally:
+        db.close()
+
+
 @router.get("/tickets")
-def list_tickets(current_user: User = Depends(get_current_user)):
+def list_tickets(response: Response, current_user: User = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     db = SessionLocal()
     try:
         role = _effective_role(current_user)
@@ -309,7 +330,12 @@ def list_tickets(current_user: User = Depends(get_current_user)):
         if role != "admin":
             q = q.filter(HelpDeskTicket.author_username == current_user.username)
         rows = q.order_by(HelpDeskTicket.id.desc()).all()
-        return {"tickets": [_serialize_ticket(db, t, role) for t in rows]}
+        dialect = db.bind.dialect.name if db.bind is not None else "postgresql"
+        return {
+            "storage": dialect,
+            "connected": True,
+            "tickets": [_serialize_ticket(db, t, role) for t in rows],
+        }
     finally:
         db.close()
 

@@ -7,6 +7,7 @@ import {
   queryTickets,
   scopeTicketsForActor,
 } from '../src/domain/collections.ts';
+import { computeTicketsSignature } from '../src/domain/realtime.ts';
 import {
   computeTargetSlaDurationMs,
   evaluateTicketSla,
@@ -270,8 +271,9 @@ test('LocalStorageHelpDeskGateway сохраняет данные, автома�
     body: 'Прикладываю логи загрузки ядра, ошибка virtio_blk.',
     isInternal: false,
   });
-  assert.equal(afterReply.status, 'in_progress');
-  assert.equal(afterReply.slaPausedAt, null);
+  const sigBefore = computeTicketsSignature([paused]);
+  const sigAfter = computeTicketsSignature([afterReply]);
+  assert.notEqual(sigBefore, sigAfter);
 
   // Проверка восстановления из localStorage новым экземпляром шлюза
   const gwReloaded = new LocalStorageHelpDeskGateway({

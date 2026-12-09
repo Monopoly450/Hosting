@@ -197,5 +197,15 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
         assert r_close.status_code == 200
         assert r_close.json()["status"] == "closed"
         assert r_close.json()["satisfactionRating"] == 5
+        # 11. Проверка эндпоинта состояния БД (/api/helpdesk/health) и запрета кэширования
+        health = client.get("/api/helpdesk/health")
+        assert health.status_code == 200
+        assert health.json()["connected"] is True
+        assert health.json()["ticketsCount"] == 1
+        assert health.json()["messagesCount"] >= 2
+
+        tickets_resp = client.get("/api/helpdesk/tickets")
+        assert "no-store" in tickets_resp.headers.get("cache-control", "")
+        assert tickets_resp.json()["connected"] is True
     finally:
         helpdesk_module.SessionLocal = orig_session
