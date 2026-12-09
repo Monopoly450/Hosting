@@ -32,6 +32,7 @@ import {
   renderClientMessagesStreamOnlyHtml,
   renderClientSupportTabHtml,
   renderSimpleClientCreateDrawerHtml,
+  renderSimpleClientCreateDrawerInnerHtml,
 } from './ui/clientSupportView.ts';
 import {
   createInitialModalDraft,
@@ -201,6 +202,48 @@ export function mountHelpDesk(
     if (!stillExists) {
       selectedTicketId = list[0]?.id ?? null;
       detailDraft = createEmptyDetailDraft();
+    }
+  };
+
+  /**
+   * Обновляет только внутренний слот шторки создания заявки (`#hd-create-drawer-slot`),
+   * не трогая основную вкладку и не перезапуская CSS-анимации `.slide-over-overlay` / `.slide-over-content`.
+   */
+  const renderCreateDrawerOnly = (): void => {
+    if (actor.role !== 'student' || !modalDraft.isOpen) {
+      portalRoot.innerHTML = '';
+      return;
+    }
+    const drawerOptions = {
+      isOpen: modalDraft.isOpen,
+      resources: resourcesCache,
+      specialists: specialistsCache,
+      selectedResourceIndex: modalDraft.selectedResourceIndex,
+      preferredAssignee: modalDraft.preferredAssignee,
+      customQuotaDelta: modalDraft.customQuotaDelta,
+      isUrgent: createUrgent,
+      title: modalDraft.title,
+      description: modalDraft.description,
+      fieldErrors: modalDraft.fieldErrors,
+      openSelectId,
+      isSubmitting: isMutating,
+    };
+    const existingSlot = portalRoot.querySelector<HTMLElement>(
+      '#hd-create-drawer-slot'
+    );
+    if (existingSlot) {
+      const prevScroll =
+        existingSlot.querySelector<HTMLElement>('.slide-over-body')
+          ?.scrollTop ?? 0;
+      existingSlot.innerHTML =
+        renderSimpleClientCreateDrawerInnerHtml(drawerOptions);
+      const nextBody =
+        existingSlot.querySelector<HTMLElement>('.slide-over-body');
+      if (nextBody) {
+        nextBody.scrollTop = prevScroll;
+      }
+    } else {
+      portalRoot.innerHTML = renderSimpleClientCreateDrawerHtml(drawerOptions);
     }
   };
 
@@ -377,20 +420,7 @@ export function mountHelpDesk(
         </div>
       `;
 
-      portalRoot.innerHTML = renderSimpleClientCreateDrawerHtml({
-        isOpen: modalDraft.isOpen,
-        resources: resourcesCache,
-        specialists: specialistsCache,
-        selectedResourceIndex: modalDraft.selectedResourceIndex,
-        preferredAssignee: modalDraft.preferredAssignee,
-        customQuotaDelta: modalDraft.customQuotaDelta,
-        isUrgent: createUrgent,
-        title: modalDraft.title,
-        description: modalDraft.description,
-        fieldErrors: modalDraft.fieldErrors,
-        openSelectId,
-        isSubmitting: isMutating,
-      });
+      renderCreateDrawerOnly();
     } else {
       // ==================== ИНЖЕНЕРНАЯ КОНСОЛЬ АДМИНИСТРАТОРА / ПРЕПОДАВАТЕЛЯ (БЕЗ СОЗДАНИЯ ТИКЕТОВ) ====================
       const visibleTickets = queryTickets(
@@ -679,7 +709,11 @@ export function mountHelpDesk(
       if (loadedResources.specialists) {
         specialistsCache = loadedResources.specialists;
       }
-      render();
+      if (modalDraft.isOpen && actor.role === 'student') {
+        renderCreateDrawerOnly();
+      } else {
+        render();
+      }
     } catch {
       // non-fatal background refresh
     }
@@ -725,14 +759,14 @@ export function mountHelpDesk(
           ...modalDraft,
           selectedResourceIndex: Number(val) || 0,
         };
-        render();
+        renderCreateDrawerOnly();
         break;
       case 'create-specialist':
         modalDraft = {
           ...modalDraft,
           preferredAssignee: val,
         };
-        render();
+        renderCreateDrawerOnly();
         break;
       case 'attach-live-resource': {
         const currentTicket =
@@ -798,7 +832,11 @@ export function mountHelpDesk(
     if (selectToggle) {
       const id = selectToggle.getAttribute('data-hd-select-toggle');
       openSelectId = openSelectId === id ? null : id;
-      render();
+      if (portalRoot.contains(selectToggle) && modalDraft.isOpen) {
+        renderCreateDrawerOnly();
+      } else {
+        render();
+      }
       return;
     }
 
@@ -813,14 +851,21 @@ export function mountHelpDesk(
     }
 
     if (openSelectId !== null && !target.closest('[data-hd-select-root]')) {
+      const wasDrawerSelect =
+        openSelectId === 'create-resource' ||
+        openSelectId === 'create-specialist';
       openSelectId = null;
-      render();
+      if (wasDrawerSelect && modalDraft.isOpen) {
+        renderCreateDrawerOnly();
+      } else {
+        render();
+      }
     }
 
     if (target.id === 'hd-create-backdrop' && !isMutating) {
       modalDraft = { ...modalDraft, isOpen: false };
       openSelectId = null;
-      render();
+      renderCreateDrawerOnly();
       return;
     }
 
@@ -829,7 +874,7 @@ export function mountHelpDesk(
       const idx = Number(quickPickResBtn.getAttribute('data-hd-quick-pick-res')) || 0;
       modalDraft = { ...modalDraft, selectedResourceIndex: idx };
       openSelectId = null;
-      render();
+      renderCreateDrawerOnly();
       return;
     }
 
@@ -1113,13 +1158,13 @@ export function mountHelpDesk(
         modalDraft = { ...createInitialModalDraft(), isOpen: true };
         createUrgent = false;
         openSelectId = null;
-        render();
+        renderCreateDrawerOnly();
         void refreshAvailableResources();
         break;
       case 'close-create':
         modalDraft = { ...modalDraft, isOpen: false };
         openSelectId = null;
-        render();
+        renderCreateDrawerOnly();
         break;
       case 'toggle-edit-resource':
         clientEditingResource = !clientEditingResource;
@@ -1368,16 +1413,30 @@ export function mountHelpDesk(
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (openSelectId !== null && !target.closest('[data-hd-select-root]')) {
+      const wasDrawerSelect =
+        openSelectId === 'create-resource' ||
+        openSelectId === 'create-specialist';
       openSelectId = null;
-      render();
+      if (wasDrawerSelect && modalDraft.isOpen) {
+        renderCreateDrawerOnly();
+      } else {
+        render();
+      }
     }
   };
 
   const handleKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
       if (openSelectId !== null) {
+        const wasDrawerSelect =
+          openSelectId === 'create-resource' ||
+          openSelectId === 'create-specialist';
         openSelectId = null;
-        render();
+        if (wasDrawerSelect && modalDraft.isOpen) {
+          renderCreateDrawerOnly();
+        } else {
+          render();
+        }
       } else if (clientConfirmDelete || detailDraft.confirmDelete || clientEditingResource) {
         clientConfirmDelete = false;
         clientEditingResource = false;
@@ -1385,7 +1444,7 @@ export function mountHelpDesk(
         render();
       } else if (modalDraft.isOpen && !isMutating) {
         modalDraft = { ...modalDraft, isOpen: false };
-        render();
+        renderCreateDrawerOnly();
       }
       return;
     }
@@ -1488,7 +1547,7 @@ export function mountHelpDesk(
       void (async (): Promise<void> => {
         isMutating = true;
         modalDraft = { ...modalDraft, fieldErrors: [] };
-        render();
+        renderCreateDrawerOnly();
         try {
           const created = await gateway.createTicket(actor, {
             title: modalDraft.title,
@@ -1505,18 +1564,20 @@ export function mountHelpDesk(
           listState = { status: 'success', data: ticketsCache };
           modalDraft = createInitialModalDraft();
           detailDraft = createEmptyDetailDraft();
-          notifySync();
-        } catch (err: unknown) {
-          const norm = normalizeUnknownError(err);
-          if (norm.fieldErrors.length > 0) {
-            modalDraft = { ...modalDraft, fieldErrors: norm.fieldErrors };
-          } else {
-            toastBanner = { tone: 'danger', text: norm.message };
-          }
-        } finally {
           isMutating = false;
           render();
           scrollClientFeedBottom();
+          notifySync();
+        } catch (err: unknown) {
+          isMutating = false;
+          const norm = normalizeUnknownError(err);
+          if (norm.fieldErrors.length > 0) {
+            modalDraft = { ...modalDraft, fieldErrors: norm.fieldErrors };
+            renderCreateDrawerOnly();
+          } else {
+            toastBanner = { tone: 'danger', text: norm.message };
+            render();
+          }
         }
       })();
       return;

@@ -19,6 +19,7 @@ README описывает текущую реализацию, а не план�
 - [Приложения и дополнительные сервисы](#приложения-и-дополнительные-сервисы)
 - [Домены и доступ из интернета](#домены-и-доступ-из-интернета)
 - [ООП-модуль управления DNS-записями (Timeweb)](#ооп-модуль-управления-dns-записями-timeweb)
+- [Центр поддержки и контроля SLA (HelpDesk на TypeScript)](#центр-поддержки-и-контроля-sla-helpdesk-на-typescript)
 - [Конфигурация](#конфигурация)
 - [Пользователи и безопасность](#пользователи-и-безопасность)
 - [Обновление и автозапуск](#обновление-и-автозапуск)
@@ -45,7 +46,7 @@ README описывает текущую реализацию, а не план�
 | Бэкапы по расписанию | Копии ВМ и БД каждый час, день или неделю с политикой хранения |
 | Алерты | Правила доступности, CPU/RAM, уведомления в Telegram и webhook |
 | Проекты и доступы | Совместный доступ к ВМ, БД, деплоям и S3-бакетам по ролям |
-| Поддержка (HelpDesk) | Модуль на чистом TypeScript (`frontend/helpdesk-ts`): обращения клиентов по ВМ/БД/S3/доменам/квотам, ролевой автомат статусов, расчёт SLA с паузой на ожидании клиента и внутренние заметки инженеров |
+| Поддержка (HelpDesk) | Модуль на строгом TypeScript ([`frontend/helpdesk-ts`](frontend/helpdesk-ts)): чат клиента во вкладке и всплывающий виджет, инженерная консоль с контролем SLA и скрытыми заметками, привязка живых сервисов 10 типов с переходом в 1 клик, выбор специалиста (преподавателя/админа) с автобалансировкой по наименьшей очереди и синхронизация с PostgreSQL в реальном времени |
 | API-токены | Персональные токены с возможностью отзыва и ограничения срока действия |
 | Администрирование | Пользователи и квоты, аудит, Docker, Kubernetes, образы, инфраструктура, балансировщик и реестр |
 
@@ -56,7 +57,8 @@ README описывает текущую реализацию, а не план�
 | Компонент | Назначение |
 |---|---|
 | React + Vite | Пользовательская панель; статическая сборка отдаётся Nginx |
-| FastAPI | REST API, авторизация, проверки прав и квот, интеграции с Kubernetes, Docker и SSH |
+| TypeScript `helpdesk-ts` | Автономный и встраиваемый модуль техподдержки, маршрутизации специалистов и расчёта SLA (`frontend/helpdesk-ts`) |
+| FastAPI | REST API (включая `/api/helpdesk`), авторизация, проверки прав и квот, интеграции с Kubernetes, Docker и SSH |
 | Python worker + Pika | Потребитель очереди RabbitMQ и фоновые потоки; Celery не используется |
 | PostgreSQL | Метаданные панели: пользователи, ресурсы, настройки, задания, архивы и расписания |
 | RabbitMQ | Очередь задач `vm_tasks` |
@@ -631,6 +633,107 @@ class SelectelDnsAdapter(DnsProvider):
     # реализация zones(), list_records(), create_record(), update_record(), delete_record()
 
 DnsProviderFactory.register("selectel", SelectelDnsAdapter)
+~~~
+
+## Центр поддержки и контроля SLA (HelpDesk на TypeScript)
+
+В платформу встроен полнофункциональный модуль технической поддержки пользователей и инженерного контроля сроков реакции (**SLA**) — пакет [`frontend/helpdesk-ts`](frontend/helpdesk-ts) с серверной частью [`backend/app/api/helpdesk.py`](backend/app/api/helpdesk.py) поверх системной базы данных PostgreSQL. Клиентская логика, предметная модель и интерфейс модуля целиком написаны на **строгом TypeScript** (`strict: true`, `noImplicitAny: true`, `strictNullChecks: true`, `noUncheckedIndexedAccess: true`) без использования `any`.
+
+Модуль работает в двух взаимозаменяемых режимах через единый контракт `HelpDeskGateway`:
+
+- **Боевой режим внутри ByteBurners Hosting** — вкладка **«Поддержка» / «Поддержка (HelpDesk)»** ([`HelpDeskPanel.jsx`](frontend/src/components/HelpDeskPanel.jsx)) и глобальный всплывающий чат-виджет клиента в правом нижнем углу на всех остальных вкладках панели ([`FloatingSupportWidget.jsx`](frontend/src/components/FloatingSupportWidget.jsx) + [`floatingChat.ts`](frontend/helpdesk-ts/src/floatingChat.ts)), работающие с REST API `/api/helpdesk` и PostgreSQL;
+- **Автономный режим (`npm run dev`)** — запуск `frontend/helpdesk-ts` как отдельного Vite + TypeScript приложения в браузере поверх `localStorage` (`LocalStorageHelpDeskGateway`) с переключателем демо-профилей (клиенты, основной администратор, преподаватель) и тумблером имитации сбоев сети (`HTTP 503` / маркер `[FAIL]`).
+
+### Что доступно в разделе поддержки
+
+| Роль | Что есть в интерфейсе и как работает |
+|---|---|
+| **Клиент (`student`)** | Чистый минималистичный мессенджер без перегруженных инженерных таблиц (разделы «Открытые» и «Архив») + всплывающий чат в правом нижнем углу на всех вкладках хостинга. При создании обращения можно в 1 клик привязать любой реально работающий сервис аккаунта (либо привязать/сменить его уже в открытом тикете), выбрать конкретного специалиста (преподавателя или основного администратора) либо оставить автораспределение, отправлять сообщения по `Enter`, подтверждать решение с оценкой `1..5` звёзд, возвращать тикет в доработку и удалять свои обращения с двухшаговым подтверждением. |
+| **Специалист (`admin` / преподаватель)** | Инженерная консоль очереди и SLA (создание клиентских тикетов у администратора отключено на уровне UI и `HTTP 403` в API). Доступны 4 интерактивные KPI-карточки очереди и соблюдения SLA, двухрядная панель фильтров (`Все`, `Назначены мне`, `Открытые`, `Ожидают ответа`, `Решено`, `Просрочен SLA`, полнотекстовый поиск, фильтр категорий и сортировка по срочности SLA), два режима работы (**«Инспектор»** и полноширинная **«Таблица»**), 4-шаговый пайплайн жизненного цикла, переключение между публичным ответом клиенту и **скрытой внутренней заметкой** (`isInternal: true`), переназначение специалиста/приоритета, двухшаговое удаление любых заявок и переход в 1 клик прямо в сервис пользователя. |
+
+### Архитектура кода `frontend/helpdesk-ts` и серверной части
+
+| Слой и файлы | За что отвечает в коде |
+|---|---|
+| **1. Строгая система типов** ([`src/types/helpdesk.ts`](frontend/helpdesk-ts/src/types/helpdesk.ts)) | Описывает контракты `SupportTicket`, `TicketMessage`, `StatusTransitionEntry`, `SupportSpecialist`, `SlaSnapshot`, `HelpDeskDashboardMetrics`, `HelpDeskGateway` и размеченные объединения (**Discriminated Unions**): 11-вариантный `HostingResourceRef` (`vm`, `deployment`, `database`, `s3`, `volume`, `cluster`, `domain`, `mail`, `external_server`, `quota`, `general`), `AsyncState<T>` и `DomainResult<T>`. |
+| **2. Доменное ядро** ([`domain/stateMachine.ts`](frontend/helpdesk-ts/src/domain/stateMachine.ts), [`domain/sla.ts`](frontend/helpdesk-ts/src/domain/sla.ts), [`domain/routing.ts`](frontend/helpdesk-ts/src/domain/routing.ts), [`domain/validation.ts`](frontend/helpdesk-ts/src/domain/validation.ts), [`domain/collections.ts`](frontend/helpdesk-ts/src/domain/collections.ts), [`domain/realtime.ts`](frontend/helpdesk-ts/src/domain/realtime.ts), [`domain/metadata.ts`](frontend/helpdesk-ts/src/domain/metadata.ts)) | Чистые детерминированные функции без привязки к DOM: таблица допустимых переходов конечного автомата `TRANSITION_RULES`, математика дедлайнов и пауз SLA, алгоритм выбора наименее загруженного специалиста `resolveTicketAssignee`, валидация полей и защита от дубликатов/критического приоритета на квоты, RBAC-изоляция `scopeTicketsForActor`, фильтрация/сортировка `queryTickets` и быстрый расчёт сигнатуры дельты `computeTicketsSignature`. |
+| **3. Асинхронные шлюзы данных** ([`services/hostingApiGateway.ts`](frontend/helpdesk-ts/src/services/hostingApiGateway.ts), [`services/localStorageGateway.ts`](frontend/helpdesk-ts/src/services/localStorageGateway.ts), [`services/errors.ts`](frontend/helpdesk-ts/src/services/errors.ts), [`services/seedData.ts`](frontend/helpdesk-ts/src/services/seedData.ts)) | Реализуют паттерн **Repository / Gateway** (`HelpDeskGateway`). `HostingApiHelpDeskGateway` обращается к `/api/helpdesk/*` с `Cache-Control: no-store` и JWT-токеном сессии; `LocalStorageHelpDeskGateway` хранит версионированный JSON с проверкой схемы type-guard функцией `isPersistedStore`. Все ошибки приводятся к типизированному `HelpDeskServiceError`. |
+| **4. Представления и контроллеры DOM** ([`mount.ts`](frontend/helpdesk-ts/src/mount.ts), [`floatingChat.ts`](frontend/helpdesk-ts/src/floatingChat.ts), [`ui/clientSupportView.ts`](frontend/helpdesk-ts/src/ui/clientSupportView.ts), [`ui/ticketDetailView.ts`](frontend/helpdesk-ts/src/ui/ticketDetailView.ts), [`ui/ticketListView.ts`](frontend/helpdesk-ts/src/ui/ticketListView.ts), [`ui/ticketTableView.ts`](frontend/helpdesk-ts/src/ui/ticketTableView.ts), [`ui/filterBar.ts`](frontend/helpdesk-ts/src/ui/filterBar.ts), [`ui/kpiCards.ts`](frontend/helpdesk-ts/src/ui/kpiCards.ts), [`ui/customSelect.ts`](frontend/helpdesk-ts/src/ui/customSelect.ts), [`ui/icons.ts`](frontend/helpdesk-ts/src/ui/icons.ts), [`ui/dom.ts`](frontend/helpdesk-ts/src/ui/dom.ts)) | XSS-безопасный рендеринг (`escapeHtml`), векторные SVG-иконки без эмодзи, кастомный `CustomSelect` в дизайн-системе хостинга, точечное обновление открытых слотов чата и боковой шторки (`#hd-create-drawer-slot`, `#hd-messenger-scroll`) без потери фокуса поля ввода и без повторного проигрывания CSS-анимаций. |
+| **5. Серверный API и PostgreSQL** ([`backend/app/api/helpdesk.py`](backend/app/api/helpdesk.py), [`models.py`](backend/app/models/models.py), [`audit.py`](backend/app/core/audit.py)) | SQLAlchemy-модели `HelpDeskTicket` (`helpdesk_tickets`) и `HelpDeskMessage` (`helpdesk_messages`), сбор живых ресурсов аккаунта и проектов пользователя, расчёт очереди специалистов, серверное дублирование всех проверок RBAC/FSM/валидации и запись действий в системный журнал аудита. |
+
+### Как работают конечный автомат статусов, расчёт SLA и распределение по специалистам
+
+1. **Жизненный цикл обращения (State Machine)**:
+   - `new` (*Новое*) → `in_progress` (*В работе*) ↔ `waiting_customer` (*Ожидает клиента*) → `resolved` (*Решено*) → `closed` (*Закрыто*), а также `cancelled` (*Отменено* автором до закрытия).
+   - Переход в `resolved` требует содержательной резолюции инженера (`resolutionSummary >= 15` символов); закрытие `closed` невозможно без зафиксированного решения; возврат клиентом из `resolved` обратно в `in_progress` требует комментария с описанием сохранившейся проблемы (`>= 8` символов).
+   - Скрытые заметки (`isInternal: true`) разрешены только роли `admin` и вырезаются из ответов API и клиентской выборки для роли `student`.
+
+2. **Математика SLA, пауз и процентов ([`sla.ts`](frontend/helpdesk-ts/src/domain/sla.ts), [`collections.ts`](frontend/helpdesk-ts/src/domain/collections.ts))**:
+   - **Целевое окно реакции/решения** вычисляется как базовое время приоритета (`critical` — 60 мин, `high` — 4 ч, `normal` — 12 ч, `low` — 24 ч), умноженное на коэффициент критичности категории инфраструктуры (`security_access` — `×0.75`, `vm_compute` и `database_storage` — `×0.85`, `network_dns_tls` и `deployment_ci` — `×1.0`, `quota_billing` — `×1.25`), с округлением до 5 минут.
+   - **Пауза таймера на стороне клиента**: когда специалист запрашивает уточнение (`waiting_customer`), фиксируется `slaPausedAt`, и всё время ожидания ответа клиента суммируется в `slaPausedTotalMs`, сдвигая эффективный дедлайн `effectiveDeadline = createdAt + targetDuration + pausedDuration`. Как только клиент отправляет ответ в чат, тикет **автоматически** возвращается в `in_progress`, а таймер продолжает отсчёт. Если клиент спустя время переоткрывает обращение из статуса `resolved`, интервал ожидания проверки решения клиентом также засчитывается в `slaPausedTotalMs` и не штрафует специалиста.
+   - **Процент расхода окна (`usedPercent`) и состояния SLA**:
+     - `activeElapsedMs = endMs - createdMs - pausedDurationMs` (для решённых/закрытых тикетов `endMs = resolvedAt`);
+     - пока остаток окна положительный (`remainingMs > 0`), процент расхода ограничен диапазоном `0..99%` (исключено ложное округление `99.6% → 100%` до фактического наступления просрочки); при `remainingMs <= 25%` целевого окна включается статус **«Риск срыва SLA»** (`at_risk`), после пересечения дедлайна (`remainingMs < 0`) процент становится `>= 100%` и выставляется **«SLA нарушен»** (`breached` / `met_late`);
+     - общий KPI **«Соблюдение SLA»** считает долю неотменённых тикетов с `remainingMs >= 0` (`slaCompliantCount / slaEligibleCount * 100%`); при пустой очереди (`0` оценённых заявок) выводится честный прочерк `—`, а не фиктивные `100%`.
+
+3. **Выбор специалиста и автобалансировка очереди ([`routing.ts`](frontend/helpdesk-ts/src/domain/routing.ts), [`helpdesk.py`](backend/app/api/helpdesk.py))**:
+   - Система собирает всех специалистов поддержки из таблицы `users` (`username == 'admin'` помечается как **«Основной администратор»**, остальные учётные записи с ролью `admin`/`teacher`, созданные в разделе «Пользователи», — как **«Преподаватель»**) и считает для каждого число активных открытых заявок `activeTicketsCount` и общее число заявок `totalTicketsCount`.
+   - При создании заявки клиент может явно выбрать нужного преподавателя или основного администратора. Если клиент оставляет режим по умолчанию (**«Автоматически — наименее загруженному специалисту»**), заявка назначается специалисту с минимальным `(activeTicketsCount, totalTicketsCount)`.
+
+### Как поддержка связана с остальными сервисами хостинга
+
+~~~text
+React (App.jsx) ──┬──► HelpDeskPanel.jsx ─────────► mountHelpDesk() (TypeScript)
+                  ├──► FloatingSupportWidget.jsx ─► mountFloatingSupportChat() (TypeScript)
+                  │          ▲  синхронизация между вкладкой и виджетом (CustomEvent + опрос 2 с)
+                  │          ▼
+                  │    HostingApiHelpDeskGateway ──► FastAPI /api/helpdesk/* ──► PostgreSQL
+                  │                                      │
+                  │                                      ├──► чтение живых ресурсов пользователя и его проектов:
+                  │                                      │    VMTask, AppDeployment, UserDatabase, UserBucket,
+                  │                                      │    UserVolume, Cluster, Domain, UserMailbox, ExternalAgentNode
+                  │                                      └──► список специалистов (User.role in ['admin', 'teacher'])
+                  │
+                  └──◄ onNavigateToResource({ resource, category, authorUsername })
+                       Прямой переход из тикета в 1 клик в нужную панель React + плашка «Вернуться в HelpDesk»:
+                       • vm              → VMDetail (консоль, метрики, VNC/SSH, питание конкретной ВМ)
+                       • deployment      → DeploymentsPanel (автооткрытие консоли, логов и метрик деплоя)
+                       • database        → DatabasesPanel (автооткрытие реквизитов, SQL-консоли и бэкапов БД)
+                       • s3              → S3Panel (автооткрытие файлового проводника конкретного бакета)
+                       • quota / user    → UsersAdminPanel (автооткрытие модального окна изменения квот автора)
+                       • external_server → ExternalServersAgentPanel (выбор нужного подключённого узла)
+                       • volume / cluster / domain / mail → переход во вкладку с подсветкой и прокруткой к объекту
+~~~
+
+- **Обновление в реальном времени без потери фокуса**: каждые 2 секунды (а также при возврате фокуса окна и по событию `byteburners:helpdesk-updated` между вкладкой и плавающим виджетом) выполняется лёгкий запрос `GET /api/helpdesk/tickets` с `Cache-Control: no-store`. Если сигнатура `computeTicketsSignature` не изменилась, DOM вообще не затрагивается; если пришло новое сообщение во время набора ответа в `#hd-reply-textarea`, функция `trySurgicalClientPatch()` обновляет только ленту сообщений `#hd-messenger-scroll` и счётчики, сохраняя курсор и набираемый текст.
+
+### REST API эндпоинты `/api/helpdesk` и таблицы БД
+
+| Метод и маршрут | Назначение |
+|---|---|
+| `GET /api/helpdesk/health` | Проверка живого соединения с PostgreSQL (`SELECT 1`), диалекта СУБД и количества записей в `helpdesk_tickets` / `helpdesk_messages` |
+| `GET /api/helpdesk/resources` | Выдача всех живых сервисов пользователя (с учётом общих проектов `visible_project_ids`, запущенные `Running` идут первыми) и списка специалистов с их текущей нагрузкой |
+| `GET /api/helpdesk/tickets` | Список обращений (`admin`/преподаватель получает всю очередь со скрытыми заметками; `student` — только свои заявки без `is_internal`) |
+| `POST /api/helpdesk/tickets` | Создание обращения клиентом (`admin` запрещено — `403`), валидация полей и дубликатов, привязка сервиса и назначение выбранному либо наименее загруженному специалисту |
+| `POST /api/helpdesk/tickets/{id}/messages` | Отправка сообщения или внутренней заметки; ответ клиента в статусе `waiting_customer` автоматически снимает паузу SLA и возвращает тикет в `in_progress` |
+| `PATCH /api/helpdesk/tickets/{id}/status` | Переход по конечному автомату статусов с проверкой прав роли, длины резолюции/причины возврата и пересчётом пауз SLA |
+| `PATCH /api/helpdesk/tickets/{id}/triage` | Изменение приоритета SLA и переназначение ответственного специалиста (только `admin`/преподаватель) |
+| `PATCH /api/helpdesk/tickets/{id}/resource` | Привязка или смена работающего сервиса хостинга у существующего обращения |
+| `DELETE /api/helpdesk/tickets/{id}` | Каскадное удаление обращения и его сообщений (клиент — только свои, специалист — любые) |
+
+### Сборка и запуск тестов модуля поддержки
+
+~~~bash
+# 1. Модульные тесты TypeScript-ядра (FSM, паузы и проценты SLA, RBAC, автобалансировка специалистов, отказ API) и сборка
+cd frontend/helpdesk-ts
+npm test
+npm run build
+
+# 2. Автономный запуск TypeScript-приложения в браузере (режим localStorage)
+npm run dev
+
+# 3. Интеграционные тесты FastAPI + SQLAlchemy для /api/helpdesk (из корня репозитория)
+./backend/venv/bin/python -m pytest backend/tests/test_helpdesk_api.py -v
 ~~~
 
 ## Конфигурация

@@ -285,6 +285,13 @@ def _update_sla_pause_fields(ticket: HelpDeskTicket, next_status: str, now_dt: d
         if delta_ms > 0:
             total_ms += delta_ms
 
+    # При переоткрытии тикета из «Решено» (`resolved` -> `in_progress`) время,
+    # пока решение ожидало подтверждения клиента, не штрафует SLA специалиста
+    if ticket.status == "resolved" and next_status == "in_progress" and ticket.resolved_at:
+        delta_resolved_ms = int((now_dt - ticket.resolved_at).total_seconds() * 1000)
+        if delta_resolved_ms > 0:
+            total_ms += delta_resolved_ms
+
     ticket.sla_paused_total_ms = total_ms
     if ticket.status != "waiting_customer" and next_status == "waiting_customer":
         ticket.sla_paused_at = now_dt

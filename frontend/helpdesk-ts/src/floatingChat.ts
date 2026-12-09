@@ -385,44 +385,85 @@ export function mountFloatingSupportChat(
 
     const badgeCount = attentionCount > 0 ? attentionCount : openCount;
 
+    const headerInnerHtml = `
+      <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+        ${
+          screen !== 'list'
+            ? `
+              <button type="button" class="hd-float-icon-btn" data-hd-float-action="go-list" title="Назад к списку">
+                ←
+              </button>
+            `
+            : `<span class="hd-float-brand-icon">${iconSvg('messageSquare', 16)}</span>`
+        }
+        <div style="min-width: 0;">
+          <div style="font-weight: 700; font-size: 0.92rem; color: #fff; line-height: 1.2;">
+            Поддержка ByteBurners
+          </div>
+          <div style="font-size: 0.74rem; color: rgba(255,255,255,0.78); display: flex; align-items: center; gap: 5px;">
+            <span style="width: 6px; height: 6px; border-radius: 50%; background: #34d399; display: inline-block;"></span>
+            Инженеры онлайн
+          </div>
+        </div>
+      </div>
+
+      <button type="button" class="hd-float-icon-btn" data-hd-float-action="toggle-open" title="Свернуть чат">
+        ${iconSvg('x', 17)}
+      </button>
+    `;
+
+    const errorHtml = errorBanner
+      ? `<div class="alert alert-danger" style="margin: 8px 12px 0; padding: 8px 12px; font-size: 0.8rem;">${escapeHtml(errorBanner)}</div>`
+      : '';
+
+    const launcherInnerHtml = `
+      ${isOpen ? iconSvg('x', 20) : iconSvg('messageSquare', 19)}
+      <span>${isOpen ? 'Свернуть' : 'Поддержка'}</span>
+      ${
+        !isOpen && badgeCount > 0
+          ? `<span class="hd-float-pill ${attentionCount > 0 ? 'is-urgent' : ''}">${badgeCount}</span>`
+          : ''
+      }
+    `;
+
+    // Если окно виджета уже открыто в DOM — обновляем слоты на месте без пересоздания .hd-float-window
+    // (чтобы анимация hd-float-pop не мигала при выборе сервиса или специалиста!)
+    const existingWindow = root.querySelector<HTMLElement>('.hd-float-window');
+    if (isOpen && existingWindow) {
+      const headerEl = existingWindow.querySelector<HTMLElement>('.hd-float-header');
+      const errSlotEl = existingWindow.querySelector<HTMLElement>('#hd-float-err-slot');
+      const contentEl = existingWindow.querySelector<HTMLElement>('.hd-float-content');
+      const launcherBtn = root.querySelector<HTMLElement>('.hd-float-launcher');
+      const prevCreateScroll =
+        contentEl?.querySelector<HTMLElement>('.hd-float-create-body')?.scrollTop ?? 0;
+
+      if (headerEl) headerEl.innerHTML = headerInnerHtml;
+      if (errSlotEl) errSlotEl.innerHTML = errorHtml;
+      if (contentEl) {
+        contentEl.innerHTML = windowBodyHtml;
+        const nextCreateBody =
+          contentEl.querySelector<HTMLElement>('.hd-float-create-body');
+        if (nextCreateBody) {
+          nextCreateBody.scrollTop = prevCreateScroll;
+        }
+      }
+      if (launcherBtn) {
+        launcherBtn.className = `hd-float-launcher ${isOpen ? 'is-open' : ''}`;
+        launcherBtn.setAttribute('aria-expanded', 'true');
+        launcherBtn.innerHTML = launcherInnerHtml;
+      }
+      return;
+    }
+
     root.innerHTML = `
       ${
         isOpen
           ? `
             <section class="hd-float-window" aria-label="Чат поддержки ByteBurners">
               <header class="hd-float-header">
-                <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
-                  ${
-                    screen !== 'list'
-                      ? `
-                        <button type="button" class="hd-float-icon-btn" data-hd-float-action="go-list" title="Назад к списку">
-                          ←
-                        </button>
-                      `
-                      : `<span class="hd-float-brand-icon">${iconSvg('messageSquare', 16)}</span>`
-                  }
-                  <div style="min-width: 0;">
-                    <div style="font-weight: 700; font-size: 0.92rem; color: #fff; line-height: 1.2;">
-                      Поддержка ByteBurners
-                    </div>
-                    <div style="font-size: 0.74rem; color: rgba(255,255,255,0.78); display: flex; align-items: center; gap: 5px;">
-                      <span style="width: 6px; height: 6px; border-radius: 50%; background: #34d399; display: inline-block;"></span>
-                      Инженеры онлайн
-                    </div>
-                  </div>
-                </div>
-
-                <button type="button" class="hd-float-icon-btn" data-hd-float-action="toggle-open" title="Свернуть чат">
-                  ${iconSvg('x', 17)}
-                </button>
+                ${headerInnerHtml}
               </header>
-
-              ${
-                errorBanner
-                  ? `<div class="alert alert-danger" style="margin: 8px 12px 0; padding: 8px 12px; font-size: 0.8rem;">${escapeHtml(errorBanner)}</div>`
-                  : ''
-              }
-
+              <div id="hd-float-err-slot">${errorHtml}</div>
               <div class="hd-float-content">
                 ${windowBodyHtml}
               </div>
@@ -437,13 +478,7 @@ export function mountFloatingSupportChat(
         data-hd-float-action="toggle-open"
         aria-expanded="${isOpen ? 'true' : 'false'}"
       >
-        ${isOpen ? iconSvg('x', 20) : iconSvg('messageSquare', 19)}
-        <span>${isOpen ? 'Свернуть' : 'Поддержка'}</span>
-        ${
-          !isOpen && badgeCount > 0
-            ? `<span class="hd-float-pill ${attentionCount > 0 ? 'is-urgent' : ''}">${badgeCount}</span>`
-            : ''
-        }
+        ${launcherInnerHtml}
       </button>
     `;
   };

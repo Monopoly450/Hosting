@@ -242,6 +242,10 @@ export interface HelpDeskDashboardMetrics {
   readonly resolvedOrClosedCount: number;
   readonly breachedCount: number;
   readonly atRiskCount: number;
+  /** Число тикетов, участвующих в оценке SLA (все кроме отменённых `cancelled`) */
+  readonly slaEligibleCount: number;
+  /** Число тикетов, уложившихся в целевое окно SLA (`remainingMs >= 0`) */
+  readonly slaCompliantCount: number;
   /** Доля обращений без нарушения SLA (0..100), null если нет оцениваемых тикетов */
   readonly slaCompliancePercent: number | null;
   /** Среднее активное время решения в минутах (MTTR), null если ещё нет решённых */

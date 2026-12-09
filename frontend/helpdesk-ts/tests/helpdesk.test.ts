@@ -164,6 +164,46 @@ test('Движок SLA ставит таймер на паузу в статус
   );
   assert.equal(resumed.slaPausedAt, null);
   assert.equal(resumed.slaPausedTotalMs, 160 * 60_000);
+
+  // На 59 мин 50 сек из 60 мин (99.7% окна, дедлайн ещё НЕ наступил) процент не округляется ложно до 100%
+  const nearDeadlineTicket: SupportTicket = {
+    ...ticket,
+    status: 'in_progress',
+    slaPausedAt: null,
+    slaPausedTotalMs: 0,
+  };
+  const nearSnap = evaluateTicketSla(nearDeadlineTicket, baseMs + 59 * 60_000 + 50_000);
+  assert.equal(nearSnap.state, 'at_risk');
+  assert.equal(nearSnap.usedPercent, 99);
+
+  // Переоткрытие тикета из `resolved` -> `in_progress` спустя 2 дня засчитывает ожидание клиента в паузу SLA
+  const resolvedTicket: SupportTicket = {
+    ...nearDeadlineTicket,
+    status: 'resolved',
+    resolvedAt: new Date(baseMs + 15 * 60_000).toISOString(),
+  };
+  const reopenTimeMs = baseMs + 48 * 60 * 60_000;
+  const afterReopenPause = computeNextSlaPauseFields(
+    resolvedTicket,
+    'in_progress',
+    new Date(reopenTimeMs).toISOString()
+  );
+  const reopenedTicket: SupportTicket = {
+    ...resolvedTicket,
+    status: 'in_progress',
+    resolvedAt: null,
+    slaPausedTotalMs: afterReopenPause.slaPausedTotalMs,
+    slaPausedAt: afterReopenPause.slaPausedAt,
+  };
+  const reopenedSnap = evaluateTicketSla(reopenedTicket, reopenTimeMs);
+  assert.equal(reopenedSnap.state, 'within_sla');
+  assert.equal(reopenedSnap.activeElapsedMs, 15 * 60_000);
+  assert.equal(reopenedSnap.usedPercent, 25);
+
+  // Пустая очередь не возвращает фиктивные 100% соблюдения SLA
+  const emptyMetrics = computeDashboardMetrics([], baseMs);
+  assert.equal(emptyMetrics.slaCompliancePercent, null);
+  assert.equal(emptyMetrics.slaEligibleCount, 0);
 });
 
 test('RBAC-фильтрация скрывает чужие тикеты и внутренние заметки инженеров от клиентов', () => {

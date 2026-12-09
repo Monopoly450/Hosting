@@ -15,10 +15,20 @@ export function renderKpiCardsHtml(
   filters: TicketFilterState,
   role: UserRole
 ): string {
-  const complianceText =
-    metrics.slaCompliancePercent !== null
-      ? `${metrics.slaCompliancePercent}%`
-      : '100%';
+  const hasEvaluatedTickets =
+    metrics.slaCompliancePercent !== null && metrics.slaEligibleCount > 0;
+
+  const complianceText = hasEvaluatedTickets
+    ? `${metrics.slaCompliancePercent}%`
+    : '—';
+
+  const complianceColor = !hasEvaluatedTickets
+    ? 'var(--text-heading)'
+    : (metrics.slaCompliancePercent ?? 100) >= 90
+      ? 'var(--status-success)'
+      : (metrics.slaCompliancePercent ?? 100) >= 70
+        ? 'var(--status-warning)'
+        : 'var(--status-danger)';
 
   const mttrText =
     metrics.avgResolutionMinutes !== null
@@ -91,11 +101,15 @@ export function renderKpiCardsHtml(
       <div class="explorer-kpi-card">
         <div class="explorer-kpi-label">
           <span>Соблюдение SLA</span>
-          <span style="color: var(--status-success); display: inline-flex;">${iconSvg('shieldCheck', 18)}</span>
+          <span style="color: ${hasEvaluatedTickets ? complianceColor : 'var(--text-muted)'}; display: inline-flex;">${iconSvg('shieldCheck', 18)}</span>
         </div>
-        <div class="explorer-kpi-value">${complianceText}</div>
+        <div class="explorer-kpi-value" style="color: ${complianceColor};">${complianceText}</div>
         <div class="explorer-kpi-sub">
-          Среднее время решения: <strong>${mttrText}</strong>
+          ${
+            hasEvaluatedTickets
+              ? `В норме: <strong>${metrics.slaCompliantCount} из ${metrics.slaEligibleCount}</strong> · Ср. решение: <strong>${mttrText}</strong>`
+              : 'Нет оценённых обращений'
+          }
         </div>
       </div>
     </div>

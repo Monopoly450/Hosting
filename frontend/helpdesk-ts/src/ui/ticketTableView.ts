@@ -148,7 +148,9 @@ export function renderTicketTableViewHtml(options: {
                         <td><span class="${statusBadgeClass(ticket.status)}">${escapeHtml(statusMeta.label)}</span></td>
                         <td>
                           <div style="display: flex; flex-direction: column; gap: 3px;">
-                            <span class="${slaBadgeClass(sla.state)}" style="width: fit-content;">${escapeHtml(sla.label)}</span>
+                            <span class="${slaBadgeClass(sla.state)}" style="width: fit-content;">
+                              ${escapeHtml(sla.label)}${sla.state !== 'exempt' ? ` · ${sla.usedPercent}%` : ''}
+                            </span>
                             <span style="font-size: 0.74rem; color: var(--text-muted);">${escapeHtml(sla.detailText)}</span>
                           </div>
                         </td>

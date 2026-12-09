@@ -262,6 +262,19 @@ export function computeNextSlaPauseFields(
     }
   }
 
+  // Если клиент переоткрывает обращение из «Решено» (`resolved` -> `in_progress`),
+  // время ожидания проверки решения клиентом также засчитывается как пауза SLA
+  if (
+    ticket.status === 'resolved' &&
+    nextStatus === 'in_progress' &&
+    ticket.resolvedAt
+  ) {
+    const resolvedSinceMs = Date.parse(ticket.resolvedAt);
+    if (Number.isFinite(resolvedSinceMs) && nowMs > resolvedSinceMs) {
+      totalPausedMs += nowMs - resolvedSinceMs;
+    }
+  }
+
   // Входим в состояние ожидания клиента -> запускаем паузу таймера SLA
   if (
     ticket.status !== 'waiting_customer' &&

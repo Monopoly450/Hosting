@@ -202,7 +202,8 @@ export function computeDashboardMetrics(
 
     if (sla.state !== 'exempt') {
       slaEligibleCount += 1;
-      if (sla.state !== 'breached' && sla.state !== 'met_late') {
+      // Тикет соблюдает SLA только если не превысил целевое окно (включая тикеты на паузе)
+      if (sla.remainingMs >= 0) {
         slaCompliantCount += 1;
       }
     }
@@ -233,6 +234,8 @@ export function computeDashboardMetrics(
     resolvedOrClosedCount,
     breachedCount,
     atRiskCount,
+    slaEligibleCount,
+    slaCompliantCount,
     slaCompliancePercent,
     avgResolutionMinutes,
     byCategory,

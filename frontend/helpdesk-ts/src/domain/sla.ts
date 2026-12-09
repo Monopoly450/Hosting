@@ -91,10 +91,15 @@ export function evaluateTicketSla(
   const activeElapsedMs = Math.max(0, endMs - safeCreatedMs - pausedDurationMs);
   const remainingMs = targetDurationMs - activeElapsedMs;
   const effectiveDeadlineMs = safeCreatedMs + targetDurationMs + pausedDurationMs;
-  const usedPercent = Math.min(
-    999,
-    Math.max(0, Math.round((activeElapsedMs / targetDurationMs) * 100))
-  );
+  const rawPct = (activeElapsedMs / targetDurationMs) * 100;
+  // Пока дедлайн не наступил (remainingMs > 0), процент не должен преждевременно округляться до 100%;
+  // после просрочки (remainingMs < 0) процент всегда >= 100%.
+  const usedPercent =
+    remainingMs > 0
+      ? Math.min(99, Math.max(0, Math.round(rawPct)))
+      : remainingMs === 0
+        ? 100
+        : Math.min(999, Math.max(100, Math.round(rawPct)));
 
   if (isCompleted) {
     const metInTime = activeElapsedMs <= targetDurationMs;

@@ -272,7 +272,8 @@ export function renderTicketDetailPaneHtml(options: {
   const prioMeta = PRIORITY_META[ticket.priority];
   const catMeta = CATEGORY_META[ticket.category];
   const sla = evaluateTicketSla(ticket, nowMs);
-  const fillWidth = Math.min(100, Math.max(3, sla.usedPercent));
+  const fillWidth =
+    sla.state === 'exempt' ? 0 : Math.min(100, Math.max(0, sla.usedPercent));
 
   const availableTransitions = getAvailableTransitions(ticket, actor);
   const activeRule = draft.pendingTransitionTo
@@ -399,17 +400,30 @@ export function renderTicketDetailPaneHtml(options: {
               <span class="stat-box-title">Контроль SLA</span>
               <span class="${slaBadgeClass(sla.state)}">${escapeHtml(sla.label)}</span>
             </div>
-            <div style="font-size: 0.94rem; font-weight: 700; color: var(--text-heading);">
-              ${escapeHtml(sla.detailText)}
+            <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px;">
+              <div style="font-size: 0.92rem; font-weight: 700; color: var(--text-heading);">
+                ${escapeHtml(sla.detailText)}
+              </div>
+              ${
+                sla.state !== 'exempt'
+                  ? `<span style="font-family: var(--font-mono); font-size: 0.8rem; font-weight: 700; color: ${sla.remainingMs < 0 ? 'var(--status-danger)' : sla.state === 'at_risk' ? 'var(--status-warning)' : 'var(--text-secondary)'}; flex-shrink: 0;" title="Доля израсходованного целевого окна SLA">
+                      ${sla.usedPercent}%
+                     </span>`
+                  : ''
+              }
             </div>
             <div class="progress-track">
               <div class="${slaProgressClass(sla.state)}" style="width: ${fillWidth}%;"></div>
             </div>
             <div class="text-muted" style="font-size: 0.76rem; font-family: var(--font-mono);">
-              До ${escapeHtml(formatDateTimeRu(sla.effectiveDeadlineIso))}${
-                sla.pausedDurationMs > 0
-                  ? ` · пауза ${escapeHtml(formatDurationRu(sla.pausedDurationMs))}`
-                  : ''
+              ${
+                sla.state === 'exempt'
+                  ? 'Снято с контроля SLA'
+                  : `До ${escapeHtml(formatDateTimeRu(sla.effectiveDeadlineIso))} · расход ${sla.usedPercent}%${
+                      sla.pausedDurationMs > 0
+                        ? ` · пауза ${escapeHtml(formatDurationRu(sla.pausedDurationMs))}`
+                        : ''
+                    }`
               }
             </div>
           </div>
