@@ -14,7 +14,10 @@ import {
   getCategoryTabLabel,
   getServiceNavigationLabel,
 } from '../src/domain/metadata.ts';
-import { computeTicketsSignature } from '../src/domain/realtime.ts';
+import {
+  computeLiveChatsSignature,
+  computeTicketsSignature,
+} from '../src/domain/realtime.ts';
 import {
   pickLeastLoadedSpecialist,
   resolveTicketAssignee,
@@ -35,6 +38,8 @@ import { HelpDeskServiceError } from '../src/services/errors.ts';
 import { LocalStorageHelpDeskGateway } from '../src/services/localStorageGateway.ts';
 import { buildInitialSeedTickets } from '../src/services/seedData.ts';
 import type { HelpDeskActor, SupportTicket } from '../src/types/helpdesk.ts';
+import { filterLiveChatThreads } from '../src/ui/adminLiveChatView.ts';
+import { renderSimpleClientCreateDrawerInnerHtml } from '../src/ui/clientSupportView.ts';
 
 const CLIENT_IVAN: HelpDeskActor = {
   username: 'student_ivan',
@@ -550,4 +555,134 @@ test('Выбор специалиста клиентом и автораспре
     ''
   );
   assert.equal(balanced?.username, 'admin');
+});
+
+test('Прямой онлайн-чат (всплывающее окно клиента и вкладка «Чат» у админа/преподавателя)', async () => {
+  installMockWindowStorage();
+
+  const gw = new LocalStorageHelpDeskGateway({
+    storageKey: 'test_hd_live_chat',
+    latencyMs: 0,
+  });
+
+  const teacherActor: HelpDeskActor = {
+    username: 'teacher_smirnov',
+    displayName: 'Смирнов А.В. (Преподаватель)',
+    role: 'admin',
+  };
+
+  // Изначально живых чатов нет
+  assert.deepEqual(await gw.listLiveChats(CLIENT_IVAN), []);
+  const sig0 = computeLiveChatsSignature([]);
+  assert.equal(sig0, '');
+
+  // Студент пишет напрямую в чат без создания заявки — диалог уходит наименее загруженному (`teacher_smirnov`)
+  const createdThread = await gw.sendLiveChatMessage(CLIENT_IVAN, {
+    body: 'Здравствуйте! Подскажите, какой порт у внутреннего PostgreSQL?',
+  });
+  assert.equal(createdThread.studentUsername, 'student_ivan');
+  assert.equal(createdThread.assigneeUsername, 'teacher_smirnov');
+  assert.equal(createdThread.awaitingSupport, true);
+  assert.equal(createdThread.messages.length, 1);
+
+  const sig1 = computeLiveChatsSignature([createdThread]);
+  assert.notEqual(sig1, sig0);
+
+  // Другой студент не видит чужой онлайн-чат
+  assert.deepEqual(await gw.listLiveChats(CLIENT_ANNA), []);
+
+  // Администратор и преподаватель видят все диалоги во вкладке «Чат» и могут фильтровать их
+  const allForAdmin = await gw.listLiveChats(ADMIN_ACTOR);
+  assert.equal(allForAdmin.length, 1);
+  assert.equal(
+    filterLiveChatThreads(allForAdmin, 'awaiting', '', 'admin').length,
+    1
+  );
+  assert.equal(
+    filterLiveChatThreads(allForAdmin, 'mine', '', 'teacher_smirnov').length,
+    1
+  );
+  assert.equal(
+    filterLiveChatThreads(allForAdmin, 'mine', '', 'admin').length,
+    0
+  );
+
+  // Преподаватель сразу отвечает во вкладке «Чат» -> awaitingSupport переключается в false
+  const answered = await gw.sendLiveChatMessage(teacherActor, {
+    threadId: createdThread.id,
+    body: 'Внутри кластера PostgreSQL слушает стандартный порт 5432.',
+  });
+  assert.equal(answered.awaitingSupport, false);
+  assert.equal(answered.messages.length, 2);
+  assert.equal(answered.messages[1]?.authorRole, 'admin');
+
+  // Переназначение диалога на основного администратора и удаление чата
+  const reassigned = await gw.assignLiveChat(
+    teacherActor,
+    createdThread.id,
+    'admin'
+  );
+  assert.equal(reassigned.assigneeUsername, 'admin');
+
+  await gw.deleteLiveChat(ADMIN_ACTOR, createdThread.id);
+  assert.deepEqual(await gw.listLiveChats(ADMIN_ACTOR), []);
+});
+
+test('Шторка создания обращения рендерит 2 вкладки: «Выбор сервиса» и «Общие вопросы»', () => {
+  const resources = [
+    {
+      kind: 'database' as const,
+      id: 'db-1',
+      name: 'rtgrgr',
+      engine: 'postgresql' as const,
+    },
+    {
+      kind: 'general' as const,
+      id: 'general',
+      name: 'Общий вопрос по панели ByteBurners',
+    },
+    {
+      kind: 'quota' as const,
+      id: 'quota-u1',
+      name: 'Квота аккаунта',
+    },
+  ];
+
+  const serviceHtml = renderSimpleClientCreateDrawerInnerHtml({
+    isOpen: true,
+    createTab: 'service',
+    generalTopic: 'general',
+    animateTabPanel: true,
+    resources,
+    selectedResourceIndex: 0,
+    customQuotaDelta: '+4 vCPU',
+    isUrgent: false,
+    title: '',
+    description: '',
+    fieldErrors: [],
+    openSelectId: null,
+    isSubmitting: false,
+  });
+  assert.ok(serviceHtml.includes('Выбор сервиса'));
+  assert.ok(serviceHtml.includes('Общие вопросы'));
+  assert.ok(serviceHtml.includes('rtgrgr'));
+  assert.ok(serviceHtml.includes('is-animating'));
+
+  const quotaHtml = renderSimpleClientCreateDrawerInnerHtml({
+    isOpen: true,
+    createTab: 'general',
+    generalTopic: 'quota',
+    animateTabPanel: false,
+    resources,
+    selectedResourceIndex: 0,
+    customQuotaDelta: '+8 vCPU, +16 ГБ RAM',
+    isUrgent: false,
+    title: '',
+    description: '',
+    fieldErrors: [],
+    openSelectId: null,
+    isSubmitting: false,
+  });
+  assert.ok(quotaHtml.includes('Увеличение квот и лимитов'));
+  assert.ok(quotaHtml.includes('hd-create-quota-delta'));
 });

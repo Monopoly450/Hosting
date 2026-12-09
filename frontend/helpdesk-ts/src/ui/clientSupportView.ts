@@ -743,6 +743,9 @@ export function renderClientSupportTabHtml(options: {
 
 export interface SimpleClientCreateDrawerOptions {
   readonly isOpen: boolean;
+  readonly createTab: 'service' | 'general';
+  readonly generalTopic: 'general' | 'quota';
+  readonly animateTabPanel?: boolean;
   readonly resources: readonly HostingResourceRef[];
   readonly specialists?: readonly SupportSpecialist[];
   readonly selectedResourceIndex: number;
@@ -758,7 +761,7 @@ export interface SimpleClientCreateDrawerOptions {
 
 /**
  * Рендерит только внутреннюю форму шторки создания обращения (`#hd-create-drawer-slot`),
- * чтобы выбор сервиса или специалиста обновлял только поля формы без пересоздания
+ * чтобы выбор сервиса, вкладки или специалиста обновлял только поля формы без пересоздания
  * `.slide-over-overlay` / `.slide-over-content` и повторного запуска CSS-анимации выезда.
  */
 export function renderSimpleClientCreateDrawerInnerHtml(
@@ -771,39 +774,31 @@ export function renderSimpleClientCreateDrawerInnerHtml(
       value: '',
       label: 'Автоматически — наименее загруженному специалисту',
       sublabel: leastLoaded
-        ? `Сейчас получит: ${leastLoaded.username} (${leastLoaded.roleLabel} · активных заявок: ${leastLoaded.activeTicketsCount})`
+        ? `Сейчас получит: ${leastLoaded.username} (${leastLoaded.roleLabel} · активных: ${leastLoaded.activeTicketsCount})`
         : 'Заявка уйдёт свободному преподавателю или администратору',
     },
     ...specialists.map((spec) => ({
       value: spec.username,
       label: `${spec.username} — ${spec.roleLabel}`,
-      sublabel: `Активных заявок в очереди: ${spec.activeTicketsCount}`,
+      sublabel: `Активных обращений в очереди: ${spec.activeTicketsCount}`,
     })),
   ];
 
-  const selectedResource =
-    options.resources[options.selectedResourceIndex] ??
-    options.resources[0] ?? {
-      kind: 'general' as const,
-      id: 'general' as const,
-      name: 'Общий вопрос по панели ByteBurners',
-    };
-
-  const resourceItems: readonly SelectOptionItem[] = options.resources.map(
-    (res, idx) => ({
-      value: String(idx),
-      label: formatResourceSummary(res),
-      sublabel: formatResourceLiveSublabel(res),
-    })
-  );
-
-  // Живые запущенные сервисы пользователя для быстрого выбора в 1 клик
-  const liveQuickServices = options.resources
+  // Живые запущенные сервисы пользователя (без общих тем и квот)
+  const liveServices = options.resources
     .map((res, idx) => ({ res, idx }))
-    .filter(
-      ({ res }) => res.kind !== 'general' && res.kind !== 'quota'
-    )
-    .slice(0, 6);
+    .filter(({ res }) => res.kind !== 'general' && res.kind !== 'quota');
+
+  const activeTab = options.createTab;
+  const isQuotaSelected =
+    activeTab === 'general' && options.generalTopic === 'quota';
+
+  // Активный выбранный сервис среди запущенных сервисов
+  const pickedLiveIdx = liveServices.some(
+    ({ idx }) => idx === options.selectedResourceIndex
+  )
+    ? options.selectedResourceIndex
+    : (liveServices[0]?.idx ?? -1);
 
   const findErr = (f: FieldValidationError['field']): string | null =>
     options.fieldErrors.find((e) => e.field === f)?.message ?? null;
@@ -812,76 +807,177 @@ export function renderSimpleClientCreateDrawerInnerHtml(
   const descErr = findErr('description');
   const resErr = findErr('resource');
 
+  const serviceTabBodyHtml =
+    liveServices.length > 0
+      ? `
+        <div class="hd-tab-section-caption">
+          <span>Выберите работающий сервис вашего аккаунта</span>
+          <span class="hd-tab-section-hint">Переход для инженера в 1 клик</span>
+        </div>
+        <div class="hd-service-cards-list">
+          ${liveServices
+            .map(({ res, idx }) => {
+              const isSelected = idx === pickedLiveIdx;
+              const liveSub = formatResourceLiveSublabel(res);
+              return `
+                <button
+                  type="button"
+                  class="hd-service-pick-card ${isSelected ? 'is-selected' : ''}"
+                  data-hd-quick-pick-res="${idx}"
+                >
+                  <span class="hd-service-pick-card__icon">
+                    ${iconSvg(resourceKindIcon(res.kind), 17)}
+                  </span>
+                  <span class="hd-service-pick-card__body">
+                    <span class="hd-service-pick-card__title">${escapeHtml(res.name)}</span>
+                    <span class="hd-service-pick-card__sub">
+                      <span class="hd-service-live-dot"></span>
+                      <span>${escapeHtml(formatResourceSummary(res))}${liveSub ? ` · ${escapeHtml(liveSub)}` : ''}</span>
+                    </span>
+                  </span>
+                  <span class="hd-service-pick-card__check">
+                    ${iconSvg('check', 13)}
+                  </span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      : `
+        <div class="hd-service-empty-box">
+          <span class="hd-service-empty-box__icon">${iconSvg('server', 20)}</span>
+          <div style="font-weight: 700; font-size: 0.89rem; color: var(--text-heading);">
+            Запущенных сервисов пока нет
+          </div>
+          <div class="text-muted" style="font-size: 0.79rem; line-height: 1.45;">
+            Созданные ВМ, базы данных, S3-бакеты, деплои и домены появятся здесь автоматически.
+          </div>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            style="margin-top: 4px;"
+            data-hd-create-tab="general"
+          >
+            Перейти в «Общие вопросы» ${iconSvg('arrowRight', 13)}
+          </button>
+        </div>
+      `;
+
+  const generalTabBodyHtml = `
+    <div class="hd-tab-section-caption">
+      <span>Выберите направление вопроса</span>
+    </div>
+    <div class="hd-service-cards-list">
+      <button
+        type="button"
+        class="hd-service-pick-card ${options.generalTopic === 'general' ? 'is-selected' : ''}"
+        data-hd-general-topic="general"
+      >
+        <span class="hd-service-pick-card__icon">
+          ${iconSvg('messageSquare', 17)}
+        </span>
+        <span class="hd-service-pick-card__body">
+          <span class="hd-service-pick-card__title">Общий вопрос по хостингу</span>
+          <span class="hd-service-pick-card__sub">
+            Консультация по работе панели, SSH-доступу, сети, DNS и деплою
+          </span>
+        </span>
+        <span class="hd-service-pick-card__check">
+          ${iconSvg('check', 13)}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="hd-service-pick-card ${options.generalTopic === 'quota' ? 'is-selected' : ''}"
+        data-hd-general-topic="quota"
+      >
+        <span class="hd-service-pick-card__icon">
+          ${iconSvg('sliders', 17)}
+        </span>
+        <span class="hd-service-pick-card__body">
+          <span class="hd-service-pick-card__title">Увеличение квот и лимитов</span>
+          <span class="hd-service-pick-card__sub">
+            Запрос дополнительных ядер vCPU, памяти RAM или дискового пула
+          </span>
+        </span>
+        <span class="hd-service-pick-card__check">
+          ${iconSvg('check', 13)}
+        </span>
+      </button>
+    </div>
+
+    ${
+      isQuotaSelected
+        ? `
+          <div class="input-group hd-quota-reveal" style="margin-top: 12px; margin-bottom: 0;">
+            <label class="input-label" for="hd-create-quota-delta">Сколько ресурсов нужно добавить</label>
+            <input
+              type="text"
+              id="hd-create-quota-delta"
+              class="form-control ${resErr ? 'hd-form-control-invalid' : ''}"
+              placeholder="Например: +4 vCPU, +8 ГБ RAM"
+              value="${escapeHtml(options.customQuotaDelta)}"
+            />
+          </div>
+        `
+        : ''
+    }
+  `;
+
+  const titlePlaceholder = isQuotaSelected
+    ? 'Например: Увеличение квот для дипломного стенда'
+    : activeTab === 'general'
+      ? 'Например: Как подключить свой домен и выпустить TLS?'
+      : 'Например: Ошибка подключения к базе данных или ВМ';
+
   return `
     <form id="hd-create-form" novalidate style="display: flex; flex-direction: column; flex: 1 1 0%; min-height: 0; overflow: hidden;">
       <div class="slide-over-body">
-        <div class="input-group">
-          <label class="input-label">Привязать работающий сервис аккаунта</label>
-          ${
-            liveQuickServices.length > 0
-              ? `
-                <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;">
-                  ${liveQuickServices
-                    .map(
-                      ({ res, idx }) => `
-                        <button
-                          type="button"
-                          class="filter-chip ${options.selectedResourceIndex === idx ? 'active' : ''}"
-                          style="padding: 5px 10px; font-size: 0.77rem;"
-                          data-hd-quick-pick-res="${idx}"
-                        >
-                          ${iconSvg(resourceKindIcon(res.kind), 13)}
-                          ${escapeHtml(res.name)}
-                        </button>
-                      `
-                    )
-                    .join('')}
-                </div>
-              `
-              : ''
-          }
-          ${renderCustomSelectHtml({
-            id: 'create-resource',
-            value: String(options.selectedResourceIndex),
-            items: resourceItems,
-            openSelectId: options.openSelectId,
-            invalid: Boolean(resErr),
-          })}
-          <span class="text-muted" style="font-size: 0.76rem;">
-            Администратор увидит привязанный сервис и сможет перейти прямо в него из обращения
-          </span>
-          ${resErr ? `<div class="hd-field-error">${escapeHtml(resErr)}</div>` : ''}
+        <div class="hd-create-tabs-card">
+          <div class="hd-create-tabs" role="tablist" aria-label="Формат обращения">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeTab === 'service' ? 'true' : 'false'}"
+              class="hd-create-tab ${activeTab === 'service' ? 'is-active' : ''}"
+              data-hd-create-tab="service"
+            >
+              ${iconSvg('layers', 15)}
+              <span>Выбор сервиса</span>
+              <span class="hd-create-tab__badge">${liveServices.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeTab === 'general' ? 'true' : 'false'}"
+              class="hd-create-tab ${activeTab === 'general' ? 'is-active' : ''}"
+              data-hd-create-tab="general"
+            >
+              ${iconSvg('messageSquare', 15)}
+              <span>Общие вопросы</span>
+            </button>
+          </div>
+
+          <div class="hd-create-tab-panel ${options.animateTabPanel ? 'is-animating' : ''}">
+            ${activeTab === 'service' ? serviceTabBodyHtml : generalTabBodyHtml}
+            ${resErr ? `<div class="hd-field-error" style="margin-top: 8px;">${escapeHtml(resErr)}</div>` : ''}
+          </div>
         </div>
 
         <div class="input-group">
-          <label class="input-label">Кому направить обращение (специалист)</label>
+          <label class="input-label">Специалист поддержки</label>
           ${renderCustomSelectHtml({
             id: 'create-specialist',
             value: options.preferredAssignee ?? '',
             items: specialistItems,
             openSelectId: options.openSelectId,
           })}
-          <span class="text-muted" style="font-size: 0.76rem;">
-            Можно выбрать преподавателя или основного админа — иначе заявка автоматически уйдёт тому, у кого меньше всего заявок
+          <span class="text-muted" style="font-size: 0.75rem;">
+            Можно выбрать преподавателя или основного администратора — иначе заявка уйдёт наименее загруженному
           </span>
         </div>
-
-        ${
-          selectedResource.kind === 'quota'
-            ? `
-              <div class="input-group">
-                <label class="input-label" for="hd-create-quota-delta">Сколько ресурсов нужно добавить</label>
-                <input
-                  type="text"
-                  id="hd-create-quota-delta"
-                  class="form-control ${resErr ? 'hd-form-control-invalid' : ''}"
-                  placeholder="Например: +4 vCPU, +8 ГБ RAM"
-                  value="${escapeHtml(options.customQuotaDelta)}"
-                />
-              </div>
-            `
-            : ''
-        }
 
         <div class="input-group">
           <label class="input-label" for="hd-create-title">Тема</label>
@@ -889,7 +985,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
             type="text"
             id="hd-create-title"
             class="form-control ${titleErr ? 'hd-form-control-invalid' : ''}"
-            placeholder="Например: Не подключается ВМ по SSH"
+            placeholder="${escapeHtml(titlePlaceholder)}"
             value="${escapeHtml(options.title)}"
           />
           ${titleErr ? `<div class="hd-field-error">${escapeHtml(titleErr)}</div>` : ''}
@@ -899,7 +995,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
           <label class="input-label" for="hd-create-desc">Сообщение</label>
           <textarea
             id="hd-create-desc"
-            rows="5"
+            rows="4"
             class="form-control ${descErr ? 'hd-form-control-invalid' : ''}"
             placeholder="Опишите своими словами, что произошло или с чем нужна помощь..."
           >${escapeHtml(options.description)}</textarea>
@@ -907,9 +1003,9 @@ export function renderSimpleClientCreateDrawerInnerHtml(
         </div>
 
         ${
-          selectedResource.kind !== 'quota'
+          !isQuotaSelected
             ? `
-              <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer;">
+              <label class="hd-urgent-check">
                 <input
                   type="checkbox"
                   id="hd-create-urgent"
@@ -928,7 +1024,7 @@ export function renderSimpleClientCreateDrawerInnerHtml(
           Отмена
         </button>
         <button type="submit" class="btn btn-primary" ${options.isSubmitting ? 'disabled' : ''}>
-          ${options.isSubmitting ? '<span class="spinner"></span> Отправка...' : `${iconSvg('send', 15)} Отправить`}
+          ${options.isSubmitting ? '<span class="spinner"></span> Отправка...' : `${iconSvg('send', 15)} Отправить обращение`}
         </button>
       </div>
     </form>
@@ -942,12 +1038,12 @@ export function renderSimpleClientCreateDrawerHtml(
 
   return `
     <div class="slide-over-overlay" id="hd-create-backdrop" role="dialog" aria-modal="true">
-      <div class="slide-over-content" style="max-width: 480px;">
+      <div class="slide-over-content" style="max-width: 500px;">
         <div class="slide-over-header">
           <div>
             <h2>Написать в поддержку</h2>
             <div class="text-muted" style="font-size: 0.8rem; margin-top: 2px;">
-              Ответ инженера появится в чате в реальном времени
+              Привяжите сервис или задайте общий вопрос — ответ придёт в реальном времени
             </div>
           </div>
           <button type="button" class="btn-close" data-hd-action="close-create" ${options.isSubmitting ? 'disabled' : ''}>

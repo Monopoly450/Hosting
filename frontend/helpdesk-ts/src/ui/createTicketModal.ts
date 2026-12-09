@@ -21,6 +21,8 @@ import { iconSvg } from './icons.ts';
 
 export interface CreateModalDraftState {
   readonly isOpen: boolean;
+  readonly createTab: 'service' | 'general';
+  readonly generalTopic: 'general' | 'quota';
   readonly title: string;
   readonly description: string;
   readonly category: TicketCategory;
@@ -35,6 +37,8 @@ export interface CreateModalDraftState {
 export function createInitialModalDraft(): CreateModalDraftState {
   return {
     isOpen: false,
+    createTab: 'service',
+    generalTopic: 'general',
     title: '',
     description: '',
     category: 'vm_compute',

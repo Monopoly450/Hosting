@@ -106,6 +106,16 @@ class UpdateResourceRequest(BaseModel):
     resource: Dict[str, Any]
 
 
+class SendLiveChatMessageRequest(BaseModel):
+    body: str
+    threadId: Optional[str] = None
+    preferredAssignee: Optional[str] = None
+
+
+class AssignLiveChatRequest(BaseModel):
+    assigneeUsername: Optional[str] = None
+
+
 def _iso_utc(dt: Optional[datetime.datetime]) -> Optional[str]:
     if dt is None:
         return None
@@ -141,15 +151,19 @@ def _list_specialists_with_load(db) -> List[Dict[str, Any]]:
     ticket_rows = db.query(
         HelpDeskTicket.assignee_username,
         HelpDeskTicket.status,
+        HelpDeskTicket.category,
     ).all()
 
     active_counts: Dict[str, int] = {}
     total_counts: Dict[str, int] = {}
-    for assignee_uname, st in ticket_rows:
+    for assignee_uname, st, cat in ticket_rows:
         if not assignee_uname:
             continue
         total_counts[assignee_uname] = total_counts.get(assignee_uname, 0) + 1
-        if st not in TERMINAL_STATUSES:
+        if cat == "live_chat":
+            if st == "new":
+                active_counts[assignee_uname] = active_counts.get(assignee_uname, 0) + 1
+        elif st not in TERMINAL_STATUSES:
             active_counts[assignee_uname] = active_counts.get(assignee_uname, 0) + 1
 
     specialists: List[Dict[str, Any]] = []
@@ -275,6 +289,34 @@ def _serialize_ticket(db, ticket: HelpDeskTicket, viewer_role: str) -> Dict[str,
             for m in messages
         ],
         "history": history,
+    }
+
+
+def _serialize_live_chat(db, ticket: HelpDeskTicket) -> Dict[str, Any]:
+    messages = (
+        db.query(HelpDeskMessage)
+        .filter(HelpDeskMessage.ticket_id == ticket.id, HelpDeskMessage.is_internal.is_(False))
+        .order_by(HelpDeskMessage.id.asc())
+        .all()
+    )
+    awaiting_support = bool(messages and messages[-1].author_role != "admin")
+    return {
+        "id": str(ticket.id),
+        "studentUsername": ticket.author_username,
+        "assigneeUsername": ticket.assignee_username,
+        "awaitingSupport": awaiting_support,
+        "createdAt": _iso_utc(ticket.created_at),
+        "updatedAt": _iso_utc(ticket.updated_at),
+        "messages": [
+            {
+                "id": str(m.id),
+                "authorUsername": m.author_username,
+                "authorRole": "admin" if m.author_role == "admin" else "student",
+                "body": m.body,
+                "createdAt": _iso_utc(m.created_at),
+            }
+            for m in messages
+        ],
     }
 
 
@@ -480,13 +522,15 @@ def helpdesk_db_health(current_user: User = Depends(get_current_user)):
     db = SessionLocal()
     try:
         db.execute(text("SELECT 1"))
-        total_tickets = db.query(HelpDeskTicket).count()
+        total_tickets = db.query(HelpDeskTicket).filter(HelpDeskTicket.category != "live_chat").count()
+        total_chats = db.query(HelpDeskTicket).filter(HelpDeskTicket.category == "live_chat").count()
         total_messages = db.query(HelpDeskMessage).count()
         dialect = db.bind.dialect.name if db.bind is not None else "unknown"
         return {
             "connected": True,
             "dialect": dialect,
             "ticketsCount": total_tickets,
+            "chatsCount": total_chats,
             "messagesCount": total_messages,
         }
     finally:
@@ -499,7 +543,7 @@ def list_tickets(response: Response, current_user: User = Depends(get_current_us
     db = SessionLocal()
     try:
         role = _effective_role(current_user)
-        q = db.query(HelpDeskTicket)
+        q = db.query(HelpDeskTicket).filter(HelpDeskTicket.category != "live_chat")
         if role != "admin":
             q = q.filter(HelpDeskTicket.author_username == current_user.username)
         rows = q.order_by(HelpDeskTicket.id.desc()).all()
@@ -902,5 +946,196 @@ def delete_ticket(
         db.delete(ticket)
         db.commit()
         return {"deleted": True, "deletedId": deleted_id, "code": deleted_code}
+    finally:
+        db.close()
+
+
+# ==================== ЖИВОЙ ОНЛАЙН-ЧАТ ПОДДЕРЖКИ ====================
+
+
+@router.get("/chats")
+def list_live_chats(response: Response, current_user: User = Depends(get_current_user)):
+    """Возвращает живые диалоги онлайн-чата (для студента — его чат, для админа/преподавателя — все чаты)."""
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    db = SessionLocal()
+    try:
+        role = _effective_role(current_user)
+        q = db.query(HelpDeskTicket).filter(HelpDeskTicket.category == "live_chat")
+        if role != "admin":
+            q = q.filter(HelpDeskTicket.author_username == current_user.username)
+        rows = q.order_by(HelpDeskTicket.updated_at.desc(), HelpDeskTicket.id.desc()).all()
+        return {
+            "threads": [_serialize_live_chat(db, row) for row in rows],
+        }
+    finally:
+        db.close()
+
+
+@router.post("/chats/messages")
+def send_live_chat_message(
+    req: SendLiveChatMessageRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Отправка сообщения в живой чат (студент пишет напрямую без создания заявок, специалист сразу отвечает)."""
+    body = (req.body or "").strip()
+    if len(body) < 1:
+        return _validation_response([{"field": "messageBody", "message": "Введите текст сообщения."}])
+    if len(body) > 3000:
+        return _validation_response([{"field": "messageBody", "message": "Сообщение слишком длинное (до 3000 символов)."}])
+
+    db = SessionLocal()
+    try:
+        role = _effective_role(current_user)
+        now_dt = datetime.datetime.utcnow()
+
+        if role == "student":
+            thread = (
+                db.query(HelpDeskTicket)
+                .filter(
+                    HelpDeskTicket.category == "live_chat",
+                    HelpDeskTicket.author_username == current_user.username,
+                )
+                .order_by(HelpDeskTicket.id.desc())
+                .first()
+            )
+            if not thread:
+                last_row = db.query(HelpDeskTicket).order_by(HelpDeskTicket.id.desc()).first()
+                next_num = 1001 + (last_row.id if last_row else 0)
+                specialists = _list_specialists_with_load(db)
+                assigned = _pick_specialist_username(specialists, req.preferredAssignee)
+                thread = HelpDeskTicket(
+                    code=f"CHAT-{next_num}",
+                    title=f"Онлайн-чат · {current_user.username}",
+                    description=body[:300],
+                    category="live_chat",
+                    priority="normal",
+                    status="new",
+                    author_id=current_user.id if getattr(current_user, "id", None) else None,
+                    author_username=current_user.username,
+                    assignee_username=assigned,
+                    resource_json=json.dumps({"kind": "general", "id": "general", "name": "Онлайн-чат"}, ensure_ascii=False),
+                    tags_json="[]",
+                    history_json="[]",
+                    sla_paused_total_ms=0,
+                    created_at=now_dt,
+                    updated_at=now_dt,
+                )
+                db.add(thread)
+                db.flush()
+            else:
+                if req.preferredAssignee and req.preferredAssignee.strip():
+                    specialists = _list_specialists_with_load(db)
+                    if any(s["username"] == req.preferredAssignee.strip() for s in specialists):
+                        thread.assignee_username = req.preferredAssignee.strip()
+                thread.status = "new"
+                thread.updated_at = now_dt
+
+            db.add(HelpDeskMessage(
+                ticket_id=thread.id,
+                author_username=current_user.username,
+                author_role="student",
+                body=body,
+                is_internal=False,
+                created_at=now_dt,
+            ))
+            db.commit()
+            db.refresh(thread)
+            return _serialize_live_chat(db, thread)
+
+        # Ответ специалиста (администратора или преподавателя)
+        if not req.threadId or not str(req.threadId).isdigit():
+            raise HTTPException(status_code=404, detail="Диалог чата не найден")
+        thread = (
+            db.query(HelpDeskTicket)
+            .filter(
+                HelpDeskTicket.id == int(req.threadId),
+                HelpDeskTicket.category == "live_chat",
+            )
+            .first()
+        )
+        if not thread:
+            raise HTTPException(status_code=404, detail="Диалог чата не найден")
+
+        if not thread.assignee_username:
+            thread.assignee_username = current_user.username
+        if thread.first_responded_at is None:
+            thread.first_responded_at = now_dt
+        thread.status = "in_progress"
+        thread.updated_at = now_dt
+
+        db.add(HelpDeskMessage(
+            ticket_id=thread.id,
+            author_username=current_user.username,
+            author_role="admin",
+            body=body,
+            is_internal=False,
+            created_at=now_dt,
+        ))
+        db.commit()
+        db.refresh(thread)
+        return _serialize_live_chat(db, thread)
+    finally:
+        db.close()
+
+
+@router.patch("/chats/{thread_id}/assign")
+def assign_live_chat(
+    thread_id: str,
+    req: AssignLiveChatRequest,
+    current_user: User = Depends(get_current_user),
+):
+    if _effective_role(current_user) != "admin":
+        raise HTTPException(status_code=403, detail="Переназначать диалоги может только специалист поддержки.")
+    if not str(thread_id).isdigit():
+        raise HTTPException(status_code=404, detail="Диалог не найден")
+
+    db = SessionLocal()
+    try:
+        thread = (
+            db.query(HelpDeskTicket)
+            .filter(
+                HelpDeskTicket.id == int(thread_id),
+                HelpDeskTicket.category == "live_chat",
+            )
+            .first()
+        )
+        if not thread:
+            raise HTTPException(status_code=404, detail="Диалог не найден")
+        thread.assignee_username = (req.assigneeUsername or "").strip() or None
+        thread.updated_at = datetime.datetime.utcnow()
+        db.commit()
+        db.refresh(thread)
+        return _serialize_live_chat(db, thread)
+    finally:
+        db.close()
+
+
+@router.delete("/chats/{thread_id}")
+def delete_live_chat(
+    thread_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    if not str(thread_id).isdigit():
+        raise HTTPException(status_code=404, detail="Диалог не найден")
+
+    db = SessionLocal()
+    try:
+        thread = (
+            db.query(HelpDeskTicket)
+            .filter(
+                HelpDeskTicket.id == int(thread_id),
+                HelpDeskTicket.category == "live_chat",
+            )
+            .first()
+        )
+        if not thread:
+            raise HTTPException(status_code=404, detail="Диалог не найден")
+        if _effective_role(current_user) != "admin" and thread.author_username != current_user.username:
+            raise HTTPException(status_code=403, detail="Нет доступа к чужому диалогу")
+        deleted_id = str(thread.id)
+        db.query(HelpDeskMessage).filter(HelpDeskMessage.ticket_id == thread.id).delete()
+        db.delete(thread)
+        db.commit()
+        return {"deleted": True, "deletedId": deleted_id}
     finally:
         db.close()

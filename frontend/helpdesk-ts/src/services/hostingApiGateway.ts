@@ -7,6 +7,8 @@ import type {
   HelpDeskActor,
   HelpDeskGateway,
   HostingResourceRef,
+  LiveChatThread,
+  SendLiveChatMessageInput,
   SupportTicket,
   UpdateTriageInput,
 } from '../types/helpdesk.ts';
@@ -273,6 +275,55 @@ export class HostingApiHelpDeskGateway implements HelpDeskGateway {
   ): Promise<{ readonly deletedId: string }> {
     return this.requestJson<{ readonly deletedId: string }>(
       `/tickets/${encodeURIComponent(ticketId)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  }
+
+  public async listLiveChats(
+    _actor: HelpDeskActor
+  ): Promise<readonly LiveChatThread[]> {
+    const data = await this.requestJson<{
+      readonly threads: readonly LiveChatThread[];
+    }>('/chats');
+    return data.threads;
+  }
+
+  public async sendLiveChatMessage(
+    _actor: HelpDeskActor,
+    input: SendLiveChatMessageInput
+  ): Promise<LiveChatThread> {
+    return this.requestJson<LiveChatThread>(
+      '/chats/messages',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+      input.body
+    );
+  }
+
+  public async assignLiveChat(
+    _actor: HelpDeskActor,
+    threadId: string,
+    assigneeUsername: string | null
+  ): Promise<LiveChatThread> {
+    return this.requestJson<LiveChatThread>(
+      `/chats/${encodeURIComponent(threadId)}/assign`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ assigneeUsername }),
+      }
+    );
+  }
+
+  public async deleteLiveChat(
+    _actor: HelpDeskActor,
+    threadId: string
+  ): Promise<{ readonly deletedId: string }> {
+    return this.requestJson<{ readonly deletedId: string }>(
+      `/chats/${encodeURIComponent(threadId)}`,
       {
         method: 'DELETE',
       }

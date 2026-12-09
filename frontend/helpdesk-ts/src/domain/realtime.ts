@@ -1,4 +1,4 @@
-import type { SupportTicket } from '../types/helpdesk.ts';
+import type { LiveChatThread, SupportTicket } from '../types/helpdesk.ts';
 
 /**
  * Вычисляет компактную сигнатуру коллекции обращений.
@@ -21,6 +21,28 @@ export function computeTicketsSignature(
         lastMsgId,
         t.resolutionSummary ?? '',
         t.satisfactionRating ?? '',
+      ].join(':');
+    })
+    .join('|');
+}
+
+/**
+ * Компактная сигнатура живых чатов для опроса в реальном времени без лишних перерисовок DOM.
+ */
+export function computeLiveChatsSignature(
+  threads: readonly LiveChatThread[]
+): string {
+  return threads
+    .map((th) => {
+      const lastMsgId = th.messages[th.messages.length - 1]?.id ?? '';
+      return [
+        th.id,
+        th.studentUsername,
+        th.assigneeUsername ?? '',
+        th.awaitingSupport ? '1' : '0',
+        th.updatedAt,
+        th.messages.length,
+        lastMsgId,
       ].join(':');
     })
     .join('|');

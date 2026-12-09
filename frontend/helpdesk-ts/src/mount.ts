@@ -4,7 +4,10 @@ import {
   queryTickets,
 } from './domain/collections.ts';
 import { STATUS_META } from './domain/metadata.ts';
-import { computeTicketsSignature } from './domain/realtime.ts';
+import {
+  computeLiveChatsSignature,
+  computeTicketsSignature,
+} from './domain/realtime.ts';
 import { computeSpecialistsWithLoad } from './domain/routing.ts';
 import { HELPDESK_SYNC_EVENT } from './floatingChat.ts';
 import { normalizeUnknownError } from './services/errors.ts';
@@ -16,6 +19,7 @@ import type {
   HelpDeskActor,
   HelpDeskGateway,
   HostingResourceRef,
+  LiveChatThread,
   ResourceNavigationTarget,
   SupportSpecialist,
   SupportTicket,
@@ -25,6 +29,14 @@ import type {
   TicketSortBy,
   TicketStatus,
 } from './types/helpdesk.ts';
+import {
+  filterLiveChatThreads,
+  renderAdminLiveChatHeaderHtml,
+  renderAdminLiveChatStreamHtml,
+  renderAdminLiveChatThreadListHtml,
+  renderAdminLiveChatWorkspaceHtml,
+  type AdminChatScope,
+} from './ui/adminLiveChatView.ts';
 import {
   inferCategoryFromResource,
   renderClientChatHeaderHtml,
@@ -137,6 +149,22 @@ export function mountHelpDesk(
   ];
 
   let viewMode: HelpDeskViewMode = 'split';
+  let adminSection: 'tickets' | 'chat' = 'tickets';
+  let animateAdminSection = false;
+  let animateCreateTab = false;
+  let userPickedCreateTab = false;
+
+  let liveChatsCache: readonly LiveChatThread[] = [];
+  let lastLiveChatsSig = '';
+  let hasHydratedLiveChats = false;
+  const seenAdminChatMsgIds = new Set<string>();
+  let selectedChatId: string | null = null;
+  let adminChatScope: AdminChatScope = 'all';
+  let adminChatSearch = '';
+  let adminChatReplyDraft = '';
+  let adminChatReplyError: string | null = null;
+  let adminChatConfirmDelete = false;
+
   let clientScope: 'active' | 'done' = 'active';
   let clientReopenMode = false;
   let clientEditingResource = false;
@@ -167,6 +195,36 @@ export function mountHelpDesk(
         el.scrollTop = el.scrollHeight;
       }
     });
+  };
+
+  const scrollAdminChatBottom = (): void => {
+    if (actor.role !== 'admin' || adminSection !== 'chat') return;
+    requestAnimationFrame(() => {
+      const el = container.querySelector<HTMLElement>('#hd-admin-chat-scroll');
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  };
+
+  const syncLiveChatSelection = (threads: readonly LiveChatThread[]): void => {
+    if (threads.length === 0) {
+      selectedChatId = null;
+      adminChatConfirmDelete = false;
+      return;
+    }
+    const filtered = filterLiveChatThreads(
+      threads,
+      adminChatScope,
+      adminChatSearch,
+      actor.username
+    );
+    const pool = filtered.length > 0 ? filtered : threads;
+    if (!pool.some((th) => th.id === selectedChatId)) {
+      selectedChatId = pool[0]?.id ?? null;
+      adminChatConfirmDelete = false;
+      adminChatReplyError = null;
+    }
   };
 
   const syncSelection = (list: readonly SupportTicket[]): void => {
@@ -216,6 +274,9 @@ export function mountHelpDesk(
     }
     const drawerOptions = {
       isOpen: modalDraft.isOpen,
+      createTab: modalDraft.createTab,
+      generalTopic: modalDraft.generalTopic,
+      animateTabPanel: animateCreateTab,
       resources: resourcesCache,
       specialists: specialistsCache,
       selectedResourceIndex: modalDraft.selectedResourceIndex,
@@ -228,6 +289,7 @@ export function mountHelpDesk(
       openSelectId,
       isSubmitting: isMutating,
     };
+    animateCreateTab = false;
     const existingSlot = portalRoot.querySelector<HTMLElement>(
       '#hd-create-drawer-slot'
     );
@@ -260,6 +322,8 @@ export function mountHelpDesk(
       'hd-triage-assignee',
       'hd-resolution-input',
       'hd-transition-comment',
+      'hd-chat-search-input',
+      'hd-admin-chat-input',
     ]);
     const shouldRestoreFocus = preserveFocusIds.has(focusedInputId);
     const savedSelStart =
@@ -440,90 +504,176 @@ export function mountHelpDesk(
         visibleTickets[0] ??
         null;
 
+      const awaitingChatsCount = liveChatsCache.filter(
+        (th) => th.awaitingSupport
+      ).length;
+      const chatBadgeValue =
+        awaitingChatsCount > 0 ? awaitingChatsCount : liveChatsCache.length;
+
       const adminTopBarHtml = `
         <div class="ext-top-bar">
           <div style="display: flex; flex-direction: column; gap: 4px;">
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
               <span class="ext-live-dot"></span>
               <strong style="font-size: 1.02rem; color: var(--text-heading);">
-                Очередь обращений пользователей и контроль SLA
+                ${
+                  adminSection === 'chat'
+                    ? 'Живой онлайн-чат с пользователями хостинга'
+                    : 'Очередь обращений пользователей и контроль SLA'
+                }
               </strong>
-              <span class="badge badge-info">Инженер: ${escapeHtml(actor.username)}</span>
+              <span class="badge badge-info">Специалист: ${escapeHtml(actor.username)}</span>
               <span class="badge badge-success" style="font-family: var(--font-mono);">
                 ${gateway.kind === 'hosting-api' ? 'PostgreSQL · Live' : 'localStorage · Live'}
               </span>
             </div>
             <span style="font-size: 0.84rem; color: var(--text-secondary);">
-              Обработка запросов клиентов хостинга, триаж приоритетов, внутренние заметки и контроль дедлайнов
+              ${
+                adminSection === 'chat'
+                  ? 'Мгновенные ответы студентам и клиентам в реальном времени без создания тикетов'
+                  : 'Обработка сервисных обращений, триаж приоритетов, внутренние заметки и контроль дедлайнов SLA'
+              }
             </span>
           </div>
 
-          <div style="display: flex; align-items: center; gap: 10px;">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div class="hd-admin-section-tabs" role="tablist" aria-label="Раздел поддержки">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${adminSection === 'tickets' ? 'true' : 'false'}"
+                class="hd-admin-section-tab ${adminSection === 'tickets' ? 'is-active' : ''}"
+                data-hd-admin-section="tickets"
+              >
+                ${iconSvg('layers', 15)}
+                <span>Обращения и SLA</span>
+                <span class="hd-admin-section-tab__badge">${metrics.openCount}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${adminSection === 'chat' ? 'true' : 'false'}"
+                class="hd-admin-section-tab ${adminSection === 'chat' ? 'is-active' : ''}"
+                data-hd-admin-section="chat"
+              >
+                ${iconSvg('messageSquare', 15)}
+                <span>Чат</span>
+                <span
+                  id="hd-admin-top-chat-badge"
+                  class="hd-admin-section-tab__badge ${awaitingChatsCount > 0 ? 'is-alert' : ''}"
+                >${chatBadgeValue}</span>
+              </button>
+            </div>
+
             <button
               type="button"
               class="btn btn-secondary"
               data-hd-action="refresh"
               ${listState.status === 'loading' ? 'disabled' : ''}
             >
-              ${iconSvg('refresh', 15)} Обновить очередь
+              ${iconSvg('refresh', 15)} Обновить
             </button>
           </div>
         </div>
       `;
 
-      const adminWorkspaceHtml =
-        viewMode === 'table'
-          ? renderTicketTableViewHtml({
-              tickets: visibleTickets,
-              actorRole: actor.role,
-              canNavigateToResource,
-              hasActiveFilters: hasNonDefaultFilters(filters),
-              nowMs,
-            })
-          : `
-            <div class="hd-split-layout">
-              ${renderTicketListPaneHtml({
+      const filteredChats = filterLiveChatThreads(
+        liveChatsCache,
+        adminChatScope,
+        adminChatSearch,
+        actor.username
+      );
+      const selectedChat =
+        filteredChats.find((th) => th.id === selectedChatId) ??
+        filteredChats[0] ??
+        null;
+
+      const shouldAnimateSection = animateAdminSection;
+      animateAdminSection = false;
+
+      if (adminSection === 'chat') {
+        bodyContentHtml = `
+          <div class="hd-stack">
+            ${adminTopBarHtml}
+            ${errorAlertHtml}
+            ${toastAlertHtml}
+            ${renderAdminLiveChatWorkspaceHtml({
+              allThreads: liveChatsCache,
+              filteredThreads: filteredChats,
+              selectedThread: selectedChat,
+              actor,
+              specialists: specialistsCache,
+              scope: adminChatScope,
+              searchQuery: adminChatSearch,
+              replyDraft: adminChatReplyDraft,
+              replyError: adminChatReplyError,
+              openSelectId,
+              canNavigateToUser: canNavigateToResource,
+              isConfirmingDelete: adminChatConfirmDelete,
+              isLoading: listState.status === 'loading',
+              isBusy: isMutating,
+              seenMsgIds: seenAdminChatMsgIds,
+              animateEntrance: shouldAnimateSection,
+            })}
+          </div>
+        `;
+      } else {
+        const adminWorkspaceHtml =
+          viewMode === 'table'
+            ? renderTicketTableViewHtml({
                 tickets: visibleTickets,
-                totalScopedCount: ticketsCache.length,
-                selectedTicketId: selectedTicket?.id ?? null,
-                isLoading: listState.status === 'loading',
-                hasActiveFilters: hasNonDefaultFilters(filters),
-                canNavigateToResource,
                 actorRole: actor.role,
-                nowMs,
-              })}
-
-              ${renderTicketDetailPaneHtml({
-                ticket: selectedTicket,
-                actor,
-                draft: detailDraft,
-                openSelectId,
                 canNavigateToResource,
-                resources: resourcesCache,
-                specialists: specialistsCache,
-                isEditingResource: clientEditingResource,
-                isBusy: isMutating,
+                hasActiveFilters: hasNonDefaultFilters(filters),
                 nowMs,
-              })}
-            </div>
-          `;
+              })
+            : `
+              <div class="hd-split-layout">
+                ${renderTicketListPaneHtml({
+                  tickets: visibleTickets,
+                  totalScopedCount: ticketsCache.length,
+                  selectedTicketId: selectedTicket?.id ?? null,
+                  isLoading: listState.status === 'loading',
+                  hasActiveFilters: hasNonDefaultFilters(filters),
+                  canNavigateToResource,
+                  actorRole: actor.role,
+                  nowMs,
+                })}
 
-      bodyContentHtml = `
-        <div class="hd-stack">
-          ${adminTopBarHtml}
-          ${errorAlertHtml}
-          ${toastAlertHtml}
-          ${renderKpiCardsHtml(metrics, filters, actor.role)}
-          ${renderFilterBarHtml({
-            filters,
-            metrics,
-            myAssignedCount,
-            viewMode,
-            openSelectId,
-          })}
-          ${adminWorkspaceHtml}
-        </div>
-      `;
+                ${renderTicketDetailPaneHtml({
+                  ticket: selectedTicket,
+                  actor,
+                  draft: detailDraft,
+                  openSelectId,
+                  canNavigateToResource,
+                  resources: resourcesCache,
+                  specialists: specialistsCache,
+                  isEditingResource: clientEditingResource,
+                  isBusy: isMutating,
+                  nowMs,
+                })}
+              </div>
+            `;
+
+        bodyContentHtml = `
+          <div class="hd-stack">
+            ${adminTopBarHtml}
+            ${errorAlertHtml}
+            ${toastAlertHtml}
+            <div class="hd-stack ${shouldAnimateSection ? 'hd-section-panel-enter' : ''}">
+              ${renderKpiCardsHtml(metrics, filters, actor.role)}
+              ${renderFilterBarHtml({
+                filters,
+                metrics,
+                myAssignedCount,
+                viewMode,
+                openSelectId,
+              })}
+              ${adminWorkspaceHtml}
+            </div>
+          </div>
+        `;
+      }
 
       portalRoot.innerHTML = '';
     }
@@ -641,13 +791,115 @@ export function mountHelpDesk(
     return true;
   };
 
+  /**
+   * Точечное обновление вкладки «Чат» у администратора/преподавателя во время набора ответа,
+   * чтобы входящие сообщения студента появлялись мгновенно без сброса курсора в #hd-admin-chat-input.
+   */
+  const trySurgicalAdminChatPatch = (): boolean => {
+    if (actor.role !== 'admin' || adminSection !== 'chat') return false;
+    const activeEl = document.activeElement;
+    const typingInChat =
+      activeEl instanceof HTMLTextAreaElement &&
+      activeEl.id === 'hd-admin-chat-input' &&
+      container.contains(activeEl);
+    if (!typingInChat) return false;
+
+    const listEl = container.querySelector<HTMLElement>(
+      '#hd-admin-chat-thread-list'
+    );
+    const headerEl = container.querySelector<HTMLElement>(
+      '#hd-admin-chat-header'
+    );
+    const streamEl = container.querySelector<HTMLElement>(
+      '#hd-admin-chat-scroll'
+    );
+    const cardEl = container.querySelector<HTMLElement>(
+      '.hd-client-chat-card'
+    );
+    if (!listEl || !headerEl || !streamEl || !cardEl) return false;
+
+    const filtered = filterLiveChatThreads(
+      liveChatsCache,
+      adminChatScope,
+      adminChatSearch,
+      actor.username
+    );
+    const currentChat =
+      filtered.find((th) => th.id === selectedChatId) ?? null;
+    if (
+      !currentChat ||
+      cardEl.getAttribute('data-hd-active-chat') !== currentChat.id
+    ) {
+      return false;
+    }
+
+    const awaitingCount = liveChatsCache.filter((t) => t.awaitingSupport).length;
+    const mineCount = liveChatsCache.filter(
+      (t) => t.assigneeUsername === actor.username
+    ).length;
+
+    const topBadge = container.querySelector<HTMLElement>(
+      '#hd-admin-top-chat-badge'
+    );
+    if (topBadge) {
+      topBadge.textContent = String(
+        awaitingCount > 0 ? awaitingCount : liveChatsCache.length
+      );
+      topBadge.classList.toggle('is-alert', awaitingCount > 0);
+    }
+    const cntAll = container.querySelector<HTMLElement>('#hd-chat-cnt-all');
+    const cntWait = container.querySelector<HTMLElement>('#hd-chat-cnt-wait');
+    const cntMine = container.querySelector<HTMLElement>('#hd-chat-cnt-mine');
+    if (cntAll) cntAll.textContent = String(liveChatsCache.length);
+    if (cntWait) {
+      cntWait.textContent = String(awaitingCount);
+      cntWait.classList.toggle('is-alert', awaitingCount > 0);
+    }
+    if (cntMine) cntMine.textContent = String(mineCount);
+
+    listEl.innerHTML = renderAdminLiveChatThreadListHtml({
+      threads: filtered,
+      selectedThreadId: currentChat.id,
+      actorUsername: actor.username,
+      isLoading: false,
+      totalCount: liveChatsCache.length,
+    });
+
+    if (!adminChatConfirmDelete && openSelectId === null) {
+      headerEl.innerHTML = renderAdminLiveChatHeaderHtml({
+        thread: currentChat,
+        actor,
+        specialists: specialistsCache,
+        openSelectId,
+        canNavigateToUser: Boolean(options.onNavigateToResource),
+        isConfirmingDelete: adminChatConfirmDelete,
+        isBusy: isMutating,
+      });
+    }
+
+    streamEl.innerHTML = renderAdminLiveChatStreamHtml({
+      thread: currentChat,
+      actorUsername: actor.username,
+      seenMsgIds: seenAdminChatMsgIds,
+    });
+    scrollAdminChatBottom();
+    return true;
+  };
+
   const loadData = async (silent = false): Promise<void> => {
     if (!silent) {
       listState = { status: 'loading' };
       render();
     }
     try {
-      const loadedTickets = await gateway.listTickets(actor);
+      const [loadedTickets, loadedChats] =
+        actor.role === 'admin'
+          ? await Promise.all([
+              gateway.listTickets(actor),
+              gateway.listLiveChats(actor),
+            ])
+          : [await gateway.listTickets(actor), liveChatsCache];
+
       if (!silent || resourcesCache.length <= 1 || specialistsCache.length === 0) {
         const loadedResources = await gateway.listAvailableResources(actor);
         if (loadedResources.resources.length > 0) {
@@ -667,24 +919,50 @@ export function mountHelpDesk(
         );
       }
 
+      if (actor.role === 'admin' && !hasHydratedLiveChats) {
+        for (const th of loadedChats) {
+          for (const m of th.messages) {
+            seenAdminChatMsgIds.add(m.id);
+          }
+        }
+        hasHydratedLiveChats = true;
+      }
+
       const nextSig = computeTicketsSignature(loadedTickets);
-      const changed = nextSig !== lastTicketsSig;
+      const nextChatsSig =
+        actor.role === 'admin'
+          ? computeLiveChatsSignature(loadedChats)
+          : lastLiveChatsSig;
+      const ticketsChanged = nextSig !== lastTicketsSig;
+      const chatsChanged = nextChatsSig !== lastLiveChatsSig;
+      const changed = ticketsChanged || chatsChanged;
+
       ticketsCache = loadedTickets;
       lastTicketsSig = nextSig;
       syncSelection(ticketsCache);
+
+      if (actor.role === 'admin') {
+        liveChatsCache = loadedChats;
+        lastLiveChatsSig = nextChatsSig;
+        syncLiveChatSelection(liveChatsCache);
+      }
+
       listState = { status: 'success', data: ticketsCache };
 
       if (silent && !changed) {
         return;
       }
 
-      if (silent && trySurgicalClientPatch()) {
+      if (silent && (trySurgicalClientPatch() || trySurgicalAdminChatPatch())) {
         return;
       }
 
       render();
-      if (!silent || changed) {
+      if (!silent || ticketsChanged) {
         scrollClientFeedBottom();
+      }
+      if (!silent || chatsChanged) {
+        scrollAdminChatBottom();
       }
     } catch (err: unknown) {
       if (!silent) {
@@ -710,6 +988,16 @@ export function mountHelpDesk(
         specialistsCache = loadedResources.specialists;
       }
       if (modalDraft.isOpen && actor.role === 'student') {
+        if (!userPickedCreateTab) {
+          const firstLiveIdx = resourcesCache.findIndex(
+            (r) => r.kind !== 'general' && r.kind !== 'quota'
+          );
+          modalDraft = {
+            ...modalDraft,
+            createTab: firstLiveIdx >= 0 ? 'service' : 'general',
+            selectedResourceIndex: firstLiveIdx >= 0 ? firstLiveIdx : 0,
+          };
+        }
         renderCreateDrawerOnly();
       } else {
         render();
@@ -768,6 +1056,47 @@ export function mountHelpDesk(
         };
         renderCreateDrawerOnly();
         break;
+      case 'chat-assign-specialist': {
+        const currentChat =
+          liveChatsCache.find((th) => th.id === selectedChatId) ?? null;
+        if (!currentChat) {
+          render();
+          break;
+        }
+        void (async (): Promise<void> => {
+          isMutating = true;
+          toastBanner = null;
+          render();
+          try {
+            const updated = await gateway.assignLiveChat(
+              actor,
+              currentChat.id,
+              val || null
+            );
+            liveChatsCache = liveChatsCache.map((th) =>
+              th.id === updated.id ? updated : th
+            );
+            lastLiveChatsSig = computeLiveChatsSignature(liveChatsCache);
+            notifySync();
+            toastBanner = {
+              tone: 'success',
+              text: updated.assigneeUsername
+                ? `Диалог закреплён за специалистом ${updated.assigneeUsername}.`
+                : 'Диалог переведён в общую очередь специалистов.',
+            };
+          } catch (err: unknown) {
+            toastBanner = {
+              tone: 'danger',
+              text: normalizeUnknownError(err).message,
+            };
+          } finally {
+            isMutating = false;
+            render();
+            scrollAdminChatBottom();
+          }
+        })();
+        break;
+      }
       case 'attach-live-resource': {
         const currentTicket =
           ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
@@ -813,6 +1142,14 @@ export function mountHelpDesk(
           actor = nextActor;
           modalDraft = createInitialModalDraft();
           detailDraft = createEmptyDetailDraft();
+          liveChatsCache = [];
+          lastLiveChatsSig = '';
+          hasHydratedLiveChats = false;
+          seenAdminChatMsgIds.clear();
+          selectedChatId = null;
+          adminChatReplyDraft = '';
+          adminChatReplyError = null;
+          adminChatConfirmDelete = false;
           clientReopenMode = false;
           clientEditingResource = false;
           clientConfirmDelete = false;
@@ -869,12 +1206,194 @@ export function mountHelpDesk(
       return;
     }
 
+    const createTabBtn = target.closest<HTMLElement>('[data-hd-create-tab]');
+    if (createTabBtn) {
+      const nextTab = createTabBtn.getAttribute('data-hd-create-tab');
+      if (
+        (nextTab === 'service' || nextTab === 'general') &&
+        nextTab !== modalDraft.createTab
+      ) {
+        userPickedCreateTab = true;
+        animateCreateTab = true;
+        const firstLiveIdx = resourcesCache.findIndex(
+          (r) => r.kind !== 'general' && r.kind !== 'quota'
+        );
+        modalDraft = {
+          ...modalDraft,
+          createTab: nextTab,
+          selectedResourceIndex:
+            nextTab === 'service' && firstLiveIdx >= 0
+              ? firstLiveIdx
+              : modalDraft.selectedResourceIndex,
+          fieldErrors: modalDraft.fieldErrors.filter(
+            (e) => e.field !== 'resource'
+          ),
+        };
+        openSelectId = null;
+        renderCreateDrawerOnly();
+      }
+      return;
+    }
+
+    const generalTopicBtn = target.closest<HTMLElement>(
+      '[data-hd-general-topic]'
+    );
+    if (generalTopicBtn) {
+      const topic = generalTopicBtn.getAttribute('data-hd-general-topic');
+      if (topic === 'general' || topic === 'quota') {
+        userPickedCreateTab = true;
+        modalDraft = {
+          ...modalDraft,
+          createTab: 'general',
+          generalTopic: topic,
+          fieldErrors: modalDraft.fieldErrors.filter(
+            (e) => e.field !== 'resource'
+          ),
+        };
+        openSelectId = null;
+        renderCreateDrawerOnly();
+      }
+      return;
+    }
+
     const quickPickResBtn = target.closest<HTMLElement>('[data-hd-quick-pick-res]');
     if (quickPickResBtn) {
       const idx = Number(quickPickResBtn.getAttribute('data-hd-quick-pick-res')) || 0;
-      modalDraft = { ...modalDraft, selectedResourceIndex: idx };
+      userPickedCreateTab = true;
+      modalDraft = {
+        ...modalDraft,
+        createTab: 'service',
+        selectedResourceIndex: idx,
+        fieldErrors: modalDraft.fieldErrors.filter(
+          (e) => e.field !== 'resource'
+        ),
+      };
       openSelectId = null;
       renderCreateDrawerOnly();
+      return;
+    }
+
+    const adminSecBtn = target.closest<HTMLElement>('[data-hd-admin-section]');
+    if (adminSecBtn) {
+      const sec = adminSecBtn.getAttribute('data-hd-admin-section');
+      if (
+        (sec === 'tickets' || sec === 'chat') &&
+        sec !== adminSection
+      ) {
+        adminSection = sec;
+        animateAdminSection = true;
+        adminChatConfirmDelete = false;
+        openSelectId = null;
+        if (sec === 'chat') {
+          syncLiveChatSelection(liveChatsCache);
+        }
+        render();
+        if (sec === 'chat') {
+          scrollAdminChatBottom();
+        }
+      }
+      return;
+    }
+
+    const chatScopeBtn = target.closest<HTMLElement>('[data-hd-chat-scope]');
+    if (chatScopeBtn) {
+      const sc = chatScopeBtn.getAttribute(
+        'data-hd-chat-scope'
+      ) as AdminChatScope | null;
+      if (sc && sc !== adminChatScope) {
+        adminChatScope = sc;
+        adminChatConfirmDelete = false;
+        syncLiveChatSelection(liveChatsCache);
+        render();
+        scrollAdminChatBottom();
+      }
+      return;
+    }
+
+    const selectChatBtn = target.closest<HTMLElement>('[data-hd-select-chat]');
+    if (selectChatBtn) {
+      const nextChatId = selectChatBtn.getAttribute('data-hd-select-chat');
+      if (nextChatId && nextChatId !== selectedChatId) {
+        selectedChatId = nextChatId;
+        adminChatConfirmDelete = false;
+        adminChatReplyError = null;
+        openSelectId = null;
+        render();
+        scrollAdminChatBottom();
+      }
+      return;
+    }
+
+    const chatActBtn = target.closest<HTMLElement>('[data-hd-chat-action]');
+    if (chatActBtn) {
+      const chatAct = chatActBtn.getAttribute('data-hd-chat-action');
+      const currentChat =
+        liveChatsCache.find((th) => th.id === selectedChatId) ?? null;
+      if (chatAct === 'ask-delete-chat') {
+        adminChatConfirmDelete = true;
+        openSelectId = null;
+        render();
+      } else if (chatAct === 'cancel-delete-chat') {
+        adminChatConfirmDelete = false;
+        render();
+      } else if (chatAct === 'confirm-delete-chat' && currentChat) {
+        const delStudent = currentChat.studentUsername;
+        void (async (): Promise<void> => {
+          isMutating = true;
+          toastBanner = null;
+          render();
+          try {
+            await gateway.deleteLiveChat(actor, currentChat.id);
+            liveChatsCache = liveChatsCache.filter(
+              (th) => th.id !== currentChat.id
+            );
+            lastLiveChatsSig = computeLiveChatsSignature(liveChatsCache);
+            adminChatConfirmDelete = false;
+            syncLiveChatSelection(liveChatsCache);
+            notifySync();
+            toastBanner = {
+              tone: 'success',
+              text: `Диалог чата с пользователем ${delStudent} удалён.`,
+            };
+          } catch (err: unknown) {
+            toastBanner = {
+              tone: 'danger',
+              text: normalizeUnknownError(err).message,
+            };
+          } finally {
+            isMutating = false;
+            render();
+            scrollAdminChatBottom();
+          }
+        })();
+      } else if (chatAct === 'take-chat' && currentChat) {
+        void (async (): Promise<void> => {
+          isMutating = true;
+          toastBanner = null;
+          render();
+          try {
+            const updated = await gateway.assignLiveChat(
+              actor,
+              currentChat.id,
+              actor.username
+            );
+            liveChatsCache = liveChatsCache.map((th) =>
+              th.id === updated.id ? updated : th
+            );
+            lastLiveChatsSig = computeLiveChatsSignature(liveChatsCache);
+            notifySync();
+          } catch (err: unknown) {
+            toastBanner = {
+              tone: 'danger',
+              text: normalizeUnknownError(err).message,
+            };
+          } finally {
+            isMutating = false;
+            render();
+            scrollAdminChatBottom();
+          }
+        })();
+      }
       return;
     }
 
@@ -1153,14 +1672,25 @@ export function mountHelpDesk(
     const action = actionEl.getAttribute('data-hd-action');
 
     switch (action) {
-      case 'open-create':
+      case 'open-create': {
         if (actor.role === 'admin') break;
-        modalDraft = { ...createInitialModalDraft(), isOpen: true };
+        const firstLiveIdx = resourcesCache.findIndex(
+          (r) => r.kind !== 'general' && r.kind !== 'quota'
+        );
+        userPickedCreateTab = false;
+        animateCreateTab = false;
+        modalDraft = {
+          ...createInitialModalDraft(),
+          isOpen: true,
+          createTab: firstLiveIdx >= 0 ? 'service' : 'general',
+          selectedResourceIndex: firstLiveIdx >= 0 ? firstLiveIdx : 0,
+        };
         createUrgent = false;
         openSelectId = null;
         renderCreateDrawerOnly();
         void refreshAvailableResources();
         break;
+      }
       case 'close-create':
         modalDraft = { ...modalDraft, isOpen: false };
         openSelectId = null;
@@ -1437,9 +1967,15 @@ export function mountHelpDesk(
         } else {
           render();
         }
-      } else if (clientConfirmDelete || detailDraft.confirmDelete || clientEditingResource) {
+      } else if (
+        clientConfirmDelete ||
+        detailDraft.confirmDelete ||
+        clientEditingResource ||
+        adminChatConfirmDelete
+      ) {
         clientConfirmDelete = false;
         clientEditingResource = false;
+        adminChatConfirmDelete = false;
         detailDraft = { ...detailDraft, confirmDelete: false };
         render();
       } else if (modalDraft.isOpen && !isMutating) {
@@ -1460,6 +1996,18 @@ export function mountHelpDesk(
       event.preventDefault();
       const form = container.querySelector<HTMLFormElement>('#hd-reply-form');
       form?.requestSubmit();
+      return;
+    }
+    if (
+      target instanceof HTMLTextAreaElement &&
+      target.id === 'hd-admin-chat-input' &&
+      event.key === 'Enter' &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      const form =
+        container.querySelector<HTMLFormElement>('#hd-admin-chat-form');
+      form?.requestSubmit();
     }
   };
 
@@ -1470,6 +2018,25 @@ export function mountHelpDesk(
     if (target instanceof HTMLInputElement && target.id === 'hd-search-input') {
       filters = { ...filters, searchQuery: target.value };
       render();
+      return;
+    }
+    if (
+      target instanceof HTMLInputElement &&
+      target.id === 'hd-chat-search-input'
+    ) {
+      adminChatSearch = target.value;
+      syncLiveChatSelection(liveChatsCache);
+      render();
+      return;
+    }
+    if (
+      target instanceof HTMLTextAreaElement &&
+      target.id === 'hd-admin-chat-input'
+    ) {
+      adminChatReplyDraft = target.value;
+      if (adminChatReplyError) {
+        adminChatReplyError = null;
+      }
       return;
     }
     if (
@@ -1525,20 +2092,102 @@ export function mountHelpDesk(
     if (!(form instanceof HTMLFormElement)) return;
     event.preventDefault();
 
+    if (form.id === 'hd-admin-chat-form') {
+      if (actor.role !== 'admin') return;
+      const currentChat =
+        liveChatsCache.find((th) => th.id === selectedChatId) ?? null;
+      if (!currentChat) return;
+
+      const trimmed = adminChatReplyDraft.trim();
+      if (!trimmed) {
+        adminChatReplyError = 'Введите текст ответа.';
+        render();
+        return;
+      }
+
+      void (async (): Promise<void> => {
+        isMutating = true;
+        adminChatReplyError = null;
+        render();
+        try {
+          const updated = await gateway.sendLiveChatMessage(actor, {
+            threadId: currentChat.id,
+            body: trimmed,
+          });
+          const exists = liveChatsCache.some((th) => th.id === updated.id);
+          liveChatsCache = exists
+            ? [
+                updated,
+                ...liveChatsCache.filter((th) => th.id !== updated.id),
+              ]
+            : [updated, ...liveChatsCache];
+          lastLiveChatsSig = computeLiveChatsSignature(liveChatsCache);
+          selectedChatId = updated.id;
+          adminChatReplyDraft = '';
+          notifySync();
+        } catch (err: unknown) {
+          adminChatReplyError = normalizeUnknownError(err).message;
+        } finally {
+          isMutating = false;
+          render();
+          scrollAdminChatBottom();
+          requestAnimationFrame(() => {
+            container
+              .querySelector<HTMLTextAreaElement>('#hd-admin-chat-input')
+              ?.focus({ preventScroll: true });
+          });
+        }
+      })();
+      return;
+    }
+
     if (form.id === 'hd-create-form') {
       if (actor.role === 'admin') return;
-      const baseRes =
-        resourcesCache[modalDraft.selectedResourceIndex] ??
-        resourcesCache[0] ?? {
+
+      let effectiveResource: HostingResourceRef;
+      if (modalDraft.createTab === 'service') {
+        const liveServices = resourcesCache
+          .map((res, idx) => ({ res, idx }))
+          .filter(({ res }) => res.kind !== 'general' && res.kind !== 'quota');
+        const chosenLive =
+          liveServices.find(
+            ({ idx }) => idx === modalDraft.selectedResourceIndex
+          )?.res ?? liveServices[0]?.res;
+
+        if (!chosenLive) {
+          modalDraft = {
+            ...modalDraft,
+            fieldErrors: [
+              {
+                field: 'resource',
+                message:
+                  'В аккаунте нет запущенных сервисов — переключитесь на вкладку «Общие вопросы».',
+              },
+            ],
+          };
+          renderCreateDrawerOnly();
+          return;
+        }
+        effectiveResource = chosenLive;
+      } else if (modalDraft.generalTopic === 'quota') {
+        const quotaBase = resourcesCache.find((r) => r.kind === 'quota') ?? {
+          kind: 'quota' as const,
+          id: `quota-${actor.username}`,
+          name: `Квота аккаунта (${actor.username})`,
+        };
+        effectiveResource = {
+          ...quotaBase,
+          requestedDelta: modalDraft.customQuotaDelta.trim(),
+        };
+      } else {
+        effectiveResource = resourcesCache.find(
+          (r) => r.kind === 'general'
+        ) ?? {
           kind: 'general' as const,
-          id: 'general' as const,
+          id: 'general',
           name: 'Общий вопрос по панели ByteBurners',
         };
-
-      const effectiveResource: HostingResourceRef =
-        baseRes.kind === 'quota'
-          ? { ...baseRes, requestedDelta: modalDraft.customQuotaDelta.trim() }
-          : baseRes;
+      }
 
       const inferredCat = inferCategoryFromResource(effectiveResource.kind);
       const priority: TicketPriority =
@@ -1734,6 +2383,7 @@ export function mountHelpDesk(
       !isMutating &&
       !clientEditingResource &&
       !clientConfirmDelete &&
+      !adminChatConfirmDelete &&
       !detailDraft.confirmDelete &&
       detailDraft.pendingTransitionTo === null
     ) {
@@ -1788,6 +2438,14 @@ export function mountHelpDesk(
         actor = nextActor;
         detailDraft = createEmptyDetailDraft();
         modalDraft = createInitialModalDraft();
+        liveChatsCache = [];
+        lastLiveChatsSig = '';
+        hasHydratedLiveChats = false;
+        seenAdminChatMsgIds.clear();
+        selectedChatId = null;
+        adminChatReplyDraft = '';
+        adminChatReplyError = null;
+        adminChatConfirmDelete = false;
         clientReopenMode = false;
         clientEditingResource = false;
         clientConfirmDelete = false;

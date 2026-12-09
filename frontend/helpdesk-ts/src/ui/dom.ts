@@ -117,3 +117,14 @@ export function resourceKindIcon(kind: ResourceKind): IconName {
       return 'messageSquare';
   }
 }
+
+/** Двухбуквенная монограмма логина пользователя для аватаров чата */
+export function initialsFromUsername(username: string): string {
+  const clean = username.trim();
+  if (!clean) return 'U';
+  const parts = clean.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2 && parts[0] && parts[1]) {
+    return `${parts[0].slice(0, 1)}${parts[1].slice(0, 1)}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}

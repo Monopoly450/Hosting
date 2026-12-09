@@ -20,6 +20,9 @@ import type {
   HelpDeskActor,
   HelpDeskGateway,
   HostingResourceRef,
+  LiveChatMessage,
+  LiveChatThread,
+  SendLiveChatMessageInput,
   StatusTransitionEntry,
   SupportTicket,
   TicketMessage,
@@ -38,6 +41,7 @@ interface PersistedHelpDeskStore {
   readonly version: 1;
   readonly nextSequence: number;
   readonly tickets: readonly SupportTicket[];
+  readonly chats?: readonly LiveChatThread[];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -558,6 +562,168 @@ export class LocalStorageHelpDeskGateway implements HelpDeskGateway {
       tickets: store.tickets.filter((t) => t.id !== ticketId),
     });
     return { deletedId: ticketId };
+  }
+
+  public async listLiveChats(
+    actor: HelpDeskActor
+  ): Promise<readonly LiveChatThread[]> {
+    await this.simulateNetworkStep();
+    const store = this.readStore();
+    const chats = store.chats ?? [];
+    const visible =
+      actor.role === 'admin'
+        ? chats
+        : chats.filter((c) => c.studentUsername === actor.username);
+    return [...visible].sort(
+      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    );
+  }
+
+  public async sendLiveChatMessage(
+    actor: HelpDeskActor,
+    input: SendLiveChatMessageInput
+  ): Promise<LiveChatThread> {
+    await this.simulateNetworkStep(input.body);
+    const trimmed = input.body.trim();
+    if (trimmed.length < 1) {
+      throw new HelpDeskServiceError({
+        code: 'VALIDATION_ERROR',
+        message: 'Введите текст сообщения.',
+        fieldErrors: [{ field: 'messageBody', message: 'Введите текст сообщения.' }],
+      });
+    }
+
+    const store = this.readStore();
+    const chats = [...(store.chats ?? [])];
+    const nowIso = new Date().toISOString();
+    const newMsg: LiveChatMessage = {
+      id: `cmsg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      authorUsername: actor.username,
+      authorRole: actor.role,
+      body: trimmed,
+      createdAt: nowIso,
+    };
+
+    if (actor.role === 'student') {
+      const specialists = computeSpecialistsWithLoad(
+        DEMO_SPECIALISTS,
+        store.tickets
+      );
+      const existingIdx = chats.findIndex(
+        (c) => c.studentUsername === actor.username
+      );
+      if (existingIdx >= 0) {
+        const prev = chats[existingIdx]!;
+        const explicitSpec =
+          input.preferredAssignee && input.preferredAssignee.trim()
+            ? resolveTicketAssignee(specialists, input.preferredAssignee)?.username ??
+              prev.assigneeUsername
+            : prev.assigneeUsername;
+        const updated: LiveChatThread = {
+          ...prev,
+          assigneeUsername: explicitSpec,
+          awaitingSupport: true,
+          updatedAt: nowIso,
+          messages: [...prev.messages, newMsg],
+        };
+        chats[existingIdx] = updated;
+        this.writeStore({ ...store, chats });
+        return updated;
+      }
+
+      const chosen = resolveTicketAssignee(
+        specialists,
+        input.preferredAssignee
+      );
+      const created: LiveChatThread = {
+        id: `chat-${Date.now()}`,
+        studentUsername: actor.username,
+        assigneeUsername: chosen?.username ?? null,
+        awaitingSupport: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        messages: [newMsg],
+      };
+      this.writeStore({ ...store, chats: [created, ...chats] });
+      return created;
+    }
+
+    const targetIdx = chats.findIndex((c) => c.id === input.threadId);
+    if (targetIdx < 0) {
+      throw new HelpDeskServiceError({
+        code: 'NOT_FOUND',
+        message: 'Диалог чата не найден.',
+      });
+    }
+    const prev = chats[targetIdx]!;
+    const updated: LiveChatThread = {
+      ...prev,
+      assigneeUsername: prev.assigneeUsername ?? actor.username,
+      awaitingSupport: false,
+      updatedAt: nowIso,
+      messages: [...prev.messages, newMsg],
+    };
+    chats[targetIdx] = updated;
+    this.writeStore({ ...store, chats });
+    return updated;
+  }
+
+  public async assignLiveChat(
+    actor: HelpDeskActor,
+    threadId: string,
+    assigneeUsername: string | null
+  ): Promise<LiveChatThread> {
+    await this.simulateNetworkStep();
+    if (actor.role !== 'admin') {
+      throw new HelpDeskServiceError({
+        code: 'FORBIDDEN',
+        message: 'Переназначать диалоги может только специалист поддержки.',
+      });
+    }
+    const store = this.readStore();
+    const chats = [...(store.chats ?? [])];
+    const idx = chats.findIndex((c) => c.id === threadId);
+    if (idx < 0) {
+      throw new HelpDeskServiceError({
+        code: 'NOT_FOUND',
+        message: 'Диалог не найден.',
+      });
+    }
+    const updated: LiveChatThread = {
+      ...chats[idx]!,
+      assigneeUsername: assigneeUsername?.trim() || null,
+      updatedAt: new Date().toISOString(),
+    };
+    chats[idx] = updated;
+    this.writeStore({ ...store, chats });
+    return updated;
+  }
+
+  public async deleteLiveChat(
+    actor: HelpDeskActor,
+    threadId: string
+  ): Promise<{ readonly deletedId: string }> {
+    await this.simulateNetworkStep();
+    const store = this.readStore();
+    const chats = store.chats ?? [];
+    const target = chats.find((c) => c.id === threadId);
+    if (!target) {
+      throw new HelpDeskServiceError({
+        code: 'NOT_FOUND',
+        message: 'Диалог не найден.',
+      });
+    }
+    if (actor.role !== 'admin' && target.studentUsername !== actor.username) {
+      throw new HelpDeskServiceError({
+        code: 'FORBIDDEN',
+        message: 'Нет доступа к чужому диалогу.',
+      });
+    }
+    this.writeStore({
+      ...store,
+      chats: chats.filter((c) => c.id !== threadId),
+    });
+    return { deletedId: threadId };
   }
 
   public async resetDemoData(

@@ -340,5 +340,67 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
             assert del_by_admin.json()["deleted"] is True
         assert client.get("/api/helpdesk/health").json()["ticketsCount"] == 0
         assert client.get("/api/helpdesk/health").json()["messagesCount"] == 0
+
+        # 15. Прямой онлайн-чат (/api/helpdesk/chats):
+        # Студент пишет сразу во всплывающий чат без выбора/создания тикетов,
+        # а преподаватель или админ мгновенно отвечает во вкладке «Чат»
+        state["user"] = users["ivan"]
+        r_chat1 = client.post("/api/helpdesk/chats/messages", json={
+            "body": "Привет! Не могу найти строку подключения к моей базе PostgreSQL.",
+        })
+        assert r_chat1.status_code == 200
+        chat_data = r_chat1.json()
+        chat_id = chat_data["id"]
+        assert chat_data["studentUsername"] == "student_ivan"
+        assert chat_data["assigneeUsername"] == "admin"
+        assert chat_data["awaitingSupport"] is True
+        assert len(chat_data["messages"]) == 1
+
+        # Живой чат не засоряет очередь формальных SLA-заявок (/api/helpdesk/tickets)
+        assert client.get("/api/helpdesk/tickets").json()["tickets"] == []
+        health_with_chat = client.get("/api/helpdesk/health").json()
+        assert health_with_chat["ticketsCount"] == 0
+        assert health_with_chat["chatsCount"] == 1
+
+        # Другой студент не видит чужой чат и не может его удалить
+        state["user"] = users["anna"]
+        assert client.get("/api/helpdesk/chats").json()["threads"] == []
+        assert client.delete(f"/api/helpdesk/chats/{chat_id}").status_code == 403
+        assert client.patch(f"/api/helpdesk/chats/{chat_id}/assign", json={"assigneeUsername": "admin"}).status_code == 403
+
+        # Второй студент пишет в чат — т.к. у admin уже есть 1 неотвеченный чат, диалог уходит к teacher_petrov
+        r_chat2 = client.post("/api/helpdesk/chats/messages", json={
+            "body": "Подскажите, как привязать поддомен к приложению?",
+        })
+        assert r_chat2.status_code == 200
+        assert r_chat2.json()["assigneeUsername"] == "teacher_petrov"
+
+        # Преподаватель открывает вкладку «Чат», видит оба диалога и сразу отвечает студенту
+        state["user"] = users["teacher"]
+        chats_for_staff = client.get("/api/helpdesk/chats")
+        assert chats_for_staff.status_code == 200
+        assert "no-store" in chats_for_staff.headers.get("cache-control", "")
+        assert len(chats_for_staff.json()["threads"]) == 2
+
+        r_reply = client.post("/api/helpdesk/chats/messages", json={
+            "threadId": chat_id,
+            "body": "Откройте карточку вашей БД во вкладке «Базы данных» — там готовый DSN.",
+        })
+        assert r_reply.status_code == 200
+        assert r_reply.json()["awaitingSupport"] is False
+        assert len(r_reply.json()["messages"]) == 2
+        assert r_reply.json()["messages"][1]["authorRole"] == "admin"
+
+        # Переназначение специалиста в чате и очистка чатов
+        r_assign = client.patch(
+            f"/api/helpdesk/chats/{chat_id}/assign",
+            json={"assigneeUsername": "teacher_petrov"},
+        )
+        assert r_assign.status_code == 200
+        assert r_assign.json()["assigneeUsername"] == "teacher_petrov"
+
+        for cid in [chat_id, r_chat2.json()["id"]]:
+            assert client.delete(f"/api/helpdesk/chats/{cid}").status_code == 200
+        assert client.get("/api/helpdesk/chats").json()["threads"] == []
     finally:
         helpdesk_module.SessionLocal = orig_session

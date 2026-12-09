@@ -356,6 +356,33 @@ export interface ResourceNavigationTarget {
   readonly categoryTabOnly?: boolean;
 }
 
+/** Сообщение в живом онлайн-чате поддержки */
+export interface LiveChatMessage {
+  readonly id: string;
+  readonly authorUsername: string;
+  readonly authorRole: UserRole;
+  readonly body: string;
+  readonly createdAt: string; // ISO-8601
+}
+
+/** Диалог живого онлайн-чата студента со специалистами поддержки */
+export interface LiveChatThread {
+  readonly id: string;
+  readonly studentUsername: string;
+  readonly assigneeUsername: string | null;
+  readonly awaitingSupport: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly messages: readonly LiveChatMessage[];
+}
+
+/** Входные данные отправки сообщения в живой чат */
+export interface SendLiveChatMessageInput {
+  readonly body: string;
+  readonly threadId?: string;
+  readonly preferredAssignee?: string | null;
+}
+
 /**
  * Единый асинхронный интерфейс источника данных HelpDesk (паттерн Repository / Gateway).
  * Реализуется двумя взаимозаменяемыми адаптерами:
@@ -392,6 +419,20 @@ export interface HelpDeskGateway {
   deleteTicket(
     actor: HelpDeskActor,
     ticketId: string
+  ): Promise<{ readonly deletedId: string }>;
+  listLiveChats(actor: HelpDeskActor): Promise<readonly LiveChatThread[]>;
+  sendLiveChatMessage(
+    actor: HelpDeskActor,
+    input: SendLiveChatMessageInput
+  ): Promise<LiveChatThread>;
+  assignLiveChat(
+    actor: HelpDeskActor,
+    threadId: string,
+    assigneeUsername: string | null
+  ): Promise<LiveChatThread>;
+  deleteLiveChat(
+    actor: HelpDeskActor,
+    threadId: string
   ): Promise<{ readonly deletedId: string }>;
   resetDemoData?(actor: HelpDeskActor): Promise<readonly SupportTicket[]>;
 }
