@@ -10,8 +10,8 @@ import {
   escapeHtml,
   renderCountBadgeHtml,
   resourceKindIcon,
-  slaBadgeClass,
-  statusBadgeClass,
+  slaDotTone,
+  statusDotTone,
 } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
@@ -100,20 +100,20 @@ export function renderTicketListPaneHtml(options: {
               ? `
                 <button
                   type="button"
-                  class="hd-service-chip-link"
-                  style="max-width: 215px; padding: 2px 8px; font-size: 0.75rem;"
+                  class="hd-meta-pill is-compact is-interactive"
+                  style="max-width: 195px;"
                   data-hd-jump-ticket="${escapeHtml(ticket.id)}"
                   title="${escapeHtml(jumpTitle)}"
                 >
                   ${iconSvg(resourceKindIcon(ticket.resource.kind), 12, 'flex-shrink:0;')}
-                  <span class="hd-service-chip-link__label">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
-                  ${iconSvg('externalLink', 11, 'flex-shrink:0;opacity:0.85;')}
+                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+                  ${iconSvg('externalLink', 10, 'flex-shrink:0;opacity:0.75;')}
                 </button>
               `
               : `
-                <span style="font-size: 0.77rem; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; max-width: 205px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13, 'color:var(--text-muted);')}
-                  ${escapeHtml(formatResourceSummary(ticket.resource))}
+                <span class="hd-meta-pill is-compact" style="max-width: 195px;">
+                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 12)}
+                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
                 </span>
               `;
 
@@ -126,22 +126,26 @@ export function renderTicketListPaneHtml(options: {
                 data-hd-select-ticket="${escapeHtml(ticket.id)}"
               >
                 <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px;">
-                  <span style="display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 0.77rem; font-weight: 700; color: var(--text-secondary);">
-                    <span style="width: 7px; height: 7px; border-radius: 50%; background: ${prioDotColor}; display: inline-block;"></span>
+                  <span style="display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 0.76rem; font-weight: 700; color: var(--text-heading);">
+                    <span style="width: 6px; height: 6px; border-radius: 50%; background: ${prioDotColor}; display: inline-block;"></span>
                     ${escapeHtml(ticket.code)}
                     <span style="font-family: var(--font-sans); font-weight: 500; color: var(--text-muted);">· ${escapeHtml(prioMeta.label)}</span>
                   </span>
-                  <span class="${statusBadgeClass(ticket.status)}">${escapeHtml(statusMeta.label)}</span>
+                  <span class="hd-meta-pill is-compact">
+                    <span class="hd-dot hd-dot--${statusDotTone(ticket.status)}"></span>
+                    <span>${escapeHtml(statusMeta.label)}</span>
+                  </span>
                 </div>
 
-                <div style="font-weight: 700; font-size: 0.91rem; color: var(--text-heading); line-height: 1.38;">
+                <div style="font-weight: 700; font-size: 0.9rem; color: var(--text-heading); line-height: 1.38; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%;">
                   ${escapeHtml(ticket.title)}
                 </div>
 
-                <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px; flex-wrap: wrap;">
+                <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 6px;">
                   ${resourceSummaryHtml}
-                  <span class="${slaBadgeClass(sla.state)}" style="font-size: 0.7rem; padding: 2px 8px;">
-                    ${escapeHtml(sla.label)}
+                  <span class="hd-meta-pill is-compact ${sla.state === 'breached' ? 'is-danger' : ''}">
+                    <span class="hd-dot hd-dot--${slaDotTone(sla.state)}"></span>
+                    <span>${escapeHtml(sla.label)}</span>
                   </span>
                 </div>
 

@@ -28,9 +28,9 @@ import {
   formatDateTimeRu,
   formatSpecialistLoadSublabel,
   resourceKindIcon,
-  slaBadgeClass,
+  slaDotTone,
   slaProgressClass,
-  statusBadgeClass,
+  statusDotTone,
 } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
@@ -68,9 +68,9 @@ function initialsOf(username: string): string {
 function renderLifecyclePipelineHtml(status: TicketStatus): string {
   if (status === 'cancelled') {
     return `
-      <div class="alert alert-warning" style="display: flex; align-items: center; gap: 8px; margin: 0;">
-        ${iconSvg('alertTriangle', 15)}
-        <span>Обращение отменено заявителем и выведено из очереди SLA.</span>
+      <div class="hd-detail-card" style="flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; padding: 11px 14px;">
+        ${iconSvg('alertTriangle', 15, 'color:var(--text-secondary);')}
+        <span style="font-size: 0.85rem; color: var(--text-secondary);">Обращение отменено заявителем и выведено из очереди SLA.</span>
       </div>
     `;
   }
@@ -88,7 +88,10 @@ function renderLifecyclePipelineHtml(status: TicketStatus): string {
     { num: 1, label: 'Регистрация' },
     {
       num: 2,
-      label: status === 'waiting_customer' ? 'Ожидание ответа (пауза)' : 'Диагностика и работы',
+      label:
+        status === 'waiting_customer'
+          ? 'Ожидание ответа (пауза)'
+          : 'Диагностика и работы',
     },
     { num: 3, label: 'Решение предложено' },
     { num: 4, label: 'Закрыто' },
@@ -138,7 +141,7 @@ function renderPendingTransitionForm(
   return `
     <form
       id="hd-transition-form"
-      style="padding: 16px; border: 1px solid var(--accent-primary); border-radius: var(--radius-md); background: var(--bg-surface-hover);"
+      style="padding: 16px; border: 1px solid var(--border-hover); border-radius: var(--radius-md); background: var(--bg-surface-hover);"
     >
       <div style="display: flex; align-items: center; gap: 8px; font-size: 0.9rem; font-weight: 700; color: var(--text-heading); margin-bottom: 12px;">
         <span>${escapeHtml(STATUS_META[rule.from].label)}</span>
@@ -176,7 +179,7 @@ function renderPendingTransitionForm(
                     (n) => `
                       <button
                         type="button"
-                        class="btn ${draft.ratingDraft === n ? 'btn-primary' : 'btn-secondary'} btn-sm"
+                        class="hd-action-btn ${draft.ratingDraft === n ? 'is-primary' : ''}"
                         data-hd-set-rating="${n}"
                       >
                         ${iconSvg('star', 13)} ${n} / 5
@@ -206,10 +209,10 @@ function renderPendingTransitionForm(
       </div>
 
       <div style="display: flex; gap: 8px; align-items: center;">
-        <button type="submit" class="btn btn-primary btn-sm" ${isBusy ? 'disabled' : ''}>
+        <button type="submit" class="hd-action-btn is-primary" ${isBusy ? 'disabled' : ''}>
           ${isBusy ? '<span class="spinner"></span> Выполнение...' : escapeHtml(rule.actionLabel)}
         </button>
-        <button type="button" class="btn btn-secondary btn-sm" data-hd-action="cancel-transition" ${isBusy ? 'disabled' : ''}>
+        <button type="button" class="hd-action-btn" data-hd-action="cancel-transition" ${isBusy ? 'disabled' : ''}>
           Отмена
         </button>
       </div>
@@ -247,7 +250,6 @@ export function renderTicketDetailPaneHtml(options: {
       <section class="explorer-node-card">
         <div class="hd-queue-head">
           <span class="stat-box-title">Инспектор обращения</span>
-          <span class="badge">Ожидание</span>
         </div>
         <div class="hd-empty-pane">
           <div style="color: var(--text-muted); margin-bottom: 10px; display: flex; justify-content: center;">
@@ -259,7 +261,7 @@ export function renderTicketDetailPaneHtml(options: {
           <div class="text-muted" style="font-size: 0.82rem; max-width: 420px;">
             ${
               actor.role === 'admin'
-                ? 'Когда пользователь хостинга отправит вопрос через чат поддержки, он сразу отобразится в очереди выбранного или наименее загруженного специалиста.'
+                ? 'Когда пользователь хостинга отправит вопрос через поддержку, он сразу отобразится в очереди выбранного или наименее загруженного специалиста.'
                 : 'В карточке отображаются параметры связанного сервиса и переписка со специалистом поддержки.'
             }
           </div>
@@ -278,113 +280,121 @@ export function renderTicketDetailPaneHtml(options: {
 
   const availableTransitions = getAvailableTransitions(ticket, actor);
   const activeRule = draft.pendingTransitionTo
-    ? availableTransitions.find((r) => r.to === draft.pendingTransitionTo) ?? null
+    ? availableTransitions.find((r) => r.to === draft.pendingTransitionTo) ??
+      null
     : null;
 
   const replyBodyErr = !activeRule
     ? findFieldError(draft.fieldErrors, 'messageBody')
     : null;
 
-  const prioBadgeCls =
-    prioMeta.tone === 'danger'
-      ? 'badge badge-danger'
-      : prioMeta.tone === 'warning'
-        ? 'badge badge-warning'
-        : prioMeta.tone === 'info'
-          ? 'badge badge-info'
-          : 'badge';
-
   const prioritySelectItems: readonly SelectOptionItem[] = (
     Object.keys(PRIORITY_META) as TicketPriority[]
   ).map((pr) => ({
     value: pr,
-    label: `Приоритет: ${PRIORITY_META[pr].label}`,
+    label: PRIORITY_META[pr].label,
   }));
+
+  const attachableResources = resources.filter((r) => r.kind !== 'quota');
+  const linkedVmName =
+    ticket.resource.kind === 'deployment'
+      ? ticket.resource.vmName ?? ''
+      : ticket.resource.kind === 'database'
+        ? ticket.resource.boundVmName ?? ''
+        : ticket.resource.kind === 'volume'
+          ? ticket.resource.attachedVmName ?? ''
+          : '';
 
   return `
     <section class="explorer-node-card ${sla.state === 'breached' ? 'has-issues' : ''}">
-      <!-- Верхняя шапка инспектора -->
-      <div class="explorer-node-header">
-        <div style="display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 240px;">
-          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-            <span style="font-family: var(--font-mono); font-size: 0.86rem; font-weight: 800; color: var(--accent-primary);">
-              ${escapeHtml(ticket.code)}
+      <!-- Верхняя шапка инспектора: строка единых плашек и кнопок + ровный заголовок -->
+      <div class="hd-inspector-header">
+        <div class="hd-inspector-header__top">
+          <div class="hd-header-meta-row">
+            <span class="hd-meta-pill is-mono">${escapeHtml(ticket.code)}</span>
+            <span class="hd-meta-pill">
+              <span class="hd-dot hd-dot--${statusDotTone(ticket.status)}"></span>
+              <span>${escapeHtml(statusMeta.label)}</span>
             </span>
-            <span class="${statusBadgeClass(ticket.status)}">${escapeHtml(statusMeta.label)}</span>
-            <span class="${prioBadgeCls}">${escapeHtml(prioMeta.label)}</span>
+            <span class="hd-meta-pill">
+              <span>Приоритет: ${escapeHtml(prioMeta.label)}</span>
+            </span>
             ${
               canNavigateToResource
                 ? `
                   <button
                     type="button"
-                    class="badge hd-clickable-badge"
+                    class="hd-meta-pill is-interactive"
                     data-hd-jump-category-ticket="${escapeHtml(ticket.id)}"
                     title="Открыть вкладку «${escapeHtml(getCategoryTabLabel(ticket.category, actor.role))}»"
                   >
-                    ${escapeHtml(catMeta.label)} ${iconSvg('externalLink', 11)}
+                    <span>${escapeHtml(catMeta.label)}</span>
+                    ${iconSvg('externalLink', 11, 'opacity:0.75;')}
                   </button>
                 `
-                : `<span class="badge">${escapeHtml(catMeta.label)}</span>`
+                : `<span class="hd-meta-pill">${escapeHtml(catMeta.label)}</span>`
             }
             ${ticket.tags
               .map(
                 (t) =>
-                  `<span class="badge" style="font-family: var(--font-mono);">#${escapeHtml(t)}</span>`
+                  `<span class="hd-meta-pill is-mono">#${escapeHtml(t)}</span>`
               )
               .join('')}
           </div>
-          <h3 style="margin: 0; font-size: 1.18rem; font-weight: 800; color: var(--text-heading); letter-spacing: -0.25px; line-height: 1.35;">
-            ${escapeHtml(ticket.title)}
-          </h3>
+
+          <div class="hd-header-actions">
+            ${
+              draft.confirmDelete
+                ? `
+                  <span style="font-size: 0.79rem; font-weight: 600; color: var(--status-danger);">Удалить заявку?</span>
+                  <button type="button" class="hd-action-btn is-danger-confirm" data-hd-action="confirm-delete-ticket" ${isBusy ? 'disabled' : ''}>
+                    ${iconSvg('trash', 13)} Да, удалить
+                  </button>
+                  <button type="button" class="hd-action-btn" data-hd-action="cancel-delete-ticket" ${isBusy ? 'disabled' : ''}>
+                    Отмена
+                  </button>
+                `
+                : `
+                  ${availableTransitions
+                    .map((tr) => {
+                      const isPrimary =
+                        tr.to === 'in_progress' ||
+                        tr.to === 'resolved' ||
+                        tr.to === 'closed';
+                      const cls = isPrimary
+                        ? 'hd-action-btn is-primary'
+                        : tr.to === 'cancelled'
+                          ? 'hd-action-btn is-danger-hover'
+                          : 'hd-action-btn';
+                      return `
+                        <button
+                          type="button"
+                          class="${cls}"
+                          data-hd-transition-to="${tr.to}"
+                          ${isBusy ? 'disabled' : ''}
+                        >
+                          ${escapeHtml(tr.actionLabel)}
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                  <button
+                    type="button"
+                    class="hd-action-btn is-danger-hover"
+                    data-hd-action="ask-delete-ticket"
+                    title="Удалить обращение безвозвратно"
+                    ${isBusy ? 'disabled' : ''}
+                  >
+                    ${iconSvg('trash', 13)} Удалить
+                  </button>
+                `
+            }
+          </div>
         </div>
 
-        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
-          ${
-            draft.confirmDelete
-              ? `
-                <span style="font-size: 0.8rem; font-weight: 700; color: var(--status-danger);">Удалить заявку?</span>
-                <button type="button" class="btn btn-danger btn-sm" data-hd-action="confirm-delete-ticket" ${isBusy ? 'disabled' : ''}>
-                  ${iconSvg('trash', 13)} Да, удалить
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" data-hd-action="cancel-delete-ticket" ${isBusy ? 'disabled' : ''}>
-                  Отмена
-                </button>
-              `
-              : `
-                ${availableTransitions
-                  .map((tr) => {
-                    const btnCls =
-                      tr.to === 'in_progress' ||
-                      tr.to === 'resolved' ||
-                      tr.to === 'closed'
-                        ? 'btn btn-primary btn-sm'
-                        : tr.to === 'cancelled'
-                          ? 'btn btn-danger btn-sm'
-                          : 'btn btn-secondary btn-sm';
-                    return `
-                      <button
-                        type="button"
-                        class="${btnCls}"
-                        data-hd-transition-to="${tr.to}"
-                        ${isBusy ? 'disabled' : ''}
-                      >
-                        ${escapeHtml(tr.actionLabel)}
-                      </button>
-                    `;
-                  })
-                  .join('')}
-                <button
-                  type="button"
-                  class="btn btn-danger btn-sm"
-                  data-hd-action="ask-delete-ticket"
-                  title="Удалить обращение безвозвратно"
-                  ${isBusy ? 'disabled' : ''}
-                >
-                  ${iconSvg('trash', 14)} Удалить
-                </button>
-              `
-          }
-        </div>
+        <h3 class="hd-inspector-title">
+          ${escapeHtml(ticket.title)}
+        </h3>
       </div>
 
       <div class="explorer-node-body">
@@ -394,224 +404,243 @@ export function renderTicketDetailPaneHtml(options: {
         <!-- Раскрываемая форма перехода (если требуется резолюция / оценка / причина возврата) -->
         ${activeRule ? renderPendingTransitionForm(activeRule, draft, isBusy) : ''}
 
-        <!-- 3 информационные плитки (.explorer-gauges-grid) -->
-        <div class="explorer-gauges-grid">
-          <div class="explorer-gauge-box">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+        <!-- 3 симметричные информационные карточки одинаковой высоты и структуры -->
+        <div class="hd-detail-cards-grid">
+          <!-- Карточка 1: Контроль SLA -->
+          <div class="hd-detail-card">
+            <div class="hd-detail-card__head">
               <span class="stat-box-title">Контроль SLA</span>
-              <span class="${slaBadgeClass(sla.state)}">${escapeHtml(sla.label)}</span>
+              <span class="hd-meta-pill is-compact ${sla.state === 'breached' ? 'is-danger' : ''}">
+                <span class="hd-dot hd-dot--${slaDotTone(sla.state)}"></span>
+                <span>${escapeHtml(sla.label)}</span>
+              </span>
             </div>
-            <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px;">
-              <div style="font-size: 0.92rem; font-weight: 700; color: var(--text-heading);">
+
+            <div class="hd-detail-card__body">
+              <div class="hd-detail-card__title">
                 ${escapeHtml(sla.detailText)}
               </div>
-              ${
-                sla.state !== 'exempt'
-                  ? `<span style="font-family: var(--font-mono); font-size: 0.8rem; font-weight: 700; color: ${sla.remainingMs < 0 ? 'var(--status-danger)' : sla.state === 'at_risk' ? 'var(--status-warning)' : 'var(--text-secondary)'}; flex-shrink: 0;" title="Доля израсходованного целевого окна SLA">
-                      ${sla.usedPercent}%
-                     </span>`
-                  : ''
-              }
+              <div class="hd-detail-card__sub">
+                ${
+                  sla.state === 'exempt'
+                    ? 'Снято с контроля SLA'
+                    : `Дедлайн: ${escapeHtml(formatDateTimeRu(sla.effectiveDeadlineIso))}${
+                        sla.usedPercent > 0
+                          ? ` · расход ${sla.usedPercent}%`
+                          : ''
+                      }${
+                        sla.pausedDurationMs > 0
+                          ? ` · пауза ${escapeHtml(formatDurationRu(sla.pausedDurationMs))}`
+                          : ''
+                      }`
+                }
+              </div>
             </div>
-            <div class="progress-track">
-              <div class="${slaProgressClass(sla.state)}" style="width: ${fillWidth}%;"></div>
-            </div>
-            <div class="text-muted" style="font-size: 0.76rem; font-family: var(--font-mono);">
-              ${
-                sla.state === 'exempt'
-                  ? 'Снято с контроля SLA'
-                  : `До ${escapeHtml(formatDateTimeRu(sla.effectiveDeadlineIso))} · расход ${sla.usedPercent}%${
-                      sla.pausedDurationMs > 0
-                        ? ` · пауза ${escapeHtml(formatDurationRu(sla.pausedDurationMs))}`
-                        : ''
-                    }`
-              }
+
+            <div class="hd-detail-card__foot">
+              <div class="progress-track" style="width: 100%;">
+                <div class="${slaProgressClass(sla.state)}" style="width: ${fillWidth}%;"></div>
+              </div>
             </div>
           </div>
 
-          <div class="explorer-gauge-box">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+          <!-- Карточка 2: Связанный сервис -->
+          <div class="hd-detail-card">
+            <div class="hd-detail-card__head">
               <span class="stat-box-title">Связанный сервис</span>
-              <span style="color: var(--accent-primary); display: inline-flex;">
-                ${iconSvg(resourceKindIcon(ticket.resource.kind), 16)}
+              <span style="color: var(--text-muted); display: inline-flex;">
+                ${iconSvg(resourceKindIcon(ticket.resource.kind), 15)}
               </span>
             </div>
-            <div>
-              ${
-                canNavigateToResource
-                  ? `
-                    <button
-                      type="button"
-                      class="hd-service-title-link"
-                      data-hd-jump-ticket="${escapeHtml(ticket.id)}"
-                      title="${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, actor.role))}"
-                    >
-                      <span>${escapeHtml(formatResourceSummary(ticket.resource))}</span>
-                      ${iconSvg('externalLink', 14, 'color:var(--accent-primary);flex-shrink:0;')}
-                    </button>
-                  `
-                  : `
-                    <div style="font-size: 0.94rem; font-weight: 700; color: var(--text-heading); word-break: break-word;">
-                      ${escapeHtml(formatResourceSummary(ticket.resource))}
-                    </div>
-                  `
-              }
+
+            <div class="hd-detail-card__body">
+              <div class="hd-detail-card__title">
+                ${escapeHtml(formatResourceSummary(ticket.resource))}
+              </div>
+              <div class="hd-detail-card__sub">
+                ${escapeHtml(formatResourceLiveSublabel(ticket.resource))}
+              </div>
             </div>
-            <div class="text-muted" style="font-size: 0.77rem;">
-              ${escapeHtml(formatResourceLiveSublabel(ticket.resource))}
-            </div>
-            <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
+
+            <div class="hd-detail-card__foot">
+              <div class="hd-detail-card__btn-row">
+                ${
+                  canNavigateToResource
+                    ? `
+                      <button
+                        type="button"
+                        class="hd-action-btn is-sm"
+                        style="flex: 1;"
+                        data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                        title="${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, actor.role))}"
+                      >
+                        ${iconSvg('externalLink', 12)}
+                        <span>Открыть сервис</span>
+                      </button>
+                    `
+                    : ''
+                }
+                ${
+                  canNavigateToResource && linkedVmName
+                    ? `
+                      <button
+                        type="button"
+                        class="hd-action-btn is-sm"
+                        data-hd-jump-vm="${escapeHtml(linkedVmName)}"
+                        title="Открыть ВМ ${escapeHtml(linkedVmName)}"
+                      >
+                        ${iconSvg('server', 12)}
+                        <span>ВМ</span>
+                      </button>
+                    `
+                    : ''
+                }
+                ${
+                  attachableResources.length > 1
+                    ? `
+                      <button
+                        type="button"
+                        class="hd-action-btn is-sm"
+                        style="${canNavigateToResource ? '' : 'flex: 1;'}"
+                        data-hd-action="toggle-edit-resource"
+                        ${isBusy ? 'disabled' : ''}
+                      >
+                        ${iconSvg('link', 12)}
+                        <span>${isEditingResource ? 'Скрыть' : 'Сменить'}</span>
+                      </button>
+                    `
+                    : ''
+                }
+              </div>
+
               ${
-                canNavigateToResource
+                isEditingResource && attachableResources.length > 1
                   ? `
-                    <button
-                      type="button"
-                      class="btn btn-primary btn-sm"
-                      style="padding: 5px 10px; font-size: 0.77rem;"
-                      data-hd-jump-ticket="${escapeHtml(ticket.id)}"
-                    >
-                      ${iconSvg('externalLink', 13)} ${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, actor.role))}
-                    </button>
-                    ${
-                      (ticket.resource.kind === 'deployment' && ticket.resource.vmName) ||
-                      (ticket.resource.kind === 'database' && ticket.resource.boundVmName) ||
-                      (ticket.resource.kind === 'volume' && ticket.resource.attachedVmName)
-                        ? `
-                          <button
-                            type="button"
-                            class="btn btn-secondary btn-sm"
-                            style="padding: 5px 10px; font-size: 0.76rem;"
-                            data-hd-jump-vm="${escapeHtml(
-                              ticket.resource.kind === 'deployment'
-                                ? ticket.resource.vmName ?? ''
-                                : ticket.resource.kind === 'database'
-                                  ? ticket.resource.boundVmName ?? ''
-                                  : ticket.resource.kind === 'volume'
-                                    ? ticket.resource.attachedVmName ?? ''
-                                    : ''
-                            )}"
-                          >
-                            ${iconSvg('server', 12)} ВМ сервиса
-                          </button>
-                        `
-                        : ''
-                    }
-                  `
-                  : ''
-              }
-              ${
-                resources.filter((r) => r.kind !== 'quota').length > 1
-                  ? `
-                    <button
-                      type="button"
-                      class="btn btn-secondary btn-sm"
-                      style="padding: 5px 9px; font-size: 0.75rem;"
-                      data-hd-action="toggle-edit-resource"
-                      ${isBusy ? 'disabled' : ''}
-                    >
-                      ${iconSvg('link', 12)} ${isEditingResource ? 'Скрыть выбор' : ticket.resource.kind === 'general' ? 'Привязать сервис' : 'Сменить сервис'}
-                    </button>
-                  `
-                  : ''
-              }
-            </div>
-            ${
-              isEditingResource && resources.filter((r) => r.kind !== 'quota').length > 1
-                ? `
-                  <div style="margin-top: 6px;">
-                    ${renderCustomSelectHtml({
-                      id: 'attach-live-resource',
-                      value: String(
-                        Math.max(
-                          0,
-                          resources
-                            .filter((r) => r.kind !== 'quota')
-                            .findIndex(
+                    <div style="margin-top: 8px; width: 100%;">
+                      ${renderCustomSelectHtml({
+                        id: 'attach-live-resource',
+                        value: String(
+                          Math.max(
+                            0,
+                            attachableResources.findIndex(
                               (r) =>
                                 r.kind === ticket.resource.kind &&
                                 r.name === ticket.resource.name
                             )
-                        )
-                      ),
-                      items: resources
-                        .filter((r) => r.kind !== 'quota')
-                        .map((r, idx) => ({
+                          )
+                        ),
+                        items: attachableResources.map((r, idx) => ({
                           value: String(idx),
                           label: formatResourceSummary(r),
                           sublabel: formatResourceLiveSublabel(r),
                         })),
-                      openSelectId,
-                      compact: true,
-                      placeholder: 'Выберите работающий сервис...',
-                    })}
-                  </div>
-                `
-                : ''
-            }
+                        openSelectId,
+                        compact: true,
+                        placeholder: 'Выберите работающий сервис...',
+                      })}
+                    </div>
+                  `
+                  : ''
+              }
+            </div>
           </div>
 
-          <div class="explorer-gauge-box">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+          <!-- Карточка 3: Участники -->
+          <div class="hd-detail-card">
+            <div class="hd-detail-card__head">
               <span class="stat-box-title">Участники</span>
-              <span style="color: var(--text-muted); display: inline-flex;">${iconSvg('shield', 15)}</span>
+              <span style="color: var(--text-muted); display: inline-flex;">${iconSvg('user', 15)}</span>
             </div>
-            <div style="font-size: 0.86rem; color: var(--text-primary); display: flex; flex-direction: column; gap: 4px;">
-              <span>Заявитель: ${
+
+            <div class="hd-detail-card__body">
+              <div class="hd-detail-card__title">
+                Клиент: ${escapeHtml(ticket.authorUsername)}
+              </div>
+              <div class="hd-detail-card__sub">
+                Специалист: <strong style="color: var(--text-primary); font-weight: 600;">${escapeHtml(ticket.assigneeUsername ?? 'не назначен')}</strong>
+                · ${escapeHtml(formatDateTimeRu(ticket.createdAt))}
+              </div>
+            </div>
+
+            <div class="hd-detail-card__foot">
+              ${
                 canNavigateToResource && actor.role === 'admin'
-                  ? `<button type="button" class="hd-inline-link" data-hd-jump-user="${escapeHtml(ticket.authorUsername)}" title="Открыть пользователя в разделе «Пользователи»">${escapeHtml(ticket.authorUsername)} ${iconSvg('externalLink', 11, 'color:var(--accent-primary);')}</button>`
-                  : `<strong style="color: var(--text-heading);">${escapeHtml(ticket.authorUsername)}</strong>`
-              }</span>
-              <span>Специалист: <strong style="color: var(--text-heading);">${escapeHtml(ticket.assigneeUsername ?? 'ожидает назначения')}</strong></span>
+                  ? `
+                    <button
+                      type="button"
+                      class="hd-action-btn is-sm"
+                      style="width: 100%;"
+                      data-hd-jump-user="${escapeHtml(ticket.authorUsername)}"
+                      title="Открыть пользователя ${escapeHtml(ticket.authorUsername)} в разделе «Пользователи»"
+                    >
+                      ${iconSvg('externalLink', 12)}
+                      <span>Профиль и квоты клиента</span>
+                    </button>
+                  `
+                  : `<span class="text-muted" style="font-size: 0.75rem;">Участники обращения</span>`
+              }
             </div>
           </div>
         </div>
 
-        <!-- Строка инженерного триажа (только для admin на открытых тикетах) -->
+        <!-- Симметричная сетка инженерного триажа во всю ширину карточки -->
         ${
           actor.role === 'admin' && !statusMeta.isTerminal
             ? `
-              <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; background: var(--bg-surface-hover); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
-                <span style="font-size: 0.83rem; font-weight: 600; color: var(--text-secondary);">
-                  Назначение специалиста (преподавателя / админа) и приоритета SLA
-                </span>
-                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+              <div class="hd-triage-bar">
+                <div class="hd-triage-field">
+                  <span class="hd-triage-label">Приоритет SLA</span>
                   ${renderCustomSelectHtml({
                     id: 'triage-priority',
                     value: effectivePriority,
                     items: prioritySelectItems,
                     openSelectId,
                     compact: true,
-                    style: 'width: 205px;',
                   })}
+                </div>
+
+                <div class="hd-triage-field">
+                  <span class="hd-triage-label">Ответственный специалист</span>
                   ${
                     specialists.length > 0
                       ? renderCustomSelectHtml({
                           id: 'triage-assignee',
-                          value: draft.triageAssigneeDraft ?? ticket.assigneeUsername ?? actor.username,
+                          value:
+                            draft.triageAssigneeDraft ??
+                            ticket.assigneeUsername ??
+                            actor.username,
                           items: specialists.map((sp) => ({
                             value: sp.username,
                             label: `${sp.username} (${sp.roleLabel})`,
-                            sublabel: formatSpecialistLoadSublabel(sp.activeTicketsCount),
+                            sublabel: formatSpecialistLoadSublabel(
+                              sp.activeTicketsCount
+                            ),
                           })),
                           openSelectId,
                           compact: true,
-                          style: 'width: 245px;',
                         })
                       : `
                         <input
                           type="text"
                           id="hd-triage-assignee"
                           class="form-control"
-                          style="width: 165px; height: 38px; padding: 6px 10px; font-size: 0.85rem;"
+                          style="width: 100%; height: 38px; padding: 6px 12px; font-size: 0.85rem;"
                           placeholder="Логин специалиста"
                           value="${escapeHtml(ticket.assigneeUsername ?? actor.username)}"
                         />
                       `
                   }
-                  <button type="button" class="btn btn-secondary btn-sm" style="height: 38px;" data-hd-action="save-triage" ${isBusy ? 'disabled' : ''}>
-                    Применить
-                  </button>
                 </div>
+
+                <button
+                  type="button"
+                  class="hd-action-btn"
+                  style="height: 38px; padding: 0 18px;"
+                  data-hd-action="save-triage"
+                  ${isBusy ? 'disabled' : ''}
+                >
+                  Применить
+                </button>
               </div>
             `
             : ''
@@ -621,18 +650,18 @@ export function renderTicketDetailPaneHtml(options: {
         ${
           ticket.resolutionSummary
             ? `
-              <div class="alert alert-success" style="margin: 0;">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
-                  <strong style="display: inline-flex; align-items: center; gap: 6px;">
-                    ${iconSvg('checkCircle', 16)} Зафиксированное решение инженера
+              <div class="hd-detail-card" style="border-left: 3px solid var(--status-success);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <strong style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; color: var(--text-heading);">
+                    ${iconSvg('checkCircle', 15, 'color:var(--status-success);')} Зафиксированное решение инженера
                   </strong>
                   ${
                     ticket.satisfactionRating !== null
-                      ? `<span class="badge badge-success">${iconSvg('star', 12)} Оценка клиента: ${ticket.satisfactionRating} / 5</span>`
+                      ? `<span class="hd-meta-pill is-compact">${iconSvg('star', 11)} Оценка клиента: ${ticket.satisfactionRating} / 5</span>`
                       : ''
                   }
                 </div>
-                <div style="color: var(--text-primary); white-space: pre-wrap; line-height: 1.55;">${escapeHtml(ticket.resolutionSummary)}</div>
+                <div style="color: var(--text-primary); white-space: pre-wrap; line-height: 1.55; font-size: 0.88rem;">${escapeHtml(ticket.resolutionSummary)}</div>
               </div>
             `
             : ''
@@ -640,33 +669,31 @@ export function renderTicketDetailPaneHtml(options: {
 
         <!-- Таймлайн диалога -->
         <div>
-          <div class="stat-box-title" style="margin-bottom: 12px;">
+          <div class="stat-box-title" style="margin-bottom: 10px;">
             Хронология и сообщения (${ticket.messages.length + 1})
           </div>
 
           <div class="hd-timeline">
-            <!-- Первое сообщение — описание тикета -->
-            <div class="hd-chat-row">
-              <div class="hd-avatar">${escapeHtml(initialsOf(ticket.authorUsername))}</div>
-              <div class="hd-chat-bubble">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.78rem; color: var(--text-secondary);">
-                  <span style="display: inline-flex; align-items: center; gap: 6px;">
-                    <strong style="color: var(--text-heading);">${escapeHtml(ticket.authorUsername)}</strong>
-                    <span class="badge">Исходное обращение</span>
-                  </span>
-                  <span style="font-family: var(--font-mono);">${escapeHtml(formatDateTimeRu(ticket.createdAt))}</span>
-                </div>
-                <div class="hd-chat-text">${escapeHtml(ticket.description)}</div>
+            <!-- Первое сообщение — описание тикета (выровнено по левому и правому краю остальных блоков) -->
+            <div class="hd-chat-bubble">
+              <div class="hd-chat-bubble__head">
+                <span style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <span class="hd-avatar is-inline">${escapeHtml(initialsOf(ticket.authorUsername))}</span>
+                  <strong style="color: var(--text-heading);">${escapeHtml(ticket.authorUsername)}</strong>
+                  <span class="hd-meta-pill is-compact">Исходное обращение</span>
+                </span>
+                <span style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(formatDateTimeRu(ticket.createdAt))}</span>
               </div>
+              <div class="hd-chat-text">${escapeHtml(ticket.description)}</div>
             </div>
 
             ${ticket.messages
               .map((msg) => {
                 const avatarCls = msg.isInternal
-                  ? 'hd-avatar hd-avatar--internal'
+                  ? 'hd-avatar is-inline hd-avatar--internal'
                   : msg.authorRole === 'admin'
-                    ? 'hd-avatar hd-avatar--support'
-                    : 'hd-avatar';
+                    ? 'hd-avatar is-inline hd-avatar--support'
+                    : 'hd-avatar is-inline';
                 const bubbleCls = msg.isInternal
                   ? 'hd-chat-bubble hd-chat-bubble--internal'
                   : msg.authorRole === 'admin'
@@ -674,32 +701,30 @@ export function renderTicketDetailPaneHtml(options: {
                     : 'hd-chat-bubble';
 
                 return `
-                  <div class="hd-chat-row">
-                    <div class="${avatarCls}">
-                      ${msg.isInternal ? iconSvg('lock', 14) : escapeHtml(initialsOf(msg.authorUsername))}
-                    </div>
-                    <div class="${bubbleCls}">
-                      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.78rem; color: var(--text-secondary);">
-                        <span style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                          <strong style="color: var(--text-heading);">${escapeHtml(msg.authorUsername)}</strong>
-                          <span class="${msg.authorRole === 'admin' ? 'badge badge-info' : 'badge'}">
-                            ${msg.authorRole === 'admin' ? 'Инженер поддержки' : 'Клиент'}
-                          </span>
-                          ${
-                            msg.isInternal
-                              ? `<span class="badge badge-warning">Скрытая заметка инженера</span>`
-                              : ''
-                          }
-                          ${
-                            msg.systemEvent
-                              ? `<span class="badge">${escapeHtml(msg.systemEvent)}</span>`
-                              : ''
-                          }
+                  <div class="${bubbleCls}">
+                    <div class="hd-chat-bubble__head">
+                      <span style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <span class="${avatarCls}">
+                          ${msg.isInternal ? iconSvg('lock', 12) : escapeHtml(initialsOf(msg.authorUsername))}
                         </span>
-                        <span style="font-family: var(--font-mono);">${escapeHtml(formatDateTimeRu(msg.createdAt))}</span>
-                      </div>
-                      <div class="hd-chat-text">${escapeHtml(msg.body)}</div>
+                        <strong style="color: var(--text-heading);">${escapeHtml(msg.authorUsername)}</strong>
+                        <span class="hd-meta-pill is-compact">
+                          ${msg.authorRole === 'admin' ? 'Специалист поддержки' : 'Клиент'}
+                        </span>
+                        ${
+                          msg.isInternal
+                            ? `<span class="hd-meta-pill is-compact">${iconSvg('lock', 11)} Внутренняя заметка</span>`
+                            : ''
+                        }
+                        ${
+                          msg.systemEvent
+                            ? `<span class="hd-meta-pill is-compact">${escapeHtml(msg.systemEvent)}</span>`
+                            : ''
+                        }
+                      </span>
+                      <span style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(formatDateTimeRu(msg.createdAt))}</span>
                     </div>
+                    <div class="hd-chat-text">${escapeHtml(msg.body)}</div>
                   </div>
                 `;
               })
@@ -713,7 +738,8 @@ export function renderTicketDetailPaneHtml(options: {
             ? `
               <form id="hd-reply-form" style="padding-top: 14px; border-top: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 10px;">
                 ${
-                  actor.role === 'student' && ticket.status === 'waiting_customer'
+                  actor.role === 'student' &&
+                  ticket.status === 'waiting_customer'
                     ? `<div class="alert alert-warning" style="margin: 0;">
                         Инженер ожидает вашего ответа. После отправки сообщения обращение автоматически вернётся в работу, а таймер SLA возобновит отсчёт.
                        </div>`
@@ -743,21 +769,21 @@ export function renderTicketDetailPaneHtml(options: {
                           </button>
                         </div>
                         <span class="text-muted" style="font-size: 0.78rem;">
-                          ${draft.replyIsInternal ? 'Видна только администраторам хостинга' : 'Будет отправлена заявителю в карточку обращения'}
+                          ${draft.replyIsInternal ? 'Видна только специалистам поддержки' : 'Будет отправлена заявителю в карточку обращения'}
                         </span>
                       </div>
                     `
                     : ''
                 }
 
-                <div class="hd-composer-inner ${draft.replyIsInternal ? 'is-internal' : ''}">
+                <div class="hd-composer-inner ${draft.replyIsInternal ? 'is-internal' : ''}" style="max-width: 100%;">
                   <textarea
                     id="hd-reply-textarea"
                     rows="2"
                     class="hd-composer-input"
                     placeholder="${
                       draft.replyIsInternal
-                        ? 'Зафиксируйте внутреннюю заметку для дежурной смены (Enter — сохранить)...'
+                        ? 'Зафиксируйте внутреннюю заметку для специалистов (Enter — сохранить)...'
                         : 'Напишите ответ пользователю... (Enter — отправить, Shift+Enter — новая строка)'
                     }"
                   >${escapeHtml(draft.replyBodyDraft)}</textarea>

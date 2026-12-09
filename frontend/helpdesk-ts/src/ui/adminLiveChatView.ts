@@ -112,8 +112,8 @@ export function renderAdminLiveChatThreadListHtml(options: {
             <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
               ${
                 th.awaitingSupport
-                  ? `<span class="hd-chat-wait-pill">Ждёт ответа</span>`
-                  : `<span class="hd-chat-replied-pill">${iconSvg('check', 11)} Отвечено</span>`
+                  ? `<span class="hd-meta-pill is-compact"><span class="hd-dot hd-dot--accent"></span><span>Ждёт ответа</span></span>`
+                  : `<span class="hd-meta-pill is-compact"><span class="hd-dot hd-dot--success"></span><span>Отвечено</span></span>`
               }
               <span style="font-size: 0.72rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                 ${
@@ -174,21 +174,21 @@ export function renderAdminLiveChatHeaderHtml(options: {
           </h3>
           ${
             thread.awaitingSupport
-              ? `<span class="hd-chat-wait-pill">${iconSvg('clock', 12)} Ждёт вашего ответа</span>`
-              : `<span class="hd-chat-replied-pill">${iconSvg('checkCircle', 12)} Ответ отправлен</span>`
+              ? `<span class="hd-meta-pill"><span class="hd-dot hd-dot--accent"></span><span>Ждёт вашего ответа</span></span>`
+              : `<span class="hd-meta-pill"><span class="hd-dot hd-dot--success"></span><span>Ответ отправлен</span></span>`
           }
           ${
             canNavigateToUser
               ? `
                 <button
                   type="button"
-                  class="hd-service-chip-link"
+                  class="hd-meta-pill is-interactive"
                   data-hd-jump-user="${escapeHtml(thread.studentUsername)}"
                   title="Открыть пользователя ${escapeHtml(thread.studentUsername)} во вкладке «Пользователи»"
                 >
                   ${iconSvg('user', 12)}
-                  <span class="hd-service-chip-link__label">Профиль и квоты</span>
-                  ${iconSvg('externalLink', 11)}
+                  <span>Профиль и квоты</span>
+                  ${iconSvg('externalLink', 11, 'opacity:0.75;')}
                 </button>
               `
               : ''
@@ -204,13 +204,14 @@ export function renderAdminLiveChatHeaderHtml(options: {
       </div>
     </div>
 
-    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+    <div class="hd-header-actions">
       ${
         thread.assigneeUsername !== actor.username
           ? `
             <button
               type="button"
-              class="btn btn-secondary btn-sm"
+              class="hd-action-btn"
+              style="height: 38px;"
               data-hd-chat-action="take-chat"
               ${isBusy ? 'disabled' : ''}
             >
@@ -236,7 +237,8 @@ export function renderAdminLiveChatHeaderHtml(options: {
           ? `
             <button
               type="button"
-              class="btn btn-danger btn-sm"
+              class="hd-action-btn is-danger-confirm"
+              style="height: 38px;"
               data-hd-chat-action="confirm-delete-chat"
               ${isBusy ? 'disabled' : ''}
             >
@@ -244,7 +246,8 @@ export function renderAdminLiveChatHeaderHtml(options: {
             </button>
             <button
               type="button"
-              class="btn btn-secondary btn-sm"
+              class="hd-action-btn"
+              style="height: 38px;"
               data-hd-chat-action="cancel-delete-chat"
               ${isBusy ? 'disabled' : ''}
             >
@@ -254,7 +257,8 @@ export function renderAdminLiveChatHeaderHtml(options: {
           : `
             <button
               type="button"
-              class="btn btn-danger btn-sm"
+              class="hd-action-btn is-danger-hover"
+              style="height: 38px;"
               data-hd-chat-action="ask-delete-chat"
               title="Удалить историю этого чата"
               ${isBusy ? 'disabled' : ''}

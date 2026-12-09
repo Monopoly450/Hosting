@@ -24,7 +24,7 @@ import {
   formatTimeShortRu,
   renderCountBadgeHtml,
   resourceKindIcon,
-  statusBadgeClass,
+  statusDotTone,
 } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
@@ -278,25 +278,25 @@ export function renderClientMessagesStreamOnlyHtml(options: {
       <!-- Структурированная карточка исходного обращения -->
       <article class="hd-brief-card">
         <div class="hd-brief-top">
-          <span class="hd-brief-code">${escapeHtml(ticket.code)}</span>
+          <span class="hd-meta-pill is-mono">${escapeHtml(ticket.code)}</span>
           ${
             canNavigateToResource
               ? `
                 <button
                   type="button"
-                  class="hd-brief-res is-clickable"
+                  class="hd-meta-pill is-interactive"
                   data-hd-jump-ticket="${escapeHtml(ticket.id)}"
                   title="${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, 'student'))}"
                 >
                   ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
-                  <span>${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
                   ${iconSvg('externalLink', 11)}
                 </button>
               `
               : `
-                <span class="hd-brief-res">
+                <span class="hd-meta-pill">
                   ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
-                  ${escapeHtml(formatResourceSummary(ticket.resource))}
+                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
                 </span>
               `
           }
@@ -431,9 +431,10 @@ export function renderClientConversationListItemsHtml(options: {
             ${escapeHtml(previewText)}
           </div>
 
-          <div style="display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 3px; min-width: 0;">
-            <span class="${statusBadgeClass(t.status)}" style="font-size: 0.7rem; padding: 2px 8px; white-space: nowrap; flex-shrink: 0;">
-              ${escapeHtml(STATUS_META[t.status].label)}
+          <div style="display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 4px; min-width: 0;">
+            <span class="hd-meta-pill is-compact">
+              <span class="hd-dot hd-dot--${statusDotTone(t.status)}"></span>
+              <span>${escapeHtml(STATUS_META[t.status].label)}</span>
             </span>
             <span style="font-size: 0.75rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">
               ${escapeHtml(formatResourceSummary(t.resource))}
@@ -482,17 +483,19 @@ export function renderClientChatHeaderHtml(options: {
     );
 
   return `
-    <div style="min-width: 0; flex: 1;">
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-        <h3 style="margin: 0; font-size: 1.08rem; font-weight: 800; color: var(--text-heading); letter-spacing: -0.2px;">
+    <div class="hd-header-main">
+      <div class="hd-header-title-row">
+        <h3 class="hd-header-title" title="${escapeHtml(selectedTicket.title)}">
           ${escapeHtml(selectedTicket.title)}
         </h3>
-        <span class="${statusBadgeClass(selectedTicket.status)}" style="white-space: nowrap;">
-          ${escapeHtml(friendlyClientStatusText(selectedTicket.status))}
+        <span class="hd-meta-pill">
+          <span class="hd-dot hd-dot--${statusDotTone(selectedTicket.status)}"></span>
+          <span>${escapeHtml(friendlyClientStatusText(selectedTicket.status))}</span>
         </span>
       </div>
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; font-size: 0.81rem; color: var(--text-secondary);">
-        <span style="font-family: var(--font-mono); font-weight: 600; color: var(--accent-primary);">
+
+      <div class="hd-header-meta-row">
+        <span class="hd-meta-pill is-mono">
           ${escapeHtml(selectedTicket.code)}
         </span>
         ${
@@ -500,19 +503,19 @@ export function renderClientChatHeaderHtml(options: {
             ? `
               <button
                 type="button"
-                class="hd-service-chip-link"
+                class="hd-meta-pill is-interactive"
                 data-hd-jump-ticket="${escapeHtml(selectedTicket.id)}"
                 title="${escapeHtml(getServiceNavigationLabel(selectedTicket.resource, selectedTicket.category, selectedTicket.authorUsername, 'student'))}"
               >
                 ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13, 'flex-shrink:0;')}
-                <span class="hd-service-chip-link__label">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
-                ${iconSvg('externalLink', 12, 'flex-shrink:0;')}
+                <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
+                ${iconSvg('externalLink', 11, 'flex-shrink:0;opacity:0.75;')}
               </button>
             `
             : `
-              <span style="display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 4px; background: var(--bg-surface-hover); border: 1px solid var(--border-subtle);">
+              <span class="hd-meta-pill">
                 ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13)}
-                ${escapeHtml(formatResourceSummary(selectedTicket.resource))}
+                <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
               </span>
             `
         }
@@ -521,21 +524,24 @@ export function renderClientChatHeaderHtml(options: {
             ? `
               <button
                 type="button"
-                class="btn btn-secondary btn-sm"
-                style="padding: 3px 8px; font-size: 0.74rem;"
+                class="hd-meta-pill is-interactive"
                 data-hd-action="toggle-edit-resource"
                 ${isBusy ? 'disabled' : ''}
               >
-                ${iconSvg('link', 12)} ${isEditingResource ? 'Скрыть' : selectedTicket.resource.kind === 'general' ? 'Привязать сервис' : 'Сменить сервис'}
+                ${iconSvg('link', 12)}
+                <span>${isEditingResource ? 'Скрыть список' : selectedTicket.resource.kind === 'general' ? 'Привязать сервис' : 'Сменить сервис'}</span>
               </button>
             `
             : ''
         }
         ${
           selectedTicket.assigneeUsername
-            ? `<span style="display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted);">
-                · Специалист: <strong style="color: var(--text-primary);">${escapeHtml(selectedTicket.assigneeUsername)}</strong>
-               </span>`
+            ? `
+              <span class="hd-meta-pill">
+                ${iconSvg('user', 12)}
+                <span>Специалист: <strong style="color: var(--text-heading); font-weight: 600;">${escapeHtml(selectedTicket.assigneeUsername)}</strong></span>
+              </span>
+            `
             : ''
         }
       </div>
@@ -543,7 +549,7 @@ export function renderClientChatHeaderHtml(options: {
       ${
         isEditingResource && canAttachService
           ? `
-            <div style="margin-top: 10px; max-width: 440px;">
+            <div style="margin-top: 8px; max-width: 420px;">
               ${renderCustomSelectHtml({
                 id: 'attach-live-resource',
                 value: currentIdx >= 0 ? String(currentIdx) : '0',
@@ -558,14 +564,14 @@ export function renderClientChatHeaderHtml(options: {
       }
     </div>
 
-    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+    <div class="hd-header-actions">
       ${
         isConfirmingDelete
           ? `
-            <span style="font-size: 0.79rem; font-weight: 600; color: var(--status-danger);">Удалить обращение?</span>
+            <span style="font-size: 0.79rem; font-weight: 600; color: var(--status-danger);">Удалить заявку?</span>
             <button
               type="button"
-              class="btn btn-danger btn-sm"
+              class="hd-action-btn is-danger-confirm"
               data-hd-action="confirm-delete-ticket"
               ${isBusy ? 'disabled' : ''}
             >
@@ -573,7 +579,7 @@ export function renderClientChatHeaderHtml(options: {
             </button>
             <button
               type="button"
-              class="btn btn-secondary btn-sm"
+              class="hd-action-btn"
               data-hd-action="cancel-delete-ticket"
               ${isBusy ? 'disabled' : ''}
             >
@@ -588,7 +594,7 @@ export function renderClientChatHeaderHtml(options: {
                 ? `
                   <button
                     type="button"
-                    class="btn btn-secondary btn-sm"
+                    class="hd-action-btn"
                     data-hd-transition-to="cancelled"
                     ${isBusy ? 'disabled' : ''}
                   >
@@ -599,12 +605,12 @@ export function renderClientChatHeaderHtml(options: {
             }
             <button
               type="button"
-              class="btn btn-danger btn-sm"
+              class="hd-action-btn is-danger-hover"
               data-hd-action="ask-delete-ticket"
               title="Удалить обращение"
               ${isBusy ? 'disabled' : ''}
             >
-              ${iconSvg('trash', 14)} Удалить
+              ${iconSvg('trash', 13)} Удалить
             </button>
           `
       }

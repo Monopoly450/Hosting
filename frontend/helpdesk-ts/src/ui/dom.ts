@@ -118,6 +118,43 @@ export function resourceKindIcon(kind: ResourceKind): IconName {
   }
 }
 
+/** Цветовой тон аккуратной 6px-точки статуса внутри нейтральной плашки .hd-meta-pill */
+export function statusDotTone(
+  status: TicketStatus
+): 'accent' | 'success' | 'warning' | 'muted' {
+  switch (status) {
+    case 'new':
+      return 'accent';
+    case 'in_progress':
+      return 'warning';
+    case 'resolved':
+      return 'success';
+    case 'waiting_customer':
+    case 'closed':
+    case 'cancelled':
+      return 'muted';
+  }
+}
+
+/** Цветовой тон 6px-точки SLA внутри нейтральной плашки .hd-meta-pill */
+export function slaDotTone(
+  state: SlaHealthState
+): 'success' | 'warning' | 'danger' | 'muted' {
+  switch (state) {
+    case 'within_sla':
+    case 'met':
+      return 'success';
+    case 'at_risk':
+      return 'warning';
+    case 'breached':
+    case 'met_late':
+      return 'danger';
+    case 'paused':
+    case 'exempt':
+      return 'muted';
+  }
+}
+
 /** Двухбуквенная монограмма логина пользователя для аватаров чата */
 export function initialsFromUsername(username: string): string {
   const clean = username.trim();

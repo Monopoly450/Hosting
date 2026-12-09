@@ -12,8 +12,8 @@ import {
   escapeHtml,
   formatDateTimeRu,
   resourceKindIcon,
-  slaBadgeClass,
-  statusBadgeClass,
+  slaDotTone,
+  statusDotTone,
 } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
@@ -73,22 +73,13 @@ export function renderTicketTableViewHtml(options: {
                       actorRole
                     );
 
-                    const prioCls =
-                      prioMeta.tone === 'danger'
-                        ? 'badge badge-danger'
-                        : prioMeta.tone === 'warning'
-                          ? 'badge badge-warning'
-                          : prioMeta.tone === 'info'
-                            ? 'badge badge-info'
-                            : 'badge';
-
                     return `
                       <tr data-hd-open-in-split="${escapeHtml(ticket.id)}" style="cursor: pointer;">
-                        <td style="font-family: var(--font-mono); font-weight: 700; color: var(--accent-primary); white-space: nowrap;">
+                        <td style="font-family: var(--font-mono); font-weight: 700; color: var(--text-heading); white-space: nowrap;">
                           ${escapeHtml(ticket.code)}
                         </td>
                         <td>
-                          <div style="font-weight: 700; color: var(--text-heading); font-size: 0.92rem;">
+                          <div style="font-weight: 700; color: var(--text-heading); font-size: 0.91rem;">
                             ${escapeHtml(ticket.title)}
                           </div>
                           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; font-size: 0.78rem; color: var(--text-secondary);">
@@ -116,19 +107,19 @@ export function renderTicketTableViewHtml(options: {
                               ? `
                                 <button
                                   type="button"
-                                  class="hd-service-chip-link"
+                                  class="hd-meta-pill is-interactive"
                                   data-hd-jump-ticket="${escapeHtml(ticket.id)}"
                                   title="${escapeHtml(jumpLabel)}"
                                 >
-                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 14, 'flex-shrink:0;')}
-                                  <span class="hd-service-chip-link__label">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
-                                  ${iconSvg('externalLink', 12, 'flex-shrink:0;')}
+                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13, 'flex-shrink:0;')}
+                                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+                                  ${iconSvg('externalLink', 11, 'flex-shrink:0;opacity:0.75;')}
                                 </button>
                               `
                               : `
-                                <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; font-weight: 600;">
-                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 14, 'color:var(--text-muted);')}
-                                  ${escapeHtml(formatResourceSummary(ticket.resource))}
+                                <span class="hd-meta-pill">
+                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
+                                  <span class="hd-meta-pill__truncate">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
                                 </span>
                               `
                           }
@@ -144,24 +135,30 @@ export function renderTicketTableViewHtml(options: {
                                </td>`
                             : ''
                         }
-                        <td><span class="${prioCls}">${escapeHtml(prioMeta.label)}</span></td>
-                        <td><span class="${statusBadgeClass(ticket.status)}">${escapeHtml(statusMeta.label)}</span></td>
+                        <td><span class="hd-meta-pill">${escapeHtml(prioMeta.label)}</span></td>
+                        <td>
+                          <span class="hd-meta-pill">
+                            <span class="hd-dot hd-dot--${statusDotTone(ticket.status)}"></span>
+                            <span>${escapeHtml(statusMeta.label)}</span>
+                          </span>
+                        </td>
                         <td>
                           <div style="display: flex; flex-direction: column; gap: 3px;">
-                            <span class="${slaBadgeClass(sla.state)}" style="width: fit-content;">
-                              ${escapeHtml(sla.label)}${sla.state !== 'exempt' ? ` · ${sla.usedPercent}%` : ''}
+                            <span class="hd-meta-pill ${sla.state === 'breached' ? 'is-danger' : ''}" style="width: fit-content;">
+                              <span class="hd-dot hd-dot--${slaDotTone(sla.state)}"></span>
+                              <span>${escapeHtml(sla.label)}${sla.state !== 'exempt' && sla.usedPercent > 0 ? ` · ${sla.usedPercent}%` : ''}</span>
                             </span>
                             <span style="font-size: 0.74rem; color: var(--text-muted);">${escapeHtml(sla.detailText)}</span>
                           </div>
                         </td>
                         <td style="text-align: right; white-space: nowrap;">
                           <div style="display: inline-flex; gap: 6px;">
-                            <button type="button" class="btn btn-secondary btn-sm" data-hd-open-in-split="${escapeHtml(ticket.id)}">
+                            <button type="button" class="hd-action-btn is-sm" data-hd-open-in-split="${escapeHtml(ticket.id)}">
                               Открыть
                             </button>
                             <button
                               type="button"
-                              class="btn btn-danger btn-sm"
+                              class="hd-action-btn is-sm is-danger-hover"
                               title="Удалить обращение"
                               data-hd-table-delete="${escapeHtml(ticket.id)}"
                             >

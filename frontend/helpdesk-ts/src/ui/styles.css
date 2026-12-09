@@ -829,7 +829,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-queue-item.is-active {
-  background: var(--gradient-accent-soft);
+  background: var(--bg-surface-hover);
   border-left-color: var(--accent-primary);
 }
 
@@ -879,8 +879,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 .hd-pipe-step.is-done {
   color: var(--text-primary);
-  border-color: rgba(16, 185, 129, 0.35);
-  background: var(--status-success-bg);
+  border-color: var(--border-default);
+  background: var(--bg-surface);
 }
 
 .hd-pipe-step.is-done .hd-pipe-dot {
@@ -891,8 +891,9 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 .hd-pipe-step.is-current {
   color: var(--text-heading);
-  border-color: var(--accent-primary);
-  background: var(--accent-primary-light);
+  border-color: var(--border-hover);
+  background: var(--bg-surface);
+  box-shadow: inset 0 -2px 0 var(--accent-primary);
 }
 
 .hd-pipe-step.is-current .hd-pipe-dot {
@@ -903,8 +904,9 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 
 .hd-pipe-step.is-paused {
   color: var(--text-heading);
-  border-color: rgba(245, 158, 11, 0.5);
-  background: var(--status-warning-bg);
+  border-color: var(--border-hover);
+  background: var(--bg-surface);
+  box-shadow: inset 0 -2px 0 var(--status-warning);
 }
 
 .hd-pipe-step.is-paused .hd-pipe-dot {
@@ -955,13 +957,29 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   color: var(--status-warning);
 }
 
+.hd-avatar.is-inline {
+  width: 24px;
+  height: 24px;
+  font-size: 0.68rem;
+}
+
 .hd-chat-bubble {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   padding: 12px 16px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--bg-surface-hover);
+}
+
+.hd-chat-bubble__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
 }
 
 .hd-chat-bubble--support {
@@ -971,8 +989,8 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-chat-bubble--internal {
-  background: var(--status-warning-bg);
-  border-color: rgba(245, 158, 11, 0.4);
+  background: var(--bg-surface);
+  border-color: var(--border-default);
   border-left: 3px solid var(--status-warning);
 }
 
@@ -1178,7 +1196,7 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
 }
 
 .hd-client-conv-item.is-active {
-  background: var(--gradient-accent-soft);
+  background: var(--bg-surface-hover);
   border-left-color: var(--accent-primary);
 }
 
@@ -2637,6 +2655,350 @@ body:has(#helpdesk-app) .slide-over-overlay .spinner {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+/* =====================================================================
+   Единая спокойная палитра и симметричная сетка шапок / карточек инспектора
+   ===================================================================== */
+
+.hd-admin-chat-item.is-active {
+  background: var(--bg-surface-hover);
+  border-left-color: var(--accent-primary);
+}
+
+/* Единые нейтральные мета-плашки одинаковой высоты (вместо разноцветных бейджей) */
+.hd-meta-pill {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.hd-meta-pill.is-compact {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 0.72rem;
+  gap: 5px;
+}
+
+.hd-meta-pill.is-mono {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--text-heading);
+}
+
+.hd-meta-pill.is-danger {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--status-danger);
+}
+
+.hd-meta-pill.is-interactive {
+  cursor: pointer;
+  background: var(--bg-surface);
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.hd-meta-pill.is-interactive:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  background: var(--bg-surface-hover);
+  color: var(--text-heading);
+}
+
+.hd-meta-pill.is-interactive:hover:not(:disabled) svg {
+  color: var(--accent-primary);
+}
+
+.hd-meta-pill__truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.hd-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.hd-dot--accent {
+  background: var(--accent-primary);
+}
+
+.hd-dot--success {
+  background: var(--status-success);
+}
+
+.hd-dot--warning {
+  background: var(--status-warning);
+}
+
+.hd-dot--danger {
+  background: var(--status-danger);
+}
+
+.hd-dot--muted {
+  background: var(--text-muted);
+}
+
+/* Единые симметричные кнопки действий одинаковой высоты и спокойного цвета */
+.hd-action-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  box-sizing: border-box;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.hd-action-btn.is-sm {
+  height: 29px;
+  padding: 0 10px;
+  font-size: 0.77rem;
+}
+
+.hd-action-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hover);
+  color: var(--text-heading);
+}
+
+.hd-action-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.hd-action-btn.is-primary {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+.hd-action-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent-primary-hover);
+  border-color: var(--accent-primary-hover);
+  color: #ffffff;
+}
+
+/* Спокойная кнопка удаления: нейтральная в покое, красная только при наведении */
+.hd-action-btn.is-danger-hover:hover:not(:disabled) {
+  background: var(--status-danger-bg);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--status-danger);
+}
+
+.hd-action-btn.is-danger-confirm {
+  background: var(--status-danger);
+  border-color: var(--status-danger);
+  color: #ffffff;
+}
+
+.hd-action-btn.is-danger-confirm:hover:not(:disabled) {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+/* Выровненная структура шапки клиентского диалога и шапки инспектора */
+.hd-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hd-header-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hd-header-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-heading);
+  letter-spacing: -0.2px;
+  line-height: 1.3;
+  max-width: 560px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hd-header-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hd-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.hd-inspector-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hd-inspector-header__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hd-inspector-title {
+  margin: 0;
+  font-size: 1.14rem;
+  font-weight: 700;
+  color: var(--text-heading);
+  letter-spacing: -0.2px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+/* 3 симметричные карточки одинаковой высоты и выравнивания по нижнему краю */
+.hd-detail-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+@media (max-width: 960px) {
+  .hd-detail-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hd-detail-card {
+  padding: 14px 16px;
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hd-detail-card__head {
+  min-height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hd-detail-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hd-detail-card__title {
+  font-size: 0.91rem;
+  font-weight: 700;
+  color: var(--text-heading);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.hd-detail-card__sub {
+  font-size: 0.77rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.hd-detail-card__foot {
+  margin-top: auto;
+  min-height: 29px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.hd-detail-card__btn-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+/* Симметричная полоса триажа во всю ширину без пустых дыр справа */
+.hd-triage-bar {
+  display: grid;
+  grid-template-columns: minmax(175px, 1fr) minmax(220px, 1.35fr) auto;
+  align-items: end;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+@media (max-width: 780px) {
+  .hd-triage-bar {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+}
+
+.hd-triage-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hd-triage-label {
+  font-size: 0.73rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-secondary);
 }
 
 @media (prefers-reduced-motion: reduce) {

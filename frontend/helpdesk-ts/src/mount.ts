@@ -568,9 +568,10 @@ export function mountHelpDesk(
                     : 'Очередь обращений пользователей и контроль SLA'
                 }
               </strong>
-              <span class="badge badge-info">Специалист: ${escapeHtml(actor.username)}</span>
-              <span class="badge badge-success" style="font-family: var(--font-mono);">
-                ${gateway.kind === 'hosting-api' ? 'PostgreSQL · Live' : 'localStorage · Live'}
+              <span class="hd-meta-pill">${iconSvg('user', 12)} <span>Специалист: ${escapeHtml(actor.username)}</span></span>
+              <span class="hd-meta-pill is-mono">
+                <span class="hd-dot hd-dot--success"></span>
+                <span>${gateway.kind === 'hosting-api' ? 'PostgreSQL · Live' : 'localStorage · Live'}</span>
               </span>
             </div>
             <span style="font-size: 0.84rem; color: var(--text-secondary);">
