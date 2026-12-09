@@ -108,6 +108,10 @@ _RULES = [
     ("POST",   r"^/api/data-explorer/agent/report",   "Приём телеметрии от внешнего агента"),
     ("POST",   r"^/api/data-explorer/agent/token/rotate$", "Перевыпуск ключа агента внешних серверов"),
     ("DELETE", r"^/api/data-explorer/agent/nodes/",   "Удаление внешнего сервера агента"),
+    ("POST",   r"^/api/helpdesk/tickets$",            "Регистрация обращения в HelpDesk"),
+    ("POST",   r"^/api/helpdesk/tickets/\d+/messages$", "Ответ в обращении HelpDesk"),
+    ("PATCH",  r"^/api/helpdesk/tickets/\d+/status$", "Смена статуса обращения HelpDesk"),
+    ("PATCH",  r"^/api/helpdesk/tickets/\d+/triage$", "Триаж и назначение обращения HelpDesk"),
 ]
 
 

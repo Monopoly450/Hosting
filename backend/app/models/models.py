@@ -470,3 +470,46 @@ class ExternalAgentNode(Base):
     last_seen_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
+
+class HelpDeskTicket(Base):
+    """Обращение пользователя или системный инцидент в центре техподдержки (HelpDesk & SLA)."""
+    __tablename__ = "helpdesk_tickets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String, unique=True, index=True, nullable=False)
+    title = Column(String, nullable=False)
+    description = Column(Text, nullable=False)
+    category = Column(String, nullable=False, default="vm_compute")
+    priority = Column(String, nullable=False, default="normal")
+    status = Column(String, nullable=False, default="new", index=True)
+    author_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    author_username = Column(String, nullable=False, index=True)
+    assignee_username = Column(String, nullable=True)
+    resource_json = Column(Text, nullable=False, default="{}")
+    tags_json = Column(Text, nullable=False, default="[]")
+    history_json = Column(Text, nullable=False, default="[]")
+    resolution_summary = Column(Text, nullable=True)
+    satisfaction_rating = Column(Integer, nullable=True)
+    sla_paused_total_ms = Column(Integer, nullable=False, default=0)
+    sla_paused_at = Column(DateTime, nullable=True)
+    first_responded_at = Column(DateTime, nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class HelpDeskMessage(Base):
+    """Сообщение или внутренняя инженерная заметка внутри обращения HelpDesk."""
+    __tablename__ = "helpdesk_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ticket_id = Column(Integer, ForeignKey("helpdesk_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    author_username = Column(String, nullable=False)
+    author_role = Column(String, nullable=False, default="student")
+    body = Column(Text, nullable=False)
+    is_internal = Column(Boolean, nullable=False, default=False)
+    system_event = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+

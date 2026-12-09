@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  DEFAULT_FILTER_STATE,
+  computeDashboardMetrics,
+  queryTickets,
+  scopeTicketsForActor,
+} from '../src/domain/collections.ts';
+import {
+  computeTargetSlaDurationMs,
+  evaluateTicketSla,
+} from '../src/domain/sla.ts';
+import {
+  computeNextSlaPauseFields,
+  validateStatusTransition,
+} from '../src/domain/stateMachine.ts';
+import {
+  validateAddMessageInput,
+  validateCreateTicketInput,
+} from '../src/domain/validation.ts';
+import { HelpDeskServiceError } from '../src/services/errors.ts';
+import { LocalStorageHelpDeskGateway } from '../src/services/localStorageGateway.ts';
+import { buildInitialSeedTickets } from '../src/services/seedData.ts';
+import type { HelpDeskActor, SupportTicket } from '../src/types/helpdesk.ts';
+
+const CLIENT_IVAN: HelpDeskActor = {
+  username: 'student_ivan',
+  displayName: 'Иван Петров',
+  role: 'student',
+};
+
+const CLIENT_ANNA: HelpDeskActor = {
+  username: 'student_anna',
+  displayName: 'Анна Соколова',
+  role: 'student',
+};
+
+const ADMIN_ACTOR: HelpDeskActor = {
+  username: 'admin',
+  displayName: 'Инженер',
+  role: 'admin',
+};
+
+/** Простая реализация window.localStorage в памяти для запуска в Node.js */
+function installMockWindowStorage(): Map<string, string> {
+  const map = new Map<string, string>();
+  const storage: Storage = {
+    get length(): number {
+      return map.size;
+    },
+    clear(): void {
+      map.clear();
+    },
+    getItem(key: string): string | null {
+      return map.has(key) ? (map.get(key) ?? null) : null;
+    },
+    key(index: number): string | null {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string): void {
+      map.delete(key);
+    },
+    setItem(key: string, value: string): void {
+      map.set(key, value);
+    },
+  };
+  Object.defineProperty(globalThis, 'window', {
+    value: { localStorage: storage },
+    configurable: true,
+    writable: true,
+  });
+  return map;
+}
+
+test('Конечный автомат статусов соблюдает права ролей и обязательность резолюции', () => {
+  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const seed = buildInitialSeedTickets(nowMs);
+  const newTicket = seed.find((t) => t.status === 'new');
+  if (!newTicket) {
+    throw new Error('Ожидался стартовый тикет в статусе new');
+  }
+
+  // Клиент не может взять обращение в работу
+  const clientTake = validateStatusTransition(newTicket, CLIENT_IVAN, {
+    ticketId: newTicket.id,
+    nextStatus: 'in_progress',
+  });
+  assert.equal(clientTake.ok, false);
+
+  // Админ может взять в работу
+  const adminTake = validateStatusTransition(newTicket, ADMIN_ACTOR, {
+    ticketId: newTicket.id,
+    nextStatus: 'in_progress',
+  });
+  assert.equal(adminTake.ok, true);
+
+  // Нельзя перевести `in_progress` -> `resolved` без подробного описания решения
+  const inProgressTicket: SupportTicket = { ...newTicket, status: 'in_progress' };
+  const missingResolution = validateStatusTransition(
+    inProgressTicket,
+    ADMIN_ACTOR,
+    {
+      ticketId: inProgressTicket.id,
+      nextStatus: 'resolved',
+      resolutionSummary: 'Готово',
+    }
+  );
+  assert.equal(missingResolution.ok, false);
+
+  const validResolution = validateStatusTransition(
+    inProgressTicket,
+    ADMIN_ACTOR,
+    {
+      ticketId: inProgressTicket.id,
+      nextStatus: 'resolved',
+      resolutionSummary:
+        'Перезапущен LVM-том на узле worker-02, проверена скорость записи fio.',
+    }
+  );
+  assert.equal(validResolution.ok, true);
+});
+
+test('Движок SLA ставит таймер на паузу в статусе waiting_customer и корректно фиксирует накопленную паузу', () => {
+  const baseMs = Date.UTC(2026, 11, 9, 10, 0, 0);
+  const targetMs = computeTargetSlaDurationMs('critical', 'network_dns_tls'); // 60 мин
+  assert.equal(targetMs, 60 * 60 * 1000);
+
+  const ticket: SupportTicket = {
+    ...buildInitialSeedTickets(baseMs)[0]!,
+    category: 'network_dns_tls',
+    priority: 'critical',
+    status: 'waiting_customer',
+    createdAt: new Date(baseMs).toISOString(),
+    updatedAt: new Date(baseMs + 20 * 60_000).toISOString(),
+    slaPausedTotalMs: 0,
+    // Поставлен на паузу через 20 минут после создания
+    slaPausedAt: new Date(baseMs + 20 * 60_000).toISOString(),
+  };
+
+  // Прошло 3 часа с момента создания (2 ч 40 мин на паузе) — SLA НЕ должен быть нарушен!
+  const snapDuringPause = evaluateTicketSla(ticket, baseMs + 180 * 60_000);
+  assert.equal(snapDuringPause.state, 'paused');
+  assert.equal(snapDuringPause.activeElapsedMs, 20 * 60_000);
+  assert.equal(snapDuringPause.remainingMs, 40 * 60_000);
+
+  // Выход из паузы обратно в `in_progress` фиксирует 160 минут паузы
+  const resumed = computeNextSlaPauseFields(
+    ticket,
+    'in_progress',
+    new Date(baseMs + 180 * 60_000).toISOString()
+  );
+  assert.equal(resumed.slaPausedAt, null);
+  assert.equal(resumed.slaPausedTotalMs, 160 * 60_000);
+});
+
+test('RBAC-фильтрация скрывает чужие тикеты и внутренние заметки инженеров от клиентов', () => {
+  const seed = buildInitialSeedTickets(Date.now());
+  const ivanView = scopeTicketsForActor(seed, CLIENT_IVAN);
+
+  assert.ok(ivanView.length > 0);
+  assert.ok(ivanView.every((t) => t.authorUsername === 'student_ivan'));
+  assert.ok(
+    ivanView.every((t) => t.messages.every((m) => m.isInternal === false))
+  );
+
+  const adminView = scopeTicketsForActor(seed, ADMIN_ACTOR);
+  assert.equal(adminView.length, seed.length);
+  assert.ok(adminView.some((t) => t.messages.some((m) => m.isInternal)));
+
+  const sorted = queryTickets(adminView, DEFAULT_FILTER_STATE);
+  assert.equal(sorted[0]?.code, 'HD-1043'); // Просроченный SLA идёт первым в очереди
+
+  const metrics = computeDashboardMetrics(adminView);
+  assert.equal(metrics.totalVisible, 5);
+  assert.equal(metrics.breachedCount, 1);
+  assert.equal(metrics.atRiskCount, 1);
+  assert.equal(metrics.waitingCustomerCount, 1);
+});
+
+test('Валидация блокирует некорректный ввод, дубликаты тикетов и критический приоритет для квот', () => {
+  const seed = buildInitialSeedTickets(Date.now());
+
+  const badQuotaPriority = validateCreateTicketInput(
+    {
+      title: 'Прошу увеличить квоту CPU для учебного проекта',
+      description: 'Не хватает ядер процессора для запуска третьей виртуальной машины.',
+      category: 'quota_billing',
+      priority: 'critical',
+      resource: {
+        kind: 'quota',
+        id: 'q1',
+        name: 'Лимит CPU',
+        requestedDelta: '+4 vCPU',
+      },
+      tagsRaw: 'quota, cpu',
+    },
+    CLIENT_IVAN,
+    seed
+  );
+  assert.equal(badQuotaPriority.ok, false);
+
+  // Попытка клиента оставить внутреннюю инженерную заметку отклоняется
+  const internalFromClient = validateAddMessageInput(seed[0]!, CLIENT_IVAN, {
+    ticketId: seed[0]!.id,
+    body: 'Пытаюсь написать внутреннюю заметку',
+    isInternal: true,
+  });
+  assert.equal(internalFromClient.ok, false);
+
+  // Нет доступа к чужому тикету
+  const foreignReply = validateAddMessageInput(seed[0]!, CLIENT_ANNA, {
+    ticketId: seed[0]!.id,
+    body: 'Чужое обращение',
+    isInternal: false,
+  });
+  assert.equal(foreignReply.ok, false);
+});
+
+test('LocalStorageHelpDeskGateway сохраняет данные, автоматически снимает паузу SLA при ответе клиента и воспроизводит сбой API', async () => {
+  installMockWindowStorage();
+
+  const gw = new LocalStorageHelpDeskGateway({
+    storageKey: 'test_hd_store',
+    latencyMs: 0,
+  });
+
+  const created = await gw.createTicket(CLIENT_IVAN, {
+    title: 'Не монтируется сетевой LVM-диск после перезагрузки ВМ',
+    description:
+      'Внутри гостевой Ubuntu 24.04 устройство /dev/vdb отсутствует в выводе lsblk.',
+    category: 'database_storage',
+    priority: 'high',
+    resource: {
+      kind: 'vm',
+      id: 'vm-1',
+      name: 'ubuntu-k3s-worker-02',
+    },
+    tagsRaw: 'lvm, storage',
+  });
+  assert.equal(created.status, 'new');
+
+  // Переводим от лица админа в `waiting_customer`
+  const paused = await gw.changeStatus(ADMIN_ACTOR, {
+    ticketId: created.id,
+    nextStatus: 'waiting_customer',
+    comment: 'Пришлите вывод journalctl -b',
+  });
+  assert.equal(paused.status, 'waiting_customer');
+  assert.ok(paused.slaPausedAt !== null);
+
+  // Клиент отвечает -> статус автоматически становится `in_progress`, пауза SLA закрыта!
+  const afterReply = await gw.addMessage(CLIENT_IVAN, {
+    ticketId: created.id,
+    body: 'Прикладываю логи загрузки ядра, ошибка virtio_blk.',
+    isInternal: false,
+  });
+  assert.equal(afterReply.status, 'in_progress');
+  assert.equal(afterReply.slaPausedAt, null);
+
+  // Проверка восстановления из localStorage новым экземпляром шлюза
+  const gwReloaded = new LocalStorageHelpDeskGateway({
+    storageKey: 'test_hd_store',
+    latencyMs: 0,
+  });
+  const reloadedList = await gwReloaded.listTickets(CLIENT_IVAN);
+  assert.ok(reloadedList.some((t) => t.id === created.id && t.status === 'in_progress'));
+
+  // Воспроизводимый сценарий отказа асинхронной операции (тумблер и маркер [FAIL])
+  gwReloaded.setFailureSimulation(true);
+  await assert.rejects(
+    () => gwReloaded.listTickets(CLIENT_IVAN),
+    (err: unknown) =>
+      err instanceof HelpDeskServiceError && err.code === 'SIMULATED_FAILURE'
+  );
+
+  gwReloaded.setFailureSimulation(false);
+  await assert.rejects(
+    () =>
+      gwReloaded.addMessage(CLIENT_IVAN, {
+        ticketId: created.id,
+        body: 'Проверка маркера [FAIL] в сообщении',
+        isInternal: false,
+      }),
+    (err: unknown) =>
+      err instanceof HelpDeskServiceError && err.code === 'SIMULATED_FAILURE'
+  );
+});

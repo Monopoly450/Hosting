@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Server, Plus, Layers, ShieldCheck, Activity, Terminal, Shield, FolderOpen, LayoutDashboard, Link2, LogOut, Key, Menu, Monitor, Info, ChevronDown, ChevronLeft, Package, HardDrive, Square, Shuffle, Users, Database, Mail, X, Sun, Moon, Rocket, Boxes, ScrollText, CalendarClock, Bell, Store, Globe, FolderKanban, SlidersHorizontal, ChevronUp, Network } from 'lucide-react';
+import { Server, Plus, Layers, ShieldCheck, Activity, Terminal, Shield, FolderOpen, LayoutDashboard, Link2, LogOut, Key, Menu, Monitor, Info, ChevronDown, ChevronLeft, Package, HardDrive, Square, Shuffle, Users, Database, Mail, X, Sun, Moon, Rocket, Boxes, ScrollText, CalendarClock, Bell, Store, Globe, FolderKanban, SlidersHorizontal, ChevronUp, Network, MessageSquare } from 'lucide-react';
 import HostStats from './components/HostStats';
 import VMCard from './components/VMCard';
 import VncConsole from './components/VncConsole';
@@ -26,6 +26,7 @@ import RegistryPanel from './components/RegistryPanel';
 import DomainsPanel from './components/DomainsPanel';
 import DnsManagerPanel from './components/DnsManagerPanel';
 import ProjectsPanel from './components/ProjectsPanel';
+import HelpDeskPanel from './components/HelpDeskPanel';
 import DataExplorerPanel from './components/DataExplorerPanel';
 import ExternalServersAgentPanel from './components/ExternalServersAgentPanel';
 import S3Panel from './components/S3Panel';
@@ -534,6 +535,7 @@ const App = () => {
       case 'domains': return 'Свои домены и TLS';
       case 'dns_zones': return 'Управление DNS-зонами (Timeweb)';
       case 'projects': return 'Проекты и доступы';
+      case 'helpdesk': return 'Поддержка и SLA (HelpDesk)';
       case 's3': return 'S3 Объектное хранилище';
       case 'volumes': return 'Сетевые диски';
       case 'mail': return 'Почтовый хостинг';
@@ -820,6 +822,14 @@ const App = () => {
           >
             <FolderKanban size={18} />
             Проекты и доступы
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'helpdesk' && !selectedVMDetailName ? 'active' : ''}`}
+            onClick={() => navigateToTab('helpdesk')}
+          >
+            <MessageSquare size={18} />
+            Поддержка (HelpDesk)
           </button>
 
           {userRole === 'admin' && (
@@ -1150,6 +1160,8 @@ const App = () => {
             <DnsManagerPanel />
           ) : activeTab === 'projects' ? (
             <ProjectsPanel />
+          ) : activeTab === 'helpdesk' ? (
+            <HelpDeskPanel username={username} userRole={userRole} />
           ) : activeTab === 'data_explorer' ? (
             <DataExplorerPanel
               onOpenVMDetail={(vmName) => setSelectedVMDetailName(vmName)}
