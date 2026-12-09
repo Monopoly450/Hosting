@@ -17,6 +17,7 @@ import type {
   FieldValidationError,
   HelpDeskActor,
   HostingResourceRef,
+  SupportSpecialist,
   SupportTicket,
   TicketPriority,
   TicketStatus,
@@ -38,6 +39,7 @@ export interface DetailUiDraftState {
   readonly transitionCommentDraft: string;
   readonly ratingDraft: number;
   readonly triagePriorityDraft: TicketPriority | null;
+  readonly triageAssigneeDraft: string | null;
   readonly replyBodyDraft: string;
   readonly replyIsInternal: boolean;
   readonly confirmDelete: boolean;
@@ -221,6 +223,7 @@ export function renderTicketDetailPaneHtml(options: {
   readonly openSelectId: string | null;
   readonly canNavigateToResource: boolean;
   readonly resources?: readonly HostingResourceRef[];
+  readonly specialists?: readonly SupportSpecialist[];
   readonly isEditingResource?: boolean;
   readonly isBusy: boolean;
   readonly nowMs: number;
@@ -232,6 +235,7 @@ export function renderTicketDetailPaneHtml(options: {
     openSelectId,
     canNavigateToResource,
     resources = [],
+    specialists = [],
     isEditingResource = false,
     isBusy,
     nowMs,
@@ -239,21 +243,27 @@ export function renderTicketDetailPaneHtml(options: {
 
   if (!ticket) {
     return `
-      <div class="explorer-node-card" style="padding: 56px 24px; text-align: center; align-items: center;">
-        <div style="color: var(--text-muted); margin-bottom: 12px;">
-          ${iconSvg('messageSquare', 42)}
+      <section class="explorer-node-card">
+        <div class="hd-queue-head">
+          <span class="stat-box-title">Инспектор обращения</span>
+          <span class="badge">Ожидание</span>
         </div>
-        <div style="font-size: 1.05rem; font-weight: 700; color: var(--text-heading); margin-bottom: 6px;">
-          ${actor.role === 'admin' ? 'Входящих обращений пока нет' : 'Выберите обращение для просмотра'}
+        <div class="hd-empty-pane">
+          <div style="color: var(--text-muted); margin-bottom: 10px; display: flex; justify-content: center;">
+            ${iconSvg('messageSquare', 34)}
+          </div>
+          <div style="font-size: 0.96rem; font-weight: 700; color: var(--text-heading); margin-bottom: 5px;">
+            ${actor.role === 'admin' ? 'Входящих обращений пока нет' : 'Выберите обращение для просмотра'}
+          </div>
+          <div class="text-muted" style="font-size: 0.82rem; max-width: 420px;">
+            ${
+              actor.role === 'admin'
+                ? 'Когда пользователь хостинга отправит вопрос через чат поддержки, он сразу отобразится в очереди выбранного или наименее загруженного специалиста.'
+                : 'В карточке отображаются параметры связанного сервиса и переписка со специалистом поддержки.'
+            }
+          </div>
         </div>
-        <div class="text-muted" style="max-width: 420px;">
-          ${
-            actor.role === 'admin'
-              ? 'Когда пользователь хостинга отправит вопрос через чат поддержки, он сразу отобразится в очереди инженера.'
-              : 'В карточке отображаются параметры связанного ресурса и переписка с инженером поддержки.'
-          }
-        </div>
-      </div>
+      </section>
     `;
   }
 
@@ -536,7 +546,7 @@ export function renderTicketDetailPaneHtml(options: {
                   ? `<button type="button" class="hd-inline-link" data-hd-jump-user="${escapeHtml(ticket.authorUsername)}" title="Открыть пользователя в разделе «Пользователи»">${escapeHtml(ticket.authorUsername)} ${iconSvg('externalLink', 11, 'color:var(--accent-primary);')}</button>`
                   : `<strong style="color: var(--text-heading);">${escapeHtml(ticket.authorUsername)}</strong>`
               }</span>
-              <span>Инженер: <strong style="color: var(--text-heading);">${escapeHtml(ticket.assigneeUsername ?? 'ожидает назначения')}</strong></span>
+              <span>Специалист: <strong style="color: var(--text-heading);">${escapeHtml(ticket.assigneeUsername ?? 'ожидает назначения')}</strong></span>
             </div>
           </div>
         </div>
@@ -547,7 +557,7 @@ export function renderTicketDetailPaneHtml(options: {
             ? `
               <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; background: var(--bg-surface-hover); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
                 <span style="font-size: 0.83rem; font-weight: 600; color: var(--text-secondary);">
-                  Назначение инженера и приоритета SLA
+                  Назначение специалиста (преподавателя / админа) и приоритета SLA
                 </span>
                 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                   ${renderCustomSelectHtml({
@@ -556,16 +566,33 @@ export function renderTicketDetailPaneHtml(options: {
                     items: prioritySelectItems,
                     openSelectId,
                     compact: true,
-                    style: 'width: 210px;',
+                    style: 'width: 205px;',
                   })}
-                  <input
-                    type="text"
-                    id="hd-triage-assignee"
-                    class="form-control"
-                    style="width: 165px; height: 38px; padding: 6px 10px; font-size: 0.85rem;"
-                    placeholder="Логин инженера"
-                    value="${escapeHtml(ticket.assigneeUsername ?? actor.username)}"
-                  />
+                  ${
+                    specialists.length > 0
+                      ? renderCustomSelectHtml({
+                          id: 'triage-assignee',
+                          value: draft.triageAssigneeDraft ?? ticket.assigneeUsername ?? actor.username,
+                          items: specialists.map((sp) => ({
+                            value: sp.username,
+                            label: `${sp.username} (${sp.roleLabel})`,
+                            sublabel: `Активных заявок: ${sp.activeTicketsCount}`,
+                          })),
+                          openSelectId,
+                          compact: true,
+                          style: 'width: 245px;',
+                        })
+                      : `
+                        <input
+                          type="text"
+                          id="hd-triage-assignee"
+                          class="form-control"
+                          style="width: 165px; height: 38px; padding: 6px 10px; font-size: 0.85rem;"
+                          placeholder="Логин специалиста"
+                          value="${escapeHtml(ticket.assigneeUsername ?? actor.username)}"
+                        />
+                      `
+                  }
                   <button type="button" class="btn btn-secondary btn-sm" style="height: 38px;" data-hd-action="save-triage" ${isBusy ? 'disabled' : ''}>
                     Применить
                   </button>

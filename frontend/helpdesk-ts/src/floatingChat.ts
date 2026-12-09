@@ -4,6 +4,7 @@ import {
   formatResourceSummary,
 } from './domain/metadata.ts';
 import { computeTicketsSignature } from './domain/realtime.ts';
+import { pickLeastLoadedSpecialist } from './domain/routing.ts';
 import { normalizeUnknownError } from './services/errors.ts';
 import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
 import type {
@@ -12,6 +13,7 @@ import type {
   HelpDeskGateway,
   HostingResourceRef,
   ResourceNavigationTarget,
+  SupportSpecialist,
   SupportTicket,
 } from './types/helpdesk.ts';
 import {
@@ -94,7 +96,9 @@ export function mountFloatingSupportChat(
   let confirmDelete = false;
 
   // Черновики создания вопроса внутри виджета
+  let specialists: readonly SupportSpecialist[] = [];
   let createResourceIdx = 0;
+  let createPreferredAssignee = '';
   let createQuotaDelta = '+4 vCPU, +8 ГБ RAM';
   let createTitle = '';
   let createDesc = '';
@@ -186,6 +190,33 @@ export function mountFloatingSupportChat(
                 invalid: Boolean(resErr),
               })}
               ${resErr ? `<div class="hd-field-error">${escapeHtml(resErr)}</div>` : ''}
+            </div>
+
+            <div class="input-group" style="margin-bottom: 11px;">
+              <label class="input-label" style="font-size: 0.8rem;">Специалист (преподаватель / админ)</label>
+              ${(() => {
+                const least = pickLeastLoadedSpecialist(specialists);
+                return renderCustomSelectHtml({
+                  id: 'float-specialist',
+                  value: createPreferredAssignee,
+                  items: [
+                    {
+                      value: '',
+                      label: 'Автоматически (наименее загруженный)',
+                      sublabel: least
+                        ? `Сейчас: ${least.username} (${least.roleLabel} · заявок: ${least.activeTicketsCount})`
+                        : 'Распределение по наименьшей очереди',
+                    },
+                    ...specialists.map((sp) => ({
+                      value: sp.username,
+                      label: `${sp.username} — ${sp.roleLabel}`,
+                      sublabel: `Активных заявок: ${sp.activeTicketsCount}`,
+                    })),
+                  ],
+                  openSelectId,
+                  compact: true,
+                });
+              })()}
             </div>
 
             ${
@@ -424,10 +455,13 @@ export function mountFloatingSupportChat(
     }
     try {
       const loadedTickets = await gateway.listTickets(actor);
-      if (!silent || resources.length <= 1) {
+      if (!silent || resources.length <= 1 || specialists.length === 0) {
         const loadedRes = await gateway.listAvailableResources(actor);
         if (loadedRes.resources.length > 0) {
           resources = loadedRes.resources;
+        }
+        if (loadedRes.specialists) {
+          specialists = loadedRes.specialists;
         }
       }
       const nextSig = computeTicketsSignature(loadedTickets);
@@ -535,10 +569,15 @@ export function mountFloatingSupportChat(
 
     const selectPick = target.closest<HTMLElement>('[data-hd-select-pick]');
     if (selectPick) {
+      const pickId = selectPick.getAttribute('data-hd-select-pick');
       const val = selectPick.getAttribute('data-hd-select-val');
       openSelectId = null;
       if (val !== null) {
-        createResourceIdx = Number(val) || 0;
+        if (pickId === 'float-specialist') {
+          createPreferredAssignee = val;
+        } else {
+          createResourceIdx = Number(val) || 0;
+        }
       }
       render();
       return;
@@ -667,6 +706,7 @@ export function mountFloatingSupportChat(
       screen = 'create';
       createTitle = '';
       createDesc = '';
+      createPreferredAssignee = '';
       createUrgent = false;
       createErrors = [];
       errorBanner = null;
@@ -676,8 +716,11 @@ export function mountFloatingSupportChat(
         .then((resList) => {
           if (resList.resources.length > 0) {
             resources = resList.resources;
-            render();
           }
+          if (resList.specialists) {
+            specialists = resList.specialists;
+          }
+          render();
         })
         .catch(() => {
           // ignore silent resource refresh errors
@@ -769,6 +812,7 @@ export function mountFloatingSupportChat(
             priority,
             resource: effectiveRes,
             tagsRaw: '',
+            preferredAssignee: createPreferredAssignee || null,
           });
           tickets = [created, ...tickets];
           activeTicketId = created.id;

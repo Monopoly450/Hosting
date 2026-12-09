@@ -82,6 +82,7 @@ class CreateTicketRequest(BaseModel):
     priority: str = Field("normal")
     resource: Dict[str, Any] = Field(default_factory=lambda: {"kind": "general", "id": "general", "name": "Общий вопрос"})
     tagsRaw: str = Field("")
+    preferredAssignee: Optional[str] = Field(None, description="Логин выбранного преподавателя/админа (пусто — автовыбор наименее загруженного)")
 
 
 class AddMessageRequest(BaseModel):
@@ -125,7 +126,71 @@ def _validation_response(errors: List[Dict[str, str]], status_code: int = 422) -
 
 
 def _effective_role(user: User) -> str:
-    return "admin" if user.role == "admin" else "student"
+    return "admin" if user.role in ("admin", "teacher") else "student"
+
+
+def _list_specialists_with_load(db) -> List[Dict[str, Any]]:
+    """Возвращает всех специалистов поддержки (основного админа и преподавателей)
+    с подсчётом текущего числа активных и общего числа назначенных заявок."""
+    staff_users = (
+        db.query(User)
+        .filter(User.role.in_(["admin", "teacher"]))
+        .order_by(User.id.asc())
+        .all()
+    )
+    ticket_rows = db.query(
+        HelpDeskTicket.assignee_username,
+        HelpDeskTicket.status,
+    ).all()
+
+    active_counts: Dict[str, int] = {}
+    total_counts: Dict[str, int] = {}
+    for assignee_uname, st in ticket_rows:
+        if not assignee_uname:
+            continue
+        total_counts[assignee_uname] = total_counts.get(assignee_uname, 0) + 1
+        if st not in TERMINAL_STATUSES:
+            active_counts[assignee_uname] = active_counts.get(assignee_uname, 0) + 1
+
+    specialists: List[Dict[str, Any]] = []
+    for u in staff_users:
+        is_main_admin = u.username == "admin"
+        role_label = "Основной администратор" if is_main_admin else "Преподаватель"
+        specialists.append({
+            "username": u.username,
+            "displayName": f"{u.username} ({role_label})",
+            "roleLabel": role_label,
+            "activeTicketsCount": active_counts.get(u.username, 0),
+            "totalTicketsCount": total_counts.get(u.username, 0),
+        })
+
+    specialists.sort(key=lambda s: (0 if s["username"] == "admin" else 1, s["username"]))
+    return specialists
+
+
+def _pick_specialist_username(
+    specialists: List[Dict[str, Any]],
+    preferred_username: Optional[str],
+) -> Optional[str]:
+    """Выбирает указанного пользователем специалиста, либо специалиста с наименьшим числом заявок."""
+    if not specialists:
+        return None
+    pref = (preferred_username or "").strip()
+    if pref:
+        for spec in specialists:
+            if spec["username"] == pref:
+                return spec["username"]
+
+    least_loaded = min(
+        specialists,
+        key=lambda s: (
+            s["activeTicketsCount"],
+            s["totalTicketsCount"],
+            0 if s["username"] == "admin" else 1,
+            s["username"],
+        ),
+    )
+    return least_loaded["username"]
 
 
 def _parse_tags(raw: str) -> tuple[List[str], Optional[str]]:
@@ -394,7 +459,10 @@ def list_available_resources(current_user: User = Depends(get_current_user)):
             "name": "Общий вопрос по панели ByteBurners",
         })
 
-        return {"resources": resources}
+        return {
+            "resources": resources,
+            "specialists": _list_specialists_with_load(db),
+        }
     finally:
         db.close()
 
@@ -530,6 +598,9 @@ def create_ticket(req: CreateTicketRequest, current_user: User = Depends(get_cur
             "name": res_name,
         }
 
+        specialists = _list_specialists_with_load(db)
+        assigned_specialist = _pick_specialist_username(specialists, req.preferredAssignee)
+
         ticket = HelpDeskTicket(
             code=code,
             title=title,
@@ -539,7 +610,7 @@ def create_ticket(req: CreateTicketRequest, current_user: User = Depends(get_cur
             status="new",
             author_id=current_user.id if getattr(current_user, "id", None) else None,
             author_username=current_user.username,
-            assignee_username=None,
+            assignee_username=assigned_specialist,
             resource_json=json.dumps(normalized_resource, ensure_ascii=False),
             tags_json=json.dumps(tags, ensure_ascii=False),
             history_json="[]",

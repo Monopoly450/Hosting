@@ -58,11 +58,13 @@ def _build_test_env():
     ivan = User(username="student_ivan", password_hash="x", role="student", max_vcpus=4, max_ram_mb=8192)
     anna = User(username="student_anna", password_hash="x", role="student", max_vcpus=4, max_ram_mb=4096)
     admin = User(username="admin", password_hash="x", role="admin", max_vcpus=999, max_ram_mb=999999)
-    db.add_all([ivan, anna, admin])
+    teacher = User(username="teacher_petrov", password_hash="x", role="admin", max_vcpus=64, max_ram_mb=131072)
+    db.add_all([ivan, anna, admin, teacher])
     db.commit()
     db.refresh(ivan)
     db.refresh(anna)
     db.refresh(admin)
+    db.refresh(teacher)
 
     vm1 = VMTask(name="ivan-ubuntu-01", os_type="ubuntu", cpu_cores=2, memory_gb=4, disk_gb=20, owner_id=ivan.id, status="Running", static_ip="172.20.0.15")
     db.add(vm1)
@@ -88,7 +90,7 @@ def _build_test_env():
     orig_session_local = helpdesk_module.SessionLocal
     helpdesk_module.SessionLocal = TestingSession
 
-    return TestClient(app), state, {"ivan": ivan, "anna": anna, "admin": admin}, orig_session_local
+    return TestClient(app), state, {"ivan": ivan, "anna": anna, "admin": admin, "teacher": teacher}, orig_session_local
 
 
 def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
@@ -116,6 +118,10 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
         assert dep_item["name"] == "ivan-web-app"
         assert dep_item["vmName"] == "ivan-ubuntu-01"
         assert dep_item["rawId"] >= 1
+        specialists = res.json()["specialists"]
+        assert {s["username"] for s in specialists} == {"admin", "teacher_petrov"}
+        teacher_spec = next(s for s in specialists if s["username"] == "teacher_petrov")
+        assert teacher_spec["roleLabel"] == "Преподаватель"
 
         # 2. Администратор не создаёт новые клиентские тикеты (403 Forbidden)
         state["user"] = users["admin"]
@@ -141,7 +147,7 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
         })
         assert bad_quota.status_code == 422
 
-        # 3. Успешное создание тикета Иваном
+        # 3. Успешное создание тикета Иваном (без выбора специалиста -> уходит наименее загруженному `admin` при 0/0)
         created_resp = client.post("/api/helpdesk/tickets", json={
             "title": "Высокая загрузка диска на ВМ ivan-ubuntu-01",
             "description": "После обновления пакетов резко выросло время отклика диска и SSH.",
@@ -155,6 +161,7 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
         ticket_id = ticket["id"]
         assert ticket["code"].startswith("HD-")
         assert ticket["status"] == "new"
+        assert ticket["assigneeUsername"] == "admin"
 
         # 4. Повторное создание идентичного открытого тикета блокируется
         dup_resp = client.post("/api/helpdesk/tickets", json={
@@ -274,23 +281,63 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
         assert del_own.json()["deleted"] is True
         assert client.get("/api/helpdesk/tickets").json()["tickets"] == []
 
-        # Создаём тикет от Анны и удаляем его от имени администратора
+        # 14. После удаления БД пуста (admin: 0, teacher_petrov: 0):
+        # - 1-я заявка без специалиста -> admin (теперь admin: 1, teacher_petrov: 0)
+        # - 2-я заявка без специалиста -> teacher_petrov (0 < 1; теперь 1 : 1)
+        # - 3-я заявка с явным выбором teacher_petrov -> teacher_petrov (теперь admin: 1, teacher_petrov: 2)
+        # - 4-я заявка без специалиста -> admin (1 < 2)
         state["user"] = users["anna"]
-        anna_created = client.post("/api/helpdesk/tickets", json={
-            "title": "Проверка удаления обращения администратором хостинга",
-            "description": "Тестовое обращение в очереди поддержки для проверки удаления.",
+        t1 = client.post("/api/helpdesk/tickets", json={
+            "title": "Первая заявка при равной нулевой очереди специалистов",
+            "description": "Поле специалиста не указано — при 0:0 назначается основной админ.",
             "category": "deployment_ci",
             "priority": "normal",
             "resource": {"kind": "general", "id": "general", "name": "Общий вопрос"},
             "tagsRaw": "",
         })
-        assert anna_created.status_code == 201
-        anna_tid = anna_created.json()["id"]
+        assert t1.status_code == 201
+        assert t1.json()["assigneeUsername"] == "admin"
+
+        t2 = client.post("/api/helpdesk/tickets", json={
+            "title": "Вторая заявка без выбора улетает свободному преподавателю",
+            "description": "У admin уже 1 заявка, а у teacher_petrov — 0 заявок.",
+            "category": "vm_compute",
+            "priority": "normal",
+            "resource": {"kind": "general", "id": "general", "name": "Общий вопрос"},
+            "tagsRaw": "",
+        })
+        assert t2.status_code == 201
+        assert t2.json()["assigneeUsername"] == "teacher_petrov"
+
+        state["user"] = users["ivan"]
+        t3_explicit = client.post("/api/helpdesk/tickets", json={
+            "title": "Явный выбор преподавателя клиентом при создании обращения",
+            "description": "Клиент явно выбрал teacher_petrov из выпадающего списка.",
+            "category": "vm_compute",
+            "priority": "low",
+            "resource": {"kind": "vm", "id": "vm-1", "name": "ivan-ubuntu-01"},
+            "tagsRaw": "",
+            "preferredAssignee": "teacher_petrov",
+        })
+        assert t3_explicit.status_code == 201
+        assert t3_explicit.json()["assigneeUsername"] == "teacher_petrov"
+
+        t4_auto = client.post("/api/helpdesk/tickets", json={
+            "title": "Автоматический баланс нагрузки при занятом преподавателе",
+            "description": "У teacher_petrov 2 активные заявки, у admin — 1, поэтому уходит к admin.",
+            "category": "database_storage",
+            "priority": "normal",
+            "resource": {"kind": "database", "id": "db-1", "name": "ivan_pg", "engine": "postgresql"},
+            "tagsRaw": "",
+        })
+        assert t4_auto.status_code == 201
+        assert t4_auto.json()["assigneeUsername"] == "admin"
 
         state["user"] = users["admin"]
-        del_by_admin = client.delete(f"/api/helpdesk/tickets/{anna_tid}")
-        assert del_by_admin.status_code == 200
-        assert del_by_admin.json()["deleted"] is True
+        for tid_to_del in [t1.json()["id"], t2.json()["id"], t3_explicit.json()["id"], t4_auto.json()["id"]]:
+            del_by_admin = client.delete(f"/api/helpdesk/tickets/{tid_to_del}")
+            assert del_by_admin.status_code == 200
+            assert del_by_admin.json()["deleted"] is True
         assert client.get("/api/helpdesk/health").json()["ticketsCount"] == 0
         assert client.get("/api/helpdesk/health").json()["messagesCount"] == 0
     finally:

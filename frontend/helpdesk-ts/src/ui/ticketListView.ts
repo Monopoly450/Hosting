@@ -39,20 +39,20 @@ export function renderTicketListPaneHtml(options: {
 
   if (isLoading && tickets.length === 0) {
     bodyHtml = `
-      <div style="display: flex; align-items: center; justify-content: center; padding: 56px 16px;">
+      <div class="hd-empty-pane">
         <div class="spinner spinner-lg"></div>
       </div>
     `;
   } else if (tickets.length === 0) {
     bodyHtml = `
-      <div style="padding: 44px 20px; text-align: center;">
+      <div class="hd-empty-pane">
         <div style="color: var(--text-muted); margin-bottom: 10px; display: flex; justify-content: center;">
           ${iconSvg('inbox', 34)}
         </div>
-        <div style="font-weight: 700; font-size: 0.94rem; color: var(--text-heading); margin-bottom: 4px;">
+        <div style="font-weight: 700; font-size: 0.96rem; color: var(--text-heading); margin-bottom: 5px;">
           ${hasActiveFilters ? 'По фильтру обращений нет' : 'Очередь обращений пуста'}
         </div>
-        <div class="text-muted" style="font-size: 0.82rem; margin-bottom: 14px;">
+        <div class="text-muted" style="font-size: 0.82rem; max-width: 280px; margin-bottom: ${hasActiveFilters || actorRole !== 'admin' ? '14px' : '0'};">
           ${
             hasActiveFilters
               ? 'Сбросьте условия фильтрации, чтобы увидеть все записи.'
@@ -146,9 +146,12 @@ export function renderTicketListPaneHtml(options: {
 
                 ${
                   actorRole === 'admin'
-                    ? `<div style="display: flex; justify-content: space-between; align-items: center; width: 100%; font-size: 0.75rem; color: var(--text-muted);">
-                        <span style="display: inline-flex; align-items: center; gap: 4px;">${iconSvg('user', 12)} ${escapeHtml(ticket.authorUsername)}</span>
-                        <span>Сообщений: ${ticket.messages.length}</span>
+                    ? `<div style="display: flex; justify-content: space-between; align-items: center; width: 100%; font-size: 0.75rem; color: var(--text-muted); gap: 8px;">
+                        <span style="display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                          ${iconSvg('user', 12)} ${escapeHtml(ticket.authorUsername)}
+                          ${ticket.assigneeUsername ? `→ <strong style="color: var(--text-secondary);">${escapeHtml(ticket.assigneeUsername)}</strong>` : ''}
+                        </span>
+                        <span style="flex-shrink: 0;">Сообщ.: ${ticket.messages.length}</span>
                        </div>`
                     : ''
                 }

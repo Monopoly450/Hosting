@@ -5,6 +5,7 @@ import {
 } from './domain/collections.ts';
 import { STATUS_META } from './domain/metadata.ts';
 import { computeTicketsSignature } from './domain/realtime.ts';
+import { computeSpecialistsWithLoad } from './domain/routing.ts';
 import { HELPDESK_SYNC_EVENT } from './floatingChat.ts';
 import { normalizeUnknownError } from './services/errors.ts';
 import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
@@ -16,6 +17,7 @@ import type {
   HelpDeskGateway,
   HostingResourceRef,
   ResourceNavigationTarget,
+  SupportSpecialist,
   SupportTicket,
   TicketCategory,
   TicketFilterState,
@@ -73,6 +75,7 @@ function createEmptyDetailDraft(): DetailUiDraftState {
     transitionCommentDraft: '',
     ratingDraft: 5,
     triagePriorityDraft: null,
+    triageAssigneeDraft: null,
     replyBodyDraft: '',
     replyIsInternal: false,
     confirmDelete: false,
@@ -123,6 +126,7 @@ export function mountHelpDesk(
 
   let listState: AsyncState<readonly SupportTicket[]> = { status: 'idle' };
   let ticketsCache: readonly SupportTicket[] = [];
+  let specialistsCache: readonly SupportSpecialist[] = [];
   let resourcesCache: readonly HostingResourceRef[] = [
     {
       kind: 'general',
@@ -376,7 +380,9 @@ export function mountHelpDesk(
       portalRoot.innerHTML = renderSimpleClientCreateDrawerHtml({
         isOpen: modalDraft.isOpen,
         resources: resourcesCache,
+        specialists: specialistsCache,
         selectedResourceIndex: modalDraft.selectedResourceIndex,
+        preferredAssignee: modalDraft.preferredAssignee,
         customQuotaDelta: modalDraft.customQuotaDelta,
         isUrgent: createUrgent,
         title: modalDraft.title,
@@ -386,11 +392,21 @@ export function mountHelpDesk(
         isSubmitting: isMutating,
       });
     } else {
-      // ==================== ИНЖЕНЕРНАЯ КОНСОЛЬ АДМИНИСТРАТОРА (БЕЗ СОЗДАНИЯ ТИКЕТОВ) ====================
-      const visibleTickets = queryTickets(ticketsCache, filters, nowMs);
+      // ==================== ИНЖЕНЕРНАЯ КОНСОЛЬ АДМИНИСТРАТОРА / ПРЕПОДАВАТЕЛЯ (БЕЗ СОЗДАНИЯ ТИКЕТОВ) ====================
+      const visibleTickets = queryTickets(
+        ticketsCache,
+        filters,
+        nowMs,
+        actor.username
+      );
       const metrics = computeDashboardMetrics(ticketsCache, nowMs);
+      const myAssignedCount = ticketsCache.filter(
+        (t) =>
+          t.assigneeUsername === actor.username &&
+          !STATUS_META[t.status].isTerminal
+      ).length;
       const selectedTicket =
-        ticketsCache.find((t) => t.id === selectedTicketId) ??
+        visibleTickets.find((t) => t.id === selectedTicketId) ??
         visibleTickets[0] ??
         null;
 
@@ -454,6 +470,7 @@ export function mountHelpDesk(
                 openSelectId,
                 canNavigateToResource,
                 resources: resourcesCache,
+                specialists: specialistsCache,
                 isEditingResource: clientEditingResource,
                 isBusy: isMutating,
                 nowMs,
@@ -470,6 +487,7 @@ export function mountHelpDesk(
           ${renderFilterBarHtml({
             filters,
             metrics,
+            myAssignedCount,
             viewMode,
             openSelectId,
           })}
@@ -600,11 +618,23 @@ export function mountHelpDesk(
     }
     try {
       const loadedTickets = await gateway.listTickets(actor);
-      if (!silent || resourcesCache.length <= 1) {
+      if (!silent || resourcesCache.length <= 1 || specialistsCache.length === 0) {
         const loadedResources = await gateway.listAvailableResources(actor);
         if (loadedResources.resources.length > 0) {
           resourcesCache = loadedResources.resources;
         }
+        if (loadedResources.specialists) {
+          specialistsCache = loadedResources.specialists;
+        }
+      } else if (actor.role === 'admin' && specialistsCache.length > 0) {
+        specialistsCache = computeSpecialistsWithLoad(
+          specialistsCache.map((s) => ({
+            username: s.username,
+            displayName: s.displayName,
+            roleLabel: s.roleLabel,
+          })),
+          loadedTickets
+        );
       }
 
       const nextSig = computeTicketsSignature(loadedTickets);
@@ -645,8 +675,11 @@ export function mountHelpDesk(
       const loadedResources = await gateway.listAvailableResources(actor);
       if (loadedResources.resources.length > 0) {
         resourcesCache = loadedResources.resources;
-        render();
       }
+      if (loadedResources.specialists) {
+        specialistsCache = loadedResources.specialists;
+      }
+      render();
     } catch {
       // non-fatal background refresh
     }
@@ -680,10 +713,24 @@ export function mountHelpDesk(
         };
         render();
         break;
+      case 'triage-assignee':
+        detailDraft = {
+          ...detailDraft,
+          triageAssigneeDraft: val,
+        };
+        render();
+        break;
       case 'create-resource':
         modalDraft = {
           ...modalDraft,
           selectedResourceIndex: Number(val) || 0,
+        };
+        render();
+        break;
+      case 'create-specialist':
+        modalDraft = {
+          ...modalDraft,
+          preferredAssignee: val,
         };
         render();
         break;
@@ -942,17 +989,30 @@ export function mountHelpDesk(
     if (chipBtn) {
       const key = chipBtn.getAttribute('data-hd-chip');
       if (key === 'all') {
-        filters = { ...filters, status: 'all', slaFilter: 'all' };
+        filters = {
+          ...filters,
+          status: 'all',
+          slaFilter: 'all',
+          assigneeScope: 'all',
+        };
+      } else if (key === 'assigned_mine') {
+        filters = {
+          ...filters,
+          assigneeScope:
+            (filters.assigneeScope ?? 'all') === 'mine' ? 'all' : 'mine',
+        };
       } else if (key === 'sla_breached') {
         filters = {
           ...filters,
           status: 'all',
+          assigneeScope: 'all',
           slaFilter: filters.slaFilter === 'breached' ? 'all' : 'breached',
         };
       } else if (key) {
         filters = {
           ...filters,
           slaFilter: 'all',
+          assigneeScope: 'all',
           status: key as TicketStatus | 'active_only',
         };
       }
@@ -1253,7 +1313,12 @@ export function mountHelpDesk(
           container.querySelector<HTMLInputElement>('#hd-triage-assignee');
         const nextPriority =
           detailDraft.triagePriorityDraft ?? currentTicket.priority;
-        const nextAssignee = assigneeEl?.value.trim() || null;
+        const nextAssignee =
+          detailDraft.triageAssigneeDraft !== null
+            ? detailDraft.triageAssigneeDraft.trim() || null
+            : assigneeEl
+              ? assigneeEl.value.trim() || null
+              : currentTicket.assigneeUsername ?? actor.username;
 
         void (async (): Promise<void> => {
           isMutating = true;
@@ -1265,7 +1330,21 @@ export function mountHelpDesk(
               assigneeUsername: nextAssignee,
             });
             replaceUpdatedTicket(updated);
-            detailDraft = { ...detailDraft, triagePriorityDraft: null };
+            if (specialistsCache.length > 0) {
+              specialistsCache = computeSpecialistsWithLoad(
+                specialistsCache.map((s) => ({
+                  username: s.username,
+                  displayName: s.displayName,
+                  roleLabel: s.roleLabel,
+                })),
+                ticketsCache
+              );
+            }
+            detailDraft = {
+              ...detailDraft,
+              triagePriorityDraft: null,
+              triageAssigneeDraft: null,
+            };
             toastBanner = {
               tone: 'success',
               text: `Параметры обращения ${updated.code} сохранены.`,
@@ -1418,6 +1497,7 @@ export function mountHelpDesk(
             priority,
             resource: effectiveResource,
             tagsRaw: '',
+            preferredAssignee: modalDraft.preferredAssignee || null,
           });
           ticketsCache = [created, ...ticketsCache];
           clientScope = 'active';

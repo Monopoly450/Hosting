@@ -4,10 +4,12 @@ import {
   formatResourceSummary,
   getServiceNavigationLabel,
 } from '../domain/metadata.ts';
+import { pickLeastLoadedSpecialist } from '../domain/routing.ts';
 import type {
   FieldValidationError,
   HostingResourceRef,
   ResourceKind,
+  SupportSpecialist,
   SupportTicket,
   TicketCategory,
   TicketMessage,
@@ -163,21 +165,28 @@ export function renderClientMessagesStreamOnlyHtml(options: {
   });
 
   const engineerPresenceHtml =
-    ticket.status === 'new'
+    ticket.status === 'new' && ticket.assigneeUsername
       ? `
         <div class="hd-presence-note">
           <span class="hd-live-pulse"></span>
-          <span>Заявка передана дежурному инженеру — ответы приходят в этот чат автоматически</span>
+          <span>Назначено специалисту <strong>${escapeHtml(ticket.assigneeUsername)}</strong> — ответы приходят в чат в реальном времени</span>
         </div>
       `
-      : ticket.assigneeUsername && publicMessages.every((m) => m.authorRole !== 'admin')
+      : ticket.status === 'new'
         ? `
           <div class="hd-presence-note">
-            <span class="hd-live-pulse is-green"></span>
-            <span>Инженер <strong>${escapeHtml(ticket.assigneeUsername)}</strong> подключился и разбирает обращение</span>
+            <span class="hd-live-pulse"></span>
+            <span>Заявка передана специалисту поддержки — ответы приходят в этот чат автоматически</span>
           </div>
         `
-        : '';
+        : ticket.assigneeUsername && publicMessages.every((m) => m.authorRole !== 'admin')
+          ? `
+            <div class="hd-presence-note">
+              <span class="hd-live-pulse is-green"></span>
+              <span>Специалист <strong>${escapeHtml(ticket.assigneeUsername)}</strong> подключился и разбирает обращение</span>
+            </div>
+          `
+          : '';
 
   const resolutionCardHtml =
     ticket.resolutionSummary && ticket.status === 'resolved'
@@ -523,7 +532,7 @@ export function renderClientChatHeaderHtml(options: {
         ${
           selectedTicket.assigneeUsername
             ? `<span style="display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted);">
-                · Инженер: <strong style="color: var(--text-primary);">${escapeHtml(selectedTicket.assigneeUsername)}</strong>
+                · Специалист: <strong style="color: var(--text-primary);">${escapeHtml(selectedTicket.assigneeUsername)}</strong>
                </span>`
             : ''
         }
@@ -735,7 +744,9 @@ export function renderClientSupportTabHtml(options: {
 export function renderSimpleClientCreateDrawerHtml(options: {
   readonly isOpen: boolean;
   readonly resources: readonly HostingResourceRef[];
+  readonly specialists?: readonly SupportSpecialist[];
   readonly selectedResourceIndex: number;
+  readonly preferredAssignee?: string;
   readonly customQuotaDelta: string;
   readonly isUrgent: boolean;
   readonly title: string;
@@ -745,6 +756,23 @@ export function renderSimpleClientCreateDrawerHtml(options: {
   readonly isSubmitting: boolean;
 }): string {
   if (!options.isOpen) return '';
+
+  const specialists = options.specialists ?? [];
+  const leastLoaded = pickLeastLoadedSpecialist(specialists);
+  const specialistItems: readonly SelectOptionItem[] = [
+    {
+      value: '',
+      label: 'Автоматически — наименее загруженному специалисту',
+      sublabel: leastLoaded
+        ? `Сейчас получит: ${leastLoaded.username} (${leastLoaded.roleLabel} · активных заявок: ${leastLoaded.activeTicketsCount})`
+        : 'Заявка уйдёт свободному преподавателю или администратору',
+    },
+    ...specialists.map((spec) => ({
+      value: spec.username,
+      label: `${spec.username} — ${spec.roleLabel}`,
+      sublabel: `Активных заявок в очереди: ${spec.activeTicketsCount}`,
+    })),
+  ];
 
   const selectedResource =
     options.resources[options.selectedResourceIndex] ??
@@ -830,6 +858,19 @@ export function renderSimpleClientCreateDrawerHtml(options: {
                 Администратор увидит привязанный сервис и сможет перейти прямо в него из обращения
               </span>
               ${resErr ? `<div class="hd-field-error">${escapeHtml(resErr)}</div>` : ''}
+            </div>
+
+            <div class="input-group">
+              <label class="input-label">Кому направить обращение (специалист)</label>
+              ${renderCustomSelectHtml({
+                id: 'create-specialist',
+                value: options.preferredAssignee ?? '',
+                items: specialistItems,
+                openSelectId: options.openSelectId,
+              })}
+              <span class="text-muted" style="font-size: 0.76rem;">
+                Можно выбрать преподавателя или основного админа — иначе заявка автоматически уйдёт тому, у кого меньше всего заявок
+              </span>
             </div>
 
             ${

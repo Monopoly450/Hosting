@@ -18,7 +18,8 @@ export function hasNonDefaultFilters(filters: TicketFilterState): boolean {
     filters.priority !== 'all' ||
     filters.category !== 'all' ||
     filters.resourceKind !== 'all' ||
-    filters.slaFilter !== 'all'
+    filters.slaFilter !== 'all' ||
+    (filters.assigneeScope ?? 'all') !== 'all'
   );
 }
 
@@ -30,10 +31,17 @@ export function hasNonDefaultFilters(filters: TicketFilterState): boolean {
 export function renderFilterBarHtml(options: {
   readonly filters: TicketFilterState;
   readonly metrics: HelpDeskDashboardMetrics;
+  readonly myAssignedCount?: number;
   readonly viewMode: HelpDeskViewMode;
   readonly openSelectId: string | null;
 }): string {
-  const { filters, metrics, viewMode, openSelectId } = options;
+  const {
+    filters,
+    metrics,
+    myAssignedCount = 0,
+    viewMode,
+    openSelectId,
+  } = options;
 
   const categoryItems: readonly SelectOptionItem[] = [
     { value: 'all', label: 'Все категории' },
@@ -50,11 +58,14 @@ export function renderFilterBarHtml(options: {
     { value: 'created_desc', label: 'Сначала новые' },
   ];
 
-  const isAll = filters.status === 'all' && filters.slaFilter === 'all';
-  const isActive = filters.status === 'active_only' && filters.slaFilter === 'all';
-  const isWaiting = filters.status === 'waiting_customer';
-  const isResolved = filters.status === 'resolved';
-  const isBreached = filters.slaFilter === 'breached';
+  const isMine = (filters.assigneeScope ?? 'all') === 'mine';
+  const isAll =
+    !isMine && filters.status === 'all' && filters.slaFilter === 'all';
+  const isActive =
+    !isMine && filters.status === 'active_only' && filters.slaFilter === 'all';
+  const isWaiting = !isMine && filters.status === 'waiting_customer';
+  const isResolved = !isMine && filters.status === 'resolved';
+  const isBreached = !isMine && filters.slaFilter === 'breached';
   const showReset = hasNonDefaultFilters(filters);
 
   return `
@@ -68,6 +79,14 @@ export function renderFilterBarHtml(options: {
             data-hd-chip="all"
           >
             Все <span class="explorer-seg-count">${metrics.totalVisible}</span>
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isMine ? 'active' : ''}"
+            data-hd-chip="assigned_mine"
+            title="Обращения, назначенные лично вам"
+          >
+            Назначены мне <span class="explorer-seg-count">${myAssignedCount}</span>
           </button>
           <button
             type="button"
@@ -127,7 +146,7 @@ export function renderFilterBarHtml(options: {
             ${iconSvg('search', 15)}
           </span>
           <input
-            type="search"
+            type="text"
             id="hd-search-input"
             class="form-control hd-toolbar-input"
             placeholder="Поиск по коду HD, теме обращения, привязанному сервису или автору..."

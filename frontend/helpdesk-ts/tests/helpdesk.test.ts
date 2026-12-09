@@ -16,6 +16,10 @@ import {
 } from '../src/domain/metadata.ts';
 import { computeTicketsSignature } from '../src/domain/realtime.ts';
 import {
+  pickLeastLoadedSpecialist,
+  resolveTicketAssignee,
+} from '../src/domain/routing.ts';
+import {
   computeTargetSlaDurationMs,
   evaluateTicketSla,
 } from '../src/domain/sla.ts';
@@ -441,4 +445,69 @@ test('Привязка живых сервисов хостинга, быстр�
     ),
     'Открыть вкладку «Виртуальные машины»'
   );
+});
+
+test('Выбор специалиста клиентом и автораспределение заявки наименее загруженному преподавателю/админу', async () => {
+  installMockWindowStorage();
+
+  const gw = new LocalStorageHelpDeskGateway({
+    storageKey: 'test_hd_specialist_routing',
+    latencyMs: 0,
+  });
+
+  // В стартовых демо-данных у `admin` уже есть активные заявки, а у `teacher_smirnov` — 0
+  const avail = await gw.listAvailableResources(CLIENT_IVAN);
+  const specs = avail.specialists ?? [];
+  assert.equal(specs.length, 2);
+  const least = pickLeastLoadedSpecialist(specs);
+  assert.equal(least?.username, 'teacher_smirnov');
+  assert.equal(least?.activeTicketsCount, 0);
+
+  // 1. Клиент НЕ указывает специалиста -> заявка автоматически уходит наименее загруженному (`teacher_smirnov`)
+  const autoRouted = await gw.createTicket(CLIENT_IVAN, {
+    title: 'Автораспределение вопроса наименее загруженному специалисту',
+    description:
+      'Клиент не выбрал конкретного преподавателя — система должна выбрать наименее занятого.',
+    category: 'vm_compute',
+    priority: 'normal',
+    resource: { kind: 'general', id: 'general', name: 'Общий вопрос' },
+    tagsRaw: '',
+    preferredAssignee: null,
+  });
+  assert.equal(autoRouted.assigneeUsername, 'teacher_smirnov');
+
+  // 2. Клиент явно выбирает основного администратора (`admin`) -> заявка уходит именно `admin`
+  const explicitAdmin = await gw.createTicket(CLIENT_ANNA, {
+    title: 'Прямое обращение к основному администратору хостинга',
+    description:
+      'Клиент явно указал основного администратора в выпадающем списке специалистов.',
+    category: 'security_access',
+    priority: 'high',
+    resource: { kind: 'general', id: 'general', name: 'Общий вопрос' },
+    tagsRaw: '',
+    preferredAssignee: 'admin',
+  });
+  assert.equal(explicitAdmin.assigneeUsername, 'admin');
+
+  // 3. Проверка чистой функции resolveTicketAssignee при перекосе нагрузки в обратную сторону
+  const balanced = resolveTicketAssignee(
+    [
+      {
+        username: 'admin',
+        displayName: 'admin (Основной администратор)',
+        roleLabel: 'Основной администратор',
+        activeTicketsCount: 1,
+        totalTicketsCount: 3,
+      },
+      {
+        username: 'teacher_smirnov',
+        displayName: 'teacher_smirnov (Преподаватель)',
+        roleLabel: 'Преподаватель',
+        activeTicketsCount: 4,
+        totalTicketsCount: 4,
+      },
+    ],
+    ''
+  );
+  assert.equal(balanced?.username, 'admin');
 });

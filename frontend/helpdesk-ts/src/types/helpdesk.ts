@@ -230,6 +230,7 @@ export interface TicketFilterState {
   readonly category: TicketCategory | 'all';
   readonly resourceKind: ResourceKind | 'all';
   readonly slaFilter: 'all' | 'breached' | 'at_risk' | 'paused';
+  readonly assigneeScope?: 'all' | 'mine';
   readonly sortBy: TicketSortBy;
 }
 
@@ -278,6 +279,8 @@ export interface CreateTicketInput {
   readonly priority: TicketPriority;
   readonly resource: HostingResourceRef;
   readonly tagsRaw: string;
+  /** Логин выбранного специалиста (преподавателя или основного админа); пусто/null — автоназначение наименее загруженному */
+  readonly preferredAssignee?: string | null;
 }
 
 /** Входные данные для добавления сообщения/заметки */
@@ -324,9 +327,21 @@ export type AsyncState<T> =
       readonly retryable: boolean;
     };
 
-/** Набор доступных пользователю ресурсов хостинга для быстрой привязки к тикету */
+/** Специалист поддержки (преподаватель или основной администратор хостинга) */
+export interface SupportSpecialist {
+  readonly username: string;
+  readonly displayName: string;
+  readonly roleLabel: string;
+  /** Текущее количество активных (незавершённых) заявок у специалиста */
+  readonly activeTicketsCount: number;
+  /** Общее число всех заявок специалиста (используется при равенстве активных) */
+  readonly totalTicketsCount: number;
+}
+
+/** Набор доступных пользователю ресурсов хостинга и специалистов поддержки */
 export interface AvailableHostingResources {
   readonly resources: readonly HostingResourceRef[];
+  readonly specialists?: readonly SupportSpecialist[];
 }
 
 /** Цель быстрого перехода из тикета прямо к работающему сервису или его вкладке в панели */

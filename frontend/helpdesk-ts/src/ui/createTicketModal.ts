@@ -26,6 +26,7 @@ export interface CreateModalDraftState {
   readonly category: TicketCategory;
   readonly priority: TicketPriority;
   readonly selectedResourceIndex: number;
+  readonly preferredAssignee: string;
   readonly customQuotaDelta: string;
   readonly tagsRaw: string;
   readonly fieldErrors: readonly FieldValidationError[];
@@ -39,6 +40,7 @@ export function createInitialModalDraft(): CreateModalDraftState {
     category: 'vm_compute',
     priority: 'normal',
     selectedResourceIndex: 0,
+    preferredAssignee: '',
     customQuotaDelta: '+4 vCPU, +8 ГБ RAM',
     tagsRaw: '',
     fieldErrors: [],

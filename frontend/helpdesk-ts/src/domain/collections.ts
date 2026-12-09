@@ -16,6 +16,7 @@ export const DEFAULT_FILTER_STATE: TicketFilterState = {
   category: 'all',
   resourceKind: 'all',
   slaFilter: 'all',
+  assigneeScope: 'all',
   sortBy: 'sla_urgency',
 };
 
@@ -46,11 +47,21 @@ export function scopeTicketsForActor(
 export function queryTickets(
   scopedTickets: readonly SupportTicket[],
   filters: TicketFilterState,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  viewerUsername?: string
 ): readonly SupportTicket[] {
   const normalizedQuery = filters.searchQuery.trim().toLowerCase();
 
   const filtered = scopedTickets.filter((ticket) => {
+    // 0. Фильтр «Назначены мне» для преподавателя / администратора
+    if (
+      filters.assigneeScope === 'mine' &&
+      viewerUsername &&
+      ticket.assigneeUsername !== viewerUsername
+    ) {
+      return false;
+    }
+
     // 1. Статус
     if (filters.status === 'active_only') {
       if (STATUS_META[ticket.status].isTerminal) {

@@ -1,6 +1,10 @@
 import { scopeTicketsForActor } from '../domain/collections.ts';
 import { STATUS_META } from '../domain/metadata.ts';
 import {
+  computeSpecialistsWithLoad,
+  resolveTicketAssignee,
+} from '../domain/routing.ts';
+import {
   computeNextSlaPauseFields,
   validateStatusTransition,
 } from '../domain/stateMachine.ts';
@@ -22,7 +26,11 @@ import type {
   UpdateTriageInput,
 } from '../types/helpdesk.ts';
 import { HelpDeskServiceError } from './errors.ts';
-import { buildInitialSeedTickets, getDemoResourcesForActor } from './seedData.ts';
+import {
+  DEMO_SPECIALISTS,
+  buildInitialSeedTickets,
+  getDemoResourcesForActor,
+} from './seedData.ts';
 
 export const HELPDESK_STORAGE_KEY = 'byteburners_helpdesk_store_v1';
 
@@ -177,8 +185,10 @@ export class LocalStorageHelpDeskGateway implements HelpDeskGateway {
     actor: HelpDeskActor
   ): Promise<AvailableHostingResources> {
     await this.simulateNetworkStep();
+    const store = this.readStore();
     return {
       resources: getDemoResourcesForActor(actor),
+      specialists: computeSpecialistsWithLoad(DEMO_SPECIALISTS, store.tickets),
     };
   }
 
@@ -206,6 +216,15 @@ export class LocalStorageHelpDeskGateway implements HelpDeskGateway {
       });
     }
 
+    const specialists = computeSpecialistsWithLoad(
+      DEMO_SPECIALISTS,
+      store.tickets
+    );
+    const chosenSpecialist = resolveTicketAssignee(
+      specialists,
+      input.preferredAssignee
+    );
+
     const nowIso = new Date().toISOString();
     const seq = store.nextSequence;
     const newTicket: SupportTicket = {
@@ -217,7 +236,7 @@ export class LocalStorageHelpDeskGateway implements HelpDeskGateway {
       priority: validation.value.priority,
       status: 'new',
       authorUsername: actor.username,
-      assigneeUsername: null,
+      assigneeUsername: chosenSpecialist?.username ?? null,
       resource: validation.value.resource,
       tags: validation.value.tags,
       resolutionSummary: null,

@@ -1,3 +1,4 @@
+import type { BaseSpecialistIdentity } from '../domain/routing.ts';
 import type {
   HelpDeskActor,
   HostingResourceRef,
@@ -18,8 +19,27 @@ export const DEMO_ACTORS: readonly HelpDeskActor[] = [
   },
   {
     username: 'admin',
-    displayName: 'Дежурный инженер (Admin)',
+    displayName: 'Основной администратор (admin)',
     role: 'admin',
+  },
+  {
+    username: 'teacher_smirnov',
+    displayName: 'А. Смирнов (Преподаватель)',
+    role: 'admin',
+  },
+];
+
+/** Демо-список специалистов поддержки (основной администратор и преподаватель) */
+export const DEMO_SPECIALISTS: readonly BaseSpecialistIdentity[] = [
+  {
+    username: 'admin',
+    displayName: 'admin (Основной администратор)',
+    roleLabel: 'Основной администратор',
+  },
+  {
+    username: 'teacher_smirnov',
+    displayName: 'teacher_smirnov (Преподаватель)',
+    roleLabel: 'Преподаватель',
   },
 ];
 
