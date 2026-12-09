@@ -226,14 +226,15 @@ export function renderTicketDetailPaneHtml(options: {
           ${iconSvg('messageSquare', 42)}
         </div>
         <div style="font-size: 1.05rem; font-weight: 700; color: var(--text-heading); margin-bottom: 6px;">
-          Выберите обращение для просмотра
+          ${actor.role === 'admin' ? 'Входящих обращений пока нет' : 'Выберите обращение для просмотра'}
         </div>
-        <div class="text-muted" style="max-width: 420px; margin-bottom: 18px;">
-          В карточке отображаются этапы обработки, таймер SLA с учётом пауз, параметры связанного ресурса и переписка с инженером.
+        <div class="text-muted" style="max-width: 420px;">
+          ${
+            actor.role === 'admin'
+              ? 'Когда пользователь хостинга отправит вопрос через чат поддержки, он сразу отобразится в очереди инженера.'
+              : 'В карточке отображаются параметры связанного ресурса и переписка с инженером поддержки.'
+          }
         </div>
-        <button type="button" class="btn btn-primary" data-hd-action="open-create">
-          ${iconSvg('plus', 16)} Новое обращение
-        </button>
       </div>
     `;
   }
@@ -543,26 +544,27 @@ export function renderTicketDetailPaneHtml(options: {
                     : ''
                 }
 
-                <div>
+                <div class="hd-composer-inner ${draft.replyIsInternal ? 'is-internal' : ''}">
                   <textarea
                     id="hd-reply-textarea"
-                    rows="3"
-                    class="form-control ${replyBodyErr ? 'hd-form-control-invalid' : ''}"
-                    style="${draft.replyIsInternal ? 'border-color: rgba(245, 158, 11, 0.55);' : ''}"
+                    rows="2"
+                    class="hd-composer-input"
                     placeholder="${
                       draft.replyIsInternal
-                        ? 'Зафиксируйте диагностические данные для дежурной смены...'
-                        : 'Введите сообщение по обращению...'
+                        ? 'Зафиксируйте внутреннюю заметку для дежурной смены (Enter — сохранить)...'
+                        : 'Напишите ответ пользователю... (Enter — отправить, Shift+Enter — новая строка)'
                     }"
                   >${escapeHtml(draft.replyBodyDraft)}</textarea>
-                  ${replyBodyErr ? `<div class="hd-field-error">${escapeHtml(replyBodyErr)}</div>` : ''}
-                </div>
-
-                <div style="display: flex; justify-content: flex-end;">
-                  <button type="submit" class="btn btn-primary" ${isBusy ? 'disabled' : ''}>
-                    ${isBusy ? '<span class="spinner"></span> Отправка...' : `${iconSvg('send', 15)} ${draft.replyIsInternal ? 'Сохранить заметку' : 'Отправить ответ'}`}
+                  <button
+                    type="submit"
+                    class="hd-composer-send ${draft.replyIsInternal ? 'is-internal' : ''}"
+                    title="${draft.replyIsInternal ? 'Сохранить заметку' : 'Отправить ответ'}"
+                    ${isBusy ? 'disabled' : ''}
+                  >
+                    ${isBusy ? '<span class="spinner" style="border-top-color:#fff;"></span>' : iconSvg('send', 16)}
                   </button>
                 </div>
+                ${replyBodyErr ? `<div class="hd-field-error">${escapeHtml(replyBodyErr)}</div>` : ''}
               </form>
             `
             : ''

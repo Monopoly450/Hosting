@@ -27,6 +27,7 @@ import DomainsPanel from './components/DomainsPanel';
 import DnsManagerPanel from './components/DnsManagerPanel';
 import ProjectsPanel from './components/ProjectsPanel';
 import HelpDeskPanel from './components/HelpDeskPanel';
+import FloatingSupportWidget from './components/FloatingSupportWidget';
 import DataExplorerPanel from './components/DataExplorerPanel';
 import ExternalServersAgentPanel from './components/ExternalServersAgentPanel';
 import S3Panel from './components/S3Panel';
@@ -535,7 +536,7 @@ const App = () => {
       case 'domains': return 'Свои домены и TLS';
       case 'dns_zones': return 'Управление DNS-зонами (Timeweb)';
       case 'projects': return 'Проекты и доступы';
-      case 'helpdesk': return 'Поддержка и SLA (HelpDesk)';
+      case 'helpdesk': return userRole === 'admin' ? 'Поддержка и SLA (HelpDesk)' : 'Поддержка';
       case 's3': return 'S3 Объектное хранилище';
       case 'volumes': return 'Сетевые диски';
       case 'mail': return 'Почтовый хостинг';
@@ -829,7 +830,7 @@ const App = () => {
             onClick={() => navigateToTab('helpdesk')}
           >
             <MessageSquare size={18} />
-            Поддержка (HelpDesk)
+            {userRole === 'admin' ? 'Поддержка (HelpDesk)' : 'Поддержка'}
           </button>
 
           {userRole === 'admin' && (
@@ -1187,6 +1188,13 @@ const App = () => {
 
         </main>
       </div>
+
+      {/* Всплывающий чат поддержки для обычных пользователей на всех вкладках панели */}
+      <FloatingSupportWidget
+        username={username}
+        userRole={userRole}
+        hidden={activeTab === 'helpdesk' && !selectedVMDetailName}
+      />
 
       {/* Modals */}
       {openConsoleName && (

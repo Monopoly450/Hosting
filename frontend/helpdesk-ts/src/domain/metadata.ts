@@ -146,18 +146,22 @@ export function formatResourceSummary(resource: HostingResourceRef): string {
     case 'vm': {
       const specs =
         resource.vcpus && resource.ramMb
-          ? ` (${resource.vcpus} vCPU / ${Math.round(resource.ramMb / 1024)} ГБ RAM)`
+          ? ` · ${resource.vcpus} vCPU / ${Math.round(resource.ramMb / 1024)} ГБ`
           : '';
-      return `ВМ: ${resource.name}${specs}`;
+      return `ВМ ${resource.name}${specs}`;
     }
     case 'database':
-      return `БД ${resource.engine.toUpperCase()}: ${resource.name}`;
+      return `БД ${resource.engine.toUpperCase()} · ${resource.name}`;
     case 's3':
-      return `S3: s3://${resource.name}`;
+      return `S3 · ${resource.name}`;
     case 'domain':
-      return `Домен: ${resource.name}`;
-    case 'quota':
-      return `Квота: ${resource.name} (${resource.requestedDelta})`;
+      return `Домен · ${resource.name}`;
+    case 'quota': {
+      const cleanBase = resource.name.replace(/^квота\s*:?\s*/i, '').trim();
+      return cleanBase
+        ? `Квота: ${resource.requestedDelta} (${cleanBase})`
+        : `Квота: ${resource.requestedDelta}`;
+    }
     case 'general':
       return resource.name;
   }

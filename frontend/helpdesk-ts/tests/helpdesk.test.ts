@@ -215,6 +215,21 @@ test('Валидация блокирует некорректный ввод, �
     isInternal: false,
   });
   assert.equal(foreignReply.ok, false);
+
+  // Администратор обрабатывает обращения, но не создаёт клиентские тикеты
+  const adminCreate = validateCreateTicketInput(
+    {
+      title: 'Проверка запрета создания для администратора',
+      description: 'Администратор не должен иметь возможности создавать новые клиентские обращения.',
+      category: 'vm_compute',
+      priority: 'normal',
+      resource: { kind: 'general', id: 'general', name: 'Общий вопрос' },
+      tagsRaw: '',
+    },
+    ADMIN_ACTOR,
+    seed
+  );
+  assert.equal(adminCreate.ok, false);
 });
 
 test('LocalStorageHelpDeskGateway сохраняет данные, автоматически снимает паузу SLA при ответе клиента и воспроизводит сбой API', async () => {

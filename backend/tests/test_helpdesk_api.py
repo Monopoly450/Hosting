@@ -77,7 +77,20 @@ def test_helpdesk_full_lifecycle_rbac_and_sla_pause():
         kinds = {r["kind"] for r in res.json()["resources"]}
         assert {"vm", "database", "s3", "domain", "quota", "general"}.issubset(kinds)
 
-        # 2. Запрет критического приоритета на запрос квоты для студента
+        # 2. Администратор не создаёт новые клиентские тикеты (403 Forbidden)
+        state["user"] = users["admin"]
+        admin_create = client.post("/api/helpdesk/tickets", json={
+            "title": "Проверка запрета для админа",
+            "description": "Администратор только отвечает на обращения клиентов.",
+            "category": "vm_compute",
+            "priority": "normal",
+            "resource": {"kind": "general", "id": "general", "name": "Общий вопрос"},
+            "tagsRaw": "",
+        })
+        assert admin_create.status_code == 403
+        state["user"] = users["ivan"]
+
+        # 3. Запрет критического приоритета на запрос квоты для студента
         bad_quota = client.post("/api/helpdesk/tickets", json={
             "title": "Хочу больше ядер процессора",
             "description": "Нужно увеличить лимит ядер для тестового стенда кластера.",

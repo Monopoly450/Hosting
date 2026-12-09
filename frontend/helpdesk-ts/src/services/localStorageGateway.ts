@@ -186,6 +186,13 @@ export class LocalStorageHelpDeskGateway implements HelpDeskGateway {
     input: CreateTicketInput
   ): Promise<SupportTicket> {
     await this.simulateNetworkStep(`${input.title} ${input.description}`);
+    if (actor.role === 'admin') {
+      throw new HelpDeskServiceError({
+        code: 'FORBIDDEN',
+        message:
+          'Администратор обрабатывает обращения пользователей и не создаёт новые тикеты.',
+      });
+    }
     const store = this.readStore();
 
     const validation = validateCreateTicketInput(input, actor, store.tickets);

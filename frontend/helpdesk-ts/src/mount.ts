@@ -3,6 +3,8 @@ import {
   computeDashboardMetrics,
   queryTickets,
 } from './domain/collections.ts';
+import { STATUS_META } from './domain/metadata.ts';
+import { HELPDESK_SYNC_EVENT } from './floatingChat.ts';
 import { normalizeUnknownError } from './services/errors.ts';
 import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
 import { LocalStorageHelpDeskGateway } from './services/localStorageGateway.ts';
@@ -20,8 +22,12 @@ import type {
   TicketStatus,
 } from './types/helpdesk.ts';
 import {
+  inferCategoryFromResource,
+  renderClientSupportTabHtml,
+  renderSimpleClientCreateDrawerHtml,
+} from './ui/clientSupportView.ts';
+import {
   createInitialModalDraft,
-  renderCreateTicketSlideOverHtml,
   type CreateModalDraftState,
 } from './ui/createTicketModal.ts';
 import { renderCustomSelectHtml } from './ui/customSelect.ts';
@@ -104,8 +110,6 @@ export function mountHelpDesk(
       role: 'student',
     };
 
-  // Портал в document.body для боковой шторки создания тикета (аналог <Portal> в React),
-  // чтобы оверлей перекрывал сайдбар и верхнюю панель хостинга без проблем с z-index.
   const portalRoot = document.createElement('div');
   portalRoot.setAttribute('data-hd-portal', 'true');
   document.body.appendChild(portalRoot);
@@ -121,6 +125,10 @@ export function mountHelpDesk(
   ];
 
   let viewMode: HelpDeskViewMode = 'split';
+  let clientScope: 'active' | 'done' = 'active';
+  let clientReopenMode = false;
+  let createUrgent = false;
+
   let openSelectId: string | null = null;
   let selectedTicketId: string | null = null;
   let filters: TicketFilterState = { ...DEFAULT_FILTER_STATE };
@@ -132,11 +140,47 @@ export function mountHelpDesk(
     readonly text: string;
   } | null = null;
 
+  const notifySync = (): void => {
+    window.dispatchEvent(new CustomEvent(HELPDESK_SYNC_EVENT));
+  };
+
+  const scrollClientFeedBottom = (): void => {
+    if (actor.role !== 'student') return;
+    requestAnimationFrame(() => {
+      const el = container.querySelector<HTMLElement>('#hd-messenger-scroll');
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  };
+
   const syncSelection = (list: readonly SupportTicket[]): void => {
     if (list.length === 0) {
       selectedTicketId = null;
       return;
     }
+    if (actor.role === 'student') {
+      const scoped = list.filter((t) =>
+        clientScope === 'active'
+          ? !STATUS_META[t.status].isTerminal
+          : STATUS_META[t.status].isTerminal
+      );
+      if (scoped.length === 0 && clientScope === 'active' && list.length > 0) {
+        clientScope = 'done';
+      }
+      const targetPool = list.filter((t) =>
+        clientScope === 'active'
+          ? !STATUS_META[t.status].isTerminal
+          : STATUS_META[t.status].isTerminal
+      );
+      if (!targetPool.some((t) => t.id === selectedTicketId)) {
+        selectedTicketId = targetPool[0]?.id ?? null;
+        detailDraft = createEmptyDetailDraft();
+        clientReopenMode = false;
+      }
+      return;
+    }
+
     const stillExists = list.some((t) => t.id === selectedTicketId);
     if (!stillExists) {
       selectedTicketId = list[0]?.id ?? null;
@@ -152,13 +196,6 @@ export function mountHelpDesk(
     const searchSelEnd = preserveSearchFocus ? activeEl.selectionEnd : null;
 
     const nowMs = Date.now();
-    const visibleTickets = queryTickets(ticketsCache, filters, nowMs);
-    const metrics = computeDashboardMetrics(ticketsCache, nowMs);
-    const selectedTicket =
-      ticketsCache.find((t) => t.id === selectedTicketId) ??
-      visibleTickets[0] ??
-      null;
-
     const currentTheme =
       document.documentElement.getAttribute('data-theme') ?? 'dark';
     const failActive = gateway.isFailureSimulationEnabled();
@@ -172,9 +209,8 @@ export function mountHelpDesk(
                 <span class="logo-icon">${iconSvg('layers', 18)}</span>
                 <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
                   <span style="font-size: 1.12rem; font-weight: 700; color: var(--text-heading); letter-spacing: -0.3px;">ByteBurners</span>
-                  <span style="font-size: 0.9rem; color: var(--text-secondary); font-weight: 500;">Поддержка и SLA</span>
-                  <span class="badge" style="font-family: var(--font-mono);">
-                    ${gateway.kind === 'local' ? 'localStorage' : '/api/helpdesk'}
+                  <span style="font-size: 0.9rem; color: var(--text-secondary); font-weight: 500;">
+                    ${actor.role === 'admin' ? 'Поддержка и SLA (Инженер)' : 'Поддержка клиентов'}
                   </span>
                 </div>
               </div>
@@ -191,7 +227,7 @@ export function mountHelpDesk(
                         })),
                         openSelectId,
                         compact: true,
-                        style: 'width: 230px;',
+                        style: 'width: 235px;',
                       })
                     : `<span class="badge badge-info">${iconSvg('user', 12)} ${escapeHtml(actor.username)}</span>`
                 }
@@ -201,7 +237,6 @@ export function mountHelpDesk(
                   class="btn ${failActive ? 'btn-danger' : 'btn-secondary'} btn-sm"
                   style="height: 38px;"
                   data-hd-action="toggle-failure"
-                  title="Проверка обработки отказа асинхронного запроса"
                 >
                   ${iconSvg('wifiOff', 14)} ${failActive ? 'Сбой API: вкл' : 'Тест отказа API'}
                 </button>
@@ -260,103 +295,146 @@ export function mountHelpDesk(
       `
       : '';
 
-    // Верхняя карточка действий в стиле .ext-top-bar (DataExplorerPanel / ExternalServersAgentPanel)
-    const topBarHtml = `
-      <div class="ext-top-bar">
-        <div style="display: flex; flex-direction: column; gap: 4px;">
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <span class="ext-live-dot"></span>
-            <strong style="font-size: 1.02rem; color: var(--text-heading);">
-              ${actor.role === 'admin' ? 'Инженерная очередь техподдержки и контроль SLA' : 'Служба технической поддержки пользователей'}
-            </strong>
-            <span class="badge ${actor.role === 'admin' ? 'badge-warning' : 'badge-info'}">
-              ${actor.role === 'admin' ? 'Администратор' : `Клиент: ${escapeHtml(actor.username)}`}
+    let bodyContentHtml: string;
+
+    if (actor.role === 'student') {
+      // ==================== ЧИСТЫЙ КЛИЕНТСКИЙ ИНТЕРФЕЙС ====================
+      const scopedForClientTab = ticketsCache.filter((t) =>
+        clientScope === 'active'
+          ? !STATUS_META[t.status].isTerminal
+          : STATUS_META[t.status].isTerminal
+      );
+      const selectedClientTicket =
+        scopedForClientTab.find((t) => t.id === selectedTicketId) ??
+        scopedForClientTab[0] ??
+        null;
+
+      const replyErr =
+        detailDraft.fieldErrors.find((e) => e.field === 'messageBody')
+          ?.message ?? null;
+
+      bodyContentHtml = `
+        <div class="hd-stack">
+          ${errorAlertHtml}
+          ${toastAlertHtml}
+          ${renderClientSupportTabHtml({
+            tickets: ticketsCache,
+            selectedTicket: selectedClientTicket,
+            scope: clientScope,
+            replyDraft: detailDraft.replyBodyDraft,
+            replyError: replyErr,
+            reopenMode: clientReopenMode,
+            reopenReasonDraft: detailDraft.transitionCommentDraft,
+            ratingDraft: detailDraft.ratingDraft,
+            isLoading: listState.status === 'loading',
+            isBusy: isMutating,
+          })}
+        </div>
+      `;
+
+      portalRoot.innerHTML = renderSimpleClientCreateDrawerHtml({
+        isOpen: modalDraft.isOpen,
+        resources: resourcesCache,
+        selectedResourceIndex: modalDraft.selectedResourceIndex,
+        customQuotaDelta: modalDraft.customQuotaDelta,
+        isUrgent: createUrgent,
+        title: modalDraft.title,
+        description: modalDraft.description,
+        fieldErrors: modalDraft.fieldErrors,
+        openSelectId,
+        isSubmitting: isMutating,
+      });
+    } else {
+      // ==================== ИНЖЕНЕРНАЯ КОНСОЛЬ АДМИНИСТРАТОРА (БЕЗ СОЗДАНИЯ ТИКЕТОВ) ====================
+      const visibleTickets = queryTickets(ticketsCache, filters, nowMs);
+      const metrics = computeDashboardMetrics(ticketsCache, nowMs);
+      const selectedTicket =
+        ticketsCache.find((t) => t.id === selectedTicketId) ??
+        visibleTickets[0] ??
+        null;
+
+      const adminTopBarHtml = `
+        <div class="ext-top-bar">
+          <div style="display: flex; flex-direction: column; gap: 4px;">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <span class="ext-live-dot"></span>
+              <strong style="font-size: 1.02rem; color: var(--text-heading);">
+                Очередь обращений пользователей и контроль SLA
+              </strong>
+              <span class="badge badge-info">Инженер: ${escapeHtml(actor.username)}</span>
+            </div>
+            <span style="font-size: 0.84rem; color: var(--text-secondary);">
+              Обработка запросов клиентов хостинга, триаж приоритетов, внутренние заметки и контроль дедлайнов
             </span>
           </div>
-          <span style="font-size: 0.85rem; color: var(--text-secondary);">
-            Привязка обращений к ВМ, базам данных, S3-бакетам и доменам · автоматическая пауза SLA при ожидании ответа клиента
-          </span>
-        </div>
 
-        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-          <button
-            type="button"
-            class="btn btn-secondary"
-            data-hd-action="refresh"
-            ${listState.status === 'loading' ? 'disabled' : ''}
-          >
-            ${iconSvg('refresh', 15)} Обновить
-          </button>
-          <button
-            type="button"
-            class="btn btn-primary"
-            data-hd-action="open-create"
-          >
-            ${iconSvg('plus', 16)} Новое обращение
-          </button>
-        </div>
-      </div>
-    `;
-
-    const mainWorkspaceHtml =
-      viewMode === 'table'
-        ? renderTicketTableViewHtml({
-            tickets: visibleTickets,
-            actorRole: actor.role,
-            hasActiveFilters: hasNonDefaultFilters(filters),
-            nowMs,
-          })
-        : `
-          <div class="hd-split-layout">
-            ${renderTicketListPaneHtml({
-              tickets: visibleTickets,
-              totalScopedCount: ticketsCache.length,
-              selectedTicketId: selectedTicket?.id ?? null,
-              isLoading: listState.status === 'loading',
-              hasActiveFilters: hasNonDefaultFilters(filters),
-              actorRole: actor.role,
-              nowMs,
-            })}
-
-            ${renderTicketDetailPaneHtml({
-              ticket: selectedTicket,
-              actor,
-              draft: detailDraft,
-              openSelectId,
-              isBusy: isMutating,
-              nowMs,
-            })}
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <button
+              type="button"
+              class="btn btn-secondary"
+              data-hd-action="refresh"
+              ${listState.status === 'loading' ? 'disabled' : ''}
+            >
+              ${iconSvg('refresh', 15)} Обновить очередь
+            </button>
           </div>
-        `;
+        </div>
+      `;
 
-    const stackHtml = `
-      <div class="hd-stack">
-        ${topBarHtml}
-        ${errorAlertHtml}
-        ${toastAlertHtml}
-        ${renderKpiCardsHtml(metrics, filters, actor.role)}
-        ${renderFilterBarHtml({
-          filters,
-          metrics,
-          viewMode,
-          openSelectId,
-        })}
-        ${mainWorkspaceHtml}
-      </div>
-    `;
+      const adminWorkspaceHtml =
+        viewMode === 'table'
+          ? renderTicketTableViewHtml({
+              tickets: visibleTickets,
+              actorRole: actor.role,
+              hasActiveFilters: hasNonDefaultFilters(filters),
+              nowMs,
+            })
+          : `
+            <div class="hd-split-layout">
+              ${renderTicketListPaneHtml({
+                tickets: visibleTickets,
+                totalScopedCount: ticketsCache.length,
+                selectedTicketId: selectedTicket?.id ?? null,
+                isLoading: listState.status === 'loading',
+                hasActiveFilters: hasNonDefaultFilters(filters),
+                actorRole: actor.role,
+                nowMs,
+              })}
+
+              ${renderTicketDetailPaneHtml({
+                ticket: selectedTicket,
+                actor,
+                draft: detailDraft,
+                openSelectId,
+                isBusy: isMutating,
+                nowMs,
+              })}
+            </div>
+          `;
+
+      bodyContentHtml = `
+        <div class="hd-stack">
+          ${adminTopBarHtml}
+          ${errorAlertHtml}
+          ${toastAlertHtml}
+          ${renderKpiCardsHtml(metrics, filters, actor.role)}
+          ${renderFilterBarHtml({
+            filters,
+            metrics,
+            viewMode,
+            openSelectId,
+          })}
+          ${adminWorkspaceHtml}
+        </div>
+      `;
+
+      portalRoot.innerHTML = '';
+    }
 
     container.innerHTML =
       options.layout === 'standalone'
-        ? `${standaloneTopHeaderHtml}<main class="content-container">${stackHtml}</main>`
-        : stackHtml;
-
-    portalRoot.innerHTML = renderCreateTicketSlideOverHtml({
-      draft: modalDraft,
-      resources: resourcesCache,
-      actor,
-      openSelectId,
-      isSubmitting: isMutating,
-    });
+        ? `${standaloneTopHeaderHtml}<main class="content-container">${bodyContentHtml}</main>`
+        : bodyContentHtml;
 
     if (preserveSearchFocus) {
       const nextSearch =
@@ -370,9 +448,11 @@ export function mountHelpDesk(
     }
   };
 
-  const loadData = async (): Promise<void> => {
-    listState = { status: 'loading' };
-    render();
+  const loadData = async (silent = false): Promise<void> => {
+    if (!silent) {
+      listState = { status: 'loading' };
+      render();
+    }
     try {
       const [loadedTickets, loadedResources] = await Promise.all([
         gateway.listTickets(actor),
@@ -385,15 +465,18 @@ export function mountHelpDesk(
       syncSelection(ticketsCache);
       listState = { status: 'success', data: ticketsCache };
     } catch (err: unknown) {
-      const normalized = normalizeUnknownError(err);
-      listState = {
-        status: 'error',
-        code: normalized.code,
-        message: normalized.message,
-        retryable: normalized.retryable,
-      };
+      if (!silent) {
+        const normalized = normalizeUnknownError(err);
+        listState = {
+          status: 'error',
+          code: normalized.code,
+          message: normalized.message,
+          retryable: normalized.retryable,
+        };
+      }
     }
     render();
+    scrollClientFeedBottom();
   };
 
   const replaceUpdatedTicket = (updated: SupportTicket): void => {
@@ -423,10 +506,6 @@ export function mountHelpDesk(
         };
         render();
         break;
-      case 'create-category':
-        modalDraft = { ...modalDraft, category: val as TicketCategory };
-        render();
-        break;
       case 'create-resource':
         modalDraft = {
           ...modalDraft,
@@ -438,7 +517,9 @@ export function mountHelpDesk(
         const nextActor = DEMO_ACTORS.find((a) => a.username === val);
         if (nextActor) {
           actor = nextActor;
+          modalDraft = createInitialModalDraft();
           detailDraft = createEmptyDetailDraft();
+          clientReopenMode = false;
           toastBanner = null;
           void loadData();
         }
@@ -451,7 +532,6 @@ export function mountHelpDesk(
     const target = event.target;
     if (!(target instanceof Element)) return;
 
-    // 1. CustomSelect toggle & option pick
     const selectToggle = target.closest<HTMLElement>('[data-hd-select-toggle]');
     if (selectToggle) {
       const id = selectToggle.getAttribute('data-hd-select-toggle');
@@ -475,7 +555,6 @@ export function mountHelpDesk(
       render();
     }
 
-    // 2. Закрытие шторки по клику на затемнённый фон
     if (target.id === 'hd-create-backdrop' && !isMutating) {
       modalDraft = { ...modalDraft, isOpen: false };
       openSelectId = null;
@@ -483,20 +562,18 @@ export function mountHelpDesk(
       return;
     }
 
-    // 3. Выбор приоритета плитками в Slide-Over шторке
-    const prioTile = target.closest<HTMLElement>('[data-hd-pick-priority]');
-    if (prioTile) {
-      const pr = prioTile.getAttribute(
-        'data-hd-pick-priority'
-      ) as TicketPriority | null;
-      if (pr) {
-        modalDraft = { ...modalDraft, priority: pr };
+    const clientScopeBtn = target.closest<HTMLElement>('[data-hd-client-scope]');
+    if (clientScopeBtn) {
+      const sc = clientScopeBtn.getAttribute('data-hd-client-scope');
+      if (sc === 'active' || sc === 'done') {
+        clientScope = sc;
+        syncSelection(ticketsCache);
         render();
+        scrollClientFeedBottom();
       }
       return;
     }
 
-    // 4. Переключение режима представления (Инспектор / Таблица)
     const viewBtn = target.closest<HTMLElement>('[data-hd-view-mode]');
     if (viewBtn) {
       const nextMode = viewBtn.getAttribute(
@@ -509,7 +586,6 @@ export function mountHelpDesk(
       return;
     }
 
-    // 5. Открытие тикета из таблицы в сплит-инспекторе
     const openFromTable = target.closest<HTMLElement>('[data-hd-open-in-split]');
     if (openFromTable) {
       const id = openFromTable.getAttribute('data-hd-open-in-split');
@@ -522,19 +598,19 @@ export function mountHelpDesk(
       return;
     }
 
-    // 6. Выбор тикета в левой очереди
     const selectBtn = target.closest<HTMLElement>('[data-hd-select-ticket]');
     if (selectBtn) {
       const nextId = selectBtn.getAttribute('data-hd-select-ticket');
       if (nextId && nextId !== selectedTicketId) {
         selectedTicketId = nextId;
         detailDraft = createEmptyDetailDraft();
+        clientReopenMode = false;
         render();
+        scrollClientFeedBottom();
       }
       return;
     }
 
-    // 7. Переключатель публичного ответа / внутренней заметки
     const replyModeBtn = target.closest<HTMLElement>('[data-hd-reply-mode]');
     if (replyModeBtn) {
       const mode = replyModeBtn.getAttribute('data-hd-reply-mode');
@@ -546,7 +622,6 @@ export function mountHelpDesk(
       return;
     }
 
-    // 8. Оценка звёздами при закрытии тикета
     const ratingBtn = target.closest<HTMLElement>('[data-hd-set-rating]');
     if (ratingBtn) {
       const r = Number(ratingBtn.getAttribute('data-hd-set-rating')) || 5;
@@ -555,7 +630,6 @@ export function mountHelpDesk(
       return;
     }
 
-    // 9. Вкладки фильтрации статусов и KPI-карточки
     const chipBtn = target.closest<HTMLElement>('[data-hd-chip]');
     if (chipBtn) {
       const key = chipBtn.getAttribute('data-hd-chip');
@@ -605,7 +679,6 @@ export function mountHelpDesk(
       return;
     }
 
-    // 10. Переходы статусов (State Machine)
     const transitionBtn = target.closest<HTMLElement>('[data-hd-transition-to]');
     if (transitionBtn) {
       const nextStatus = transitionBtn.getAttribute(
@@ -616,9 +689,10 @@ export function mountHelpDesk(
       if (!nextStatus || !currentTicket) return;
 
       if (
-        nextStatus === 'resolved' ||
-        nextStatus === 'closed' ||
-        (currentTicket.status === 'resolved' && nextStatus === 'in_progress')
+        actor.role === 'admin' &&
+        (nextStatus === 'resolved' ||
+          nextStatus === 'closed' ||
+          (currentTicket.status === 'resolved' && nextStatus === 'in_progress'))
       ) {
         detailDraft = {
           ...detailDraft,
@@ -641,7 +715,9 @@ export function mountHelpDesk(
             nextStatus,
           });
           replaceUpdatedTicket(updated);
+          syncSelection(ticketsCache);
           detailDraft = createEmptyDetailDraft();
+          notifySync();
           toastBanner = {
             tone: 'success',
             text: `Статус обращения ${updated.code} обновлён.`,
@@ -659,14 +735,15 @@ export function mountHelpDesk(
       return;
     }
 
-    // 11. Общие действия кнопок
     const actionEl = target.closest<HTMLElement>('[data-hd-action]');
     if (!actionEl) return;
     const action = actionEl.getAttribute('data-hd-action');
 
     switch (action) {
       case 'open-create':
+        if (actor.role === 'admin') break;
         modalDraft = { ...createInitialModalDraft(), isOpen: true };
+        createUrgent = false;
         openSelectId = null;
         render();
         break;
@@ -675,6 +752,49 @@ export function mountHelpDesk(
         openSelectId = null;
         render();
         break;
+      case 'start-client-reopen':
+        clientReopenMode = true;
+        detailDraft = { ...detailDraft, fieldErrors: [] };
+        render();
+        scrollClientFeedBottom();
+        break;
+      case 'cancel-client-reopen':
+        clientReopenMode = false;
+        detailDraft = { ...detailDraft, fieldErrors: [] };
+        render();
+        break;
+      case 'client-confirm-close': {
+        const currentTicket =
+          ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
+        if (!currentTicket) break;
+        void (async (): Promise<void> => {
+          isMutating = true;
+          render();
+          try {
+            const updated = await gateway.changeStatus(actor, {
+              ticketId: currentTicket.id,
+              nextStatus: 'closed',
+              satisfactionRating: detailDraft.ratingDraft,
+            });
+            replaceUpdatedTicket(updated);
+            clientScope = 'done';
+            notifySync();
+            toastBanner = {
+              tone: 'success',
+              text: 'Спасибо! Обращение закрыто и перенесено в архив.',
+            };
+          } catch (err: unknown) {
+            toastBanner = {
+              tone: 'danger',
+              text: normalizeUnknownError(err).message,
+            };
+          } finally {
+            isMutating = false;
+            render();
+          }
+        })();
+        break;
+      }
       case 'cancel-transition':
         detailDraft = {
           ...detailDraft,
@@ -776,7 +896,7 @@ export function mountHelpDesk(
             detailDraft = { ...detailDraft, triagePriorityDraft: null };
             toastBanner = {
               tone: 'success',
-              text: `Назначение и приоритет обращения ${updated.code} сохранены.`,
+              text: `Параметры обращения ${updated.code} сохранены.`,
             };
           } catch (err: unknown) {
             toastBanner = {
@@ -811,6 +931,20 @@ export function mountHelpDesk(
         modalDraft = { ...modalDraft, isOpen: false };
         render();
       }
+      return;
+    }
+
+    // Отправка сообщения по Enter (без Shift) в композере чата
+    const target = event.target;
+    if (
+      target instanceof HTMLTextAreaElement &&
+      target.id === 'hd-reply-textarea' &&
+      event.key === 'Enter' &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      const form = container.querySelector<HTMLFormElement>('#hd-reply-form');
+      form?.requestSubmit();
     }
   };
 
@@ -862,8 +996,11 @@ export function mountHelpDesk(
       modalDraft = { ...modalDraft, description: target.value };
       return;
     }
-    if (target instanceof HTMLInputElement && target.id === 'hd-create-tags') {
-      modalDraft = { ...modalDraft, tagsRaw: target.value };
+    if (
+      target instanceof HTMLInputElement &&
+      target.id === 'hd-create-urgent'
+    ) {
+      createUrgent = target.checked;
       return;
     }
   };
@@ -874,6 +1011,7 @@ export function mountHelpDesk(
     event.preventDefault();
 
     if (form.id === 'hd-create-form') {
+      if (actor.role === 'admin') return;
       const baseRes =
         resourcesCache[modalDraft.selectedResourceIndex] ??
         resourcesCache[0] ?? {
@@ -887,6 +1025,10 @@ export function mountHelpDesk(
           ? { ...baseRes, requestedDelta: modalDraft.customQuotaDelta.trim() }
           : baseRes;
 
+      const inferredCat = inferCategoryFromResource(effectiveResource.kind);
+      const priority: TicketPriority =
+        effectiveResource.kind !== 'quota' && createUrgent ? 'high' : 'normal';
+
       void (async (): Promise<void> => {
         isMutating = true;
         modalDraft = { ...modalDraft, fieldErrors: [] };
@@ -895,21 +1037,18 @@ export function mountHelpDesk(
           const created = await gateway.createTicket(actor, {
             title: modalDraft.title,
             description: modalDraft.description,
-            category: modalDraft.category,
-            priority: modalDraft.priority,
+            category: inferredCat,
+            priority,
             resource: effectiveResource,
-            tagsRaw: modalDraft.tagsRaw,
+            tagsRaw: '',
           });
           ticketsCache = [created, ...ticketsCache];
+          clientScope = 'active';
           selectedTicketId = created.id;
-          viewMode = 'split';
           listState = { status: 'success', data: ticketsCache };
           modalDraft = createInitialModalDraft();
           detailDraft = createEmptyDetailDraft();
-          toastBanner = {
-            tone: 'success',
-            text: `Обращение ${created.code} зарегистрировано.`,
-          };
+          notifySync();
         } catch (err: unknown) {
           const norm = normalizeUnknownError(err);
           if (norm.fieldErrors.length > 0) {
@@ -920,6 +1059,41 @@ export function mountHelpDesk(
         } finally {
           isMutating = false;
           render();
+          scrollClientFeedBottom();
+        }
+      })();
+      return;
+    }
+
+    if (form.id === 'hd-client-reopen-form') {
+      const currentTicket =
+        ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
+      if (!currentTicket) return;
+      void (async (): Promise<void> => {
+        isMutating = true;
+        detailDraft = { ...detailDraft, fieldErrors: [] };
+        render();
+        try {
+          const updated = await gateway.changeStatus(actor, {
+            ticketId: currentTicket.id,
+            nextStatus: 'in_progress',
+            comment: detailDraft.transitionCommentDraft,
+          });
+          replaceUpdatedTicket(updated);
+          clientReopenMode = false;
+          detailDraft = createEmptyDetailDraft();
+          notifySync();
+        } catch (err: unknown) {
+          const norm = normalizeUnknownError(err);
+          if (norm.fieldErrors.length > 0) {
+            detailDraft = { ...detailDraft, fieldErrors: norm.fieldErrors };
+          } else {
+            toastBanner = { tone: 'danger', text: norm.message };
+          }
+        } finally {
+          isMutating = false;
+          render();
+          scrollClientFeedBottom();
         }
       })();
       return;
@@ -935,9 +1109,6 @@ export function mountHelpDesk(
         detailDraft = { ...detailDraft, fieldErrors: [] };
         render();
         try {
-          const wasWaiting =
-            actor.role === 'student' &&
-            currentTicket.status === 'waiting_customer';
           const updated = await gateway.addMessage(actor, {
             ticketId: currentTicket.id,
             body: detailDraft.replyBodyDraft,
@@ -949,12 +1120,7 @@ export function mountHelpDesk(
             replyBodyDraft: '',
             fieldErrors: [],
           };
-          toastBanner = {
-            tone: 'success',
-            text: wasWaiting
-              ? `Ответ отправлен — обращение ${updated.code} возвращено в работу.`
-              : `Сообщение добавлено в ${updated.code}.`,
-          };
+          notifySync();
         } catch (err: unknown) {
           const norm = normalizeUnknownError(err);
           if (norm.fieldErrors.length > 0) {
@@ -965,6 +1131,7 @@ export function mountHelpDesk(
         } finally {
           isMutating = false;
           render();
+          scrollClientFeedBottom();
         }
       })();
       return;
@@ -994,6 +1161,7 @@ export function mountHelpDesk(
           });
           replaceUpdatedTicket(updated);
           detailDraft = createEmptyDetailDraft();
+          notifySync();
           toastBanner = {
             tone: 'success',
             text: `Статус обращения ${updated.code} изменён.`,
@@ -1013,14 +1181,23 @@ export function mountHelpDesk(
     }
   };
 
+  const onExternalSync = (): void => {
+    if (!isMutating) {
+      void loadData(true);
+    }
+  };
+
   container.addEventListener('click', handleDomClick);
   portalRoot.addEventListener('click', handleDomClick);
   container.addEventListener('input', handleInput);
   portalRoot.addEventListener('input', handleInput);
+  container.addEventListener('change', handleInput);
+  portalRoot.addEventListener('change', handleInput);
   container.addEventListener('submit', handleSubmit);
   portalRoot.addEventListener('submit', handleSubmit);
   document.addEventListener('pointerdown', handleOutsidePointerDown);
   document.addEventListener('keydown', handleKeyDown);
+  window.addEventListener(HELPDESK_SYNC_EVENT, onExternalSync);
 
   const slaTickerId = window.setInterval(() => {
     const active = document.activeElement;
@@ -1028,19 +1205,22 @@ export function mountHelpDesk(
       active instanceof HTMLInputElement ||
       active instanceof HTMLTextAreaElement;
     if (!isTyping && !modalDraft.isOpen && openSelectId === null && !isMutating) {
-      render();
+      void loadData(true);
     }
-  }, 30_000);
+  }, 25_000);
 
   void loadData();
 
   return {
     destroy(): void {
       window.clearInterval(slaTickerId);
+      window.removeEventListener(HELPDESK_SYNC_EVENT, onExternalSync);
       container.removeEventListener('click', handleDomClick);
       portalRoot.removeEventListener('click', handleDomClick);
       container.removeEventListener('input', handleInput);
       portalRoot.removeEventListener('input', handleInput);
+      container.removeEventListener('change', handleInput);
+      portalRoot.removeEventListener('change', handleInput);
       container.removeEventListener('submit', handleSubmit);
       portalRoot.removeEventListener('submit', handleSubmit);
       document.removeEventListener('pointerdown', handleOutsidePointerDown);
@@ -1055,6 +1235,8 @@ export function mountHelpDesk(
       ) {
         actor = nextActor;
         detailDraft = createEmptyDetailDraft();
+        modalDraft = createInitialModalDraft();
+        clientReopenMode = false;
         void loadData();
       }
     },

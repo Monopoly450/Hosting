@@ -73,6 +73,19 @@ export function validateCreateTicketInput(
   actor: HelpDeskActor,
   existingTickets: readonly SupportTicket[]
 ): DomainResult<ValidatedCreateTicketPayload> {
+  if (actor.role === 'admin') {
+    return {
+      ok: false,
+      errors: [
+        {
+          field: 'general',
+          message:
+            'Администратор обрабатывает входящие обращения пользователей и не создаёт клиентские тикеты.',
+        },
+      ],
+    };
+  }
+
   const errors: FieldValidationError[] = [];
   const title = input.title.trim().replace(/\s+/g, ' ');
   const description = input.description.trim();

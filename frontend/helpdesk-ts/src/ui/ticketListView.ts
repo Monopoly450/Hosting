@@ -53,13 +53,17 @@ export function renderTicketListPaneHtml(options: {
           ${
             hasActiveFilters
               ? 'Сбросьте условия фильтрации, чтобы увидеть все записи.'
-              : 'Создайте обращение, если требуется помощь с ВМ, БД, дисками или доменами.'
+              : actorRole === 'admin'
+                ? 'Новые обращения от пользователей появятся здесь автоматически.'
+                : 'Создайте обращение, если требуется помощь с ВМ, БД, дисками или доменами.'
           }
         </div>
         ${
           hasActiveFilters
             ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="reset-filters">Сбросить фильтры</button>`
-            : `<button type="button" class="btn btn-primary btn-sm" data-hd-action="open-create">${iconSvg('plus', 14)} Создать обращение</button>`
+            : actorRole !== 'admin'
+              ? `<button type="button" class="btn btn-primary btn-sm" data-hd-action="open-create">${iconSvg('plus', 14)} Создать обращение</button>`
+              : ''
         }
       </div>
     `;

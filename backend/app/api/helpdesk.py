@@ -286,7 +286,7 @@ def list_available_resources(current_user: User = Depends(get_current_user)):
         resources.append({
             "kind": "quota",
             "id": "quota-account",
-            "name": f"Квота аккаунта ({current_user.max_vcpus} vCPU / {round((current_user.max_ram_mb or 4096) / 1024)} ГБ RAM)",
+            "name": f"текущий лимит {current_user.max_vcpus} vCPU / {round((current_user.max_ram_mb or 4096) / 1024)} ГБ RAM",
             "requestedDelta": "+4 vCPU, +8 ГБ RAM",
         })
         resources.append({
@@ -319,6 +319,11 @@ def create_ticket(req: CreateTicketRequest, current_user: User = Depends(get_cur
     db = SessionLocal()
     try:
         role = _effective_role(current_user)
+        if role == "admin":
+            raise HTTPException(
+                status_code=403,
+                detail="Администратор обрабатывает обращения пользователей и не создаёт клиентские тикеты.",
+            )
         errors: List[Dict[str, str]] = []
 
         title = re.sub(r"\s+", " ", (req.title or "").strip())
