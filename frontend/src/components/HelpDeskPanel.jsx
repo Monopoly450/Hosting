@@ -2,8 +2,8 @@ import { useEffect, useRef } from 'react';
 import { mountHelpDesk } from '../../helpdesk-ts/src/mount.ts';
 
 /**
- * Обёртка для монтирования чистого TypeScript-модуля `helpdesk-ts`
- * непосредственно во вкладку «Поддержка (HelpDesk)» панели ByteBurners Hosting.
+ * Обёртка для монтирования TypeScript-модуля `helpdesk-ts`
+ * во вкладку «Поддержка (HelpDesk)» панели ByteBurners Hosting.
  */
 export default function HelpDeskPanel({ username, userRole }) {
   const containerRef = useRef(null);
@@ -22,7 +22,9 @@ export default function HelpDeskPanel({ username, userRole }) {
         displayName: effectiveUsername,
         role: effectiveRole,
       },
-      getHostingAuthToken: () => localStorage.getItem('aegis_token'),
+      getHostingAuthToken: () =>
+        localStorage.getItem('aegis_admin_token') ||
+        localStorage.getItem('aegis_token'),
       standaloneUrl: '/helpdesk/?source=hosting',
     });
 

@@ -1,4 +1,5 @@
-import type { SlaHealthState } from '../types/helpdesk';
+import type { ResourceKind, SlaHealthState, TicketStatus } from '../types/helpdesk.ts';
+import type { IconName } from './icons.ts';
 
 /** Безопасное экранирование пользовательских строк при формировании HTML */
 export function escapeHtml(raw: string): string {
@@ -10,35 +11,81 @@ export function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/** Форматирование ISO-даты в локальный формат ДД.ММ.ГГГГ, ЧЧ:ММ */
+/** Форматирование ISO-даты в компактный формат панели (ДД.ММ.ГГ, ЧЧ:ММ) */
 export function formatDateTimeRu(iso: string): string {
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return '—';
   return new Intl.DateTimeFormat('ru-RU', {
     day: '2-digit',
     month: '2-digit',
-    year: 'numeric',
+    year: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
   }).format(new Date(parsed));
 }
 
-/** CSS-модификатор цветового тона для состояния SLA */
-export function slaToneClass(
-  state: SlaHealthState
-): 'danger' | 'warning' | 'success' | 'info' | 'neutral' {
+/** Нативный класс бейджа ByteBurners (`badge-success` / `badge-warning` / `badge-danger` / `badge-info` / `badge`) */
+export function slaBadgeClass(state: SlaHealthState): string {
   switch (state) {
     case 'breached':
     case 'met_late':
-      return 'danger';
+      return 'badge badge-danger';
     case 'at_risk':
-      return 'warning';
+      return 'badge badge-warning';
     case 'within_sla':
     case 'met':
-      return 'success';
+      return 'badge badge-success';
     case 'paused':
-      return 'info';
+      return 'badge badge-info';
     case 'exempt':
-      return 'neutral';
+      return 'badge';
+  }
+}
+
+export function slaProgressClass(state: SlaHealthState): string {
+  switch (state) {
+    case 'breached':
+    case 'met_late':
+      return 'progress-fill danger';
+    case 'at_risk':
+      return 'progress-fill warning';
+    case 'within_sla':
+    case 'met':
+      return 'progress-fill success';
+    case 'paused':
+    case 'exempt':
+      return 'progress-fill';
+  }
+}
+
+export function statusBadgeClass(status: TicketStatus): string {
+  switch (status) {
+    case 'new':
+      return 'badge badge-info';
+    case 'in_progress':
+      return 'badge badge-warning';
+    case 'resolved':
+      return 'badge badge-success';
+    case 'waiting_customer':
+    case 'closed':
+    case 'cancelled':
+      return 'badge';
+  }
+}
+
+export function resourceKindIcon(kind: ResourceKind): IconName {
+  switch (kind) {
+    case 'vm':
+      return 'server';
+    case 'database':
+      return 'database';
+    case 's3':
+      return 'hardDrive';
+    case 'domain':
+      return 'globe';
+    case 'quota':
+      return 'sliders';
+    case 'general':
+      return 'messageSquare';
   }
 }

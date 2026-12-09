@@ -2,19 +2,20 @@ import {
   CATEGORY_META,
   PRIORITY_META,
   formatResourceSummary,
-} from '../domain/metadata';
+} from '../domain/metadata.ts';
 import {
   computeTargetSlaDurationMs,
   formatDurationRu,
-} from '../domain/sla';
+} from '../domain/sla.ts';
 import type {
   FieldValidationError,
   HelpDeskActor,
   HostingResourceRef,
   TicketCategory,
   TicketPriority,
-} from '../types/helpdesk';
-import { escapeHtml } from './dom';
+} from '../types/helpdesk.ts';
+import { escapeHtml } from './dom.ts';
+import { iconSvg } from './icons.ts';
 
 export interface CreateModalDraftState {
   readonly isOpen: boolean;
@@ -49,6 +50,10 @@ function getErr(
   return errors.find((e) => e.field === field)?.message ?? null;
 }
 
+/**
+ * Модальное окно создания обращения на базе нативных классов ByteBurners:
+ * `.modal-overlay` -> `.modal-content` -> `.modal-header` + `.input-group` + `.modal-actions`.
+ */
 export function renderCreateTicketModalHtml(options: {
   readonly draft: CreateModalDraftState;
   readonly resources: readonly HostingResourceRef[];
@@ -75,124 +80,125 @@ export function renderCreateTicketModalHtml(options: {
   const tagsErr = getErr(draft.fieldErrors, 'tags');
 
   return `
-    <div class="hd-modal-backdrop" id="hd-create-backdrop" role="dialog" aria-modal="true" aria-labelledby="hd-create-modal-title">
-      <form class="hd-modal" id="hd-create-form" novalidate>
-        <div class="hd-row-top">
-          <h3 id="hd-create-modal-title" style="margin:0;font-size:1.1rem;color:var(--hd-text-heading);">
-            Новое обращение в техподдержку ByteBurners
-          </h3>
-          <button type="button" class="hd-btn hd-btn--sm" data-hd-action="close-create" ${isSubmitting ? 'disabled' : ''}>✕</button>
+    <div class="modal-overlay" id="hd-create-backdrop" role="dialog" aria-modal="true" aria-labelledby="hd-create-modal-title">
+      <div class="modal-content" style="max-width: 580px;">
+        <div class="modal-header">
+          <h2 id="hd-create-modal-title">Новое обращение в поддержку</h2>
+          <button type="button" class="btn-close" data-hd-action="close-create" ${isSubmitting ? 'disabled' : ''}>
+            ${iconSvg('x', 18)}
+          </button>
         </div>
 
-        <div class="hd-banner" style="background:var(--hd-bg-body);">
-          <span>
-            Автор: <strong>${escapeHtml(actor.username)}</strong> ·
-            Расчётное окно SLA по выбранным параметрам:
-            <strong style="color:var(--hd-accent);font-family:var(--hd-font-mono);">${escapeHtml(formatDurationRu(targetSlaMs))}</strong>
-          </span>
-        </div>
+        <form id="hd-create-form" novalidate>
+          <div style="padding: 20px 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; margin-bottom: 16px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-body); font-size: 0.82rem;">
+              <span class="text-muted">Заявитель: <strong style="color: var(--text-heading);">${escapeHtml(actor.username)}</strong></span>
+              <span class="text-muted">Норматив SLA: <strong style="color: var(--accent-primary); font-family: var(--font-mono);">${escapeHtml(formatDurationRu(targetSlaMs))}</strong></span>
+            </div>
 
-        <div class="hd-form-grid">
-          <div class="hd-form-field">
-            <label class="hd-label" for="hd-create-category">Категория инфраструктуры *</label>
-            <select id="hd-create-category" class="hd-select">
-              ${(Object.keys(CATEGORY_META) as TicketCategory[])
-                .map(
-                  (cat) =>
-                    `<option value="${cat}" ${draft.category === cat ? 'selected' : ''}>${escapeHtml(CATEGORY_META[cat].label)}</option>`
-                )
-                .join('')}
-            </select>
-          </div>
-
-          <div class="hd-form-field">
-            <label class="hd-label" for="hd-create-priority">Приоритет обращения *</label>
-            <select id="hd-create-priority" class="hd-select ${prioErr ? 'hd-select--invalid' : ''}">
-              ${(Object.keys(PRIORITY_META) as TicketPriority[])
-                .map(
-                  (pr) =>
-                    `<option value="${pr}" ${draft.priority === pr ? 'selected' : ''}>${escapeHtml(PRIORITY_META[pr].label)}</option>`
-                )
-                .join('')}
-            </select>
-            ${prioErr ? `<span class="hd-field-error">${escapeHtml(prioErr)}</span>` : ''}
-          </div>
-        </div>
-
-        <div class="hd-form-field">
-          <label class="hd-label" for="hd-create-resource">Затронутый ресурс аккаунта *</label>
-          <select id="hd-create-resource" class="hd-select ${resErr ? 'hd-select--invalid' : ''}">
-            ${resources
-              .map(
-                (res, idx) =>
-                  `<option value="${idx}" ${draft.selectedResourceIndex === idx ? 'selected' : ''}>${escapeHtml(formatResourceSummary(res))}</option>`
-              )
-              .join('')}
-          </select>
-          ${resErr ? `<span class="hd-field-error">${escapeHtml(resErr)}</span>` : ''}
-        </div>
-
-        ${
-          selectedResource.kind === 'quota'
-            ? `
-              <div class="hd-form-field">
-                <label class="hd-label" for="hd-create-quota-delta">Запрашиваемое увеличение квоты *</label>
-                <input
-                  type="text"
-                  id="hd-create-quota-delta"
-                  class="hd-input ${resErr ? 'hd-input--invalid' : ''}"
-                  placeholder="Например: +4 vCPU, +8 ГБ RAM, +50 ГБ LVM"
-                  value="${escapeHtml(draft.customQuotaDelta)}"
-                />
+            <div class="hd-two-cols">
+              <div class="input-group">
+                <label class="input-label" for="hd-create-category">Категория</label>
+                <select id="hd-create-category" class="form-control">
+                  ${(Object.keys(CATEGORY_META) as TicketCategory[])
+                    .map(
+                      (cat) =>
+                        `<option value="${cat}" ${draft.category === cat ? 'selected' : ''}>${escapeHtml(CATEGORY_META[cat].label)}</option>`
+                    )
+                    .join('')}
+                </select>
               </div>
-            `
-            : ''
-        }
 
-        <div class="hd-form-field">
-          <label class="hd-label" for="hd-create-title">Тема обращения (6–120 символов) *</label>
-          <input
-            type="text"
-            id="hd-create-title"
-            class="hd-input ${titleErr ? 'hd-input--invalid' : ''}"
-            placeholder="Кратко укажите проблему или запрос (добавьте [FAIL] для проверки ошибки сети)"
-            value="${escapeHtml(draft.title)}"
-          />
-          ${titleErr ? `<span class="hd-field-error">${escapeHtml(titleErr)}</span>` : ''}
-        </div>
+              <div class="input-group">
+                <label class="input-label" for="hd-create-priority">Приоритет</label>
+                <select id="hd-create-priority" class="form-control ${prioErr ? 'hd-form-control-invalid' : ''}">
+                  ${(Object.keys(PRIORITY_META) as TicketPriority[])
+                    .map(
+                      (pr) =>
+                        `<option value="${pr}" ${draft.priority === pr ? 'selected' : ''}>${escapeHtml(PRIORITY_META[pr].label)}</option>`
+                    )
+                    .join('')}
+                </select>
+                ${prioErr ? `<div class="hd-field-error">${escapeHtml(prioErr)}</div>` : ''}
+              </div>
+            </div>
 
-        <div class="hd-form-field">
-          <label class="hd-label" for="hd-create-desc">Подробное описание (от 15 символов) *</label>
-          <textarea
-            id="hd-create-desc"
-            class="hd-textarea ${descErr ? 'hd-textarea--invalid' : ''}"
-            rows="4"
-            placeholder="Опишите шаги воспроизведения, вывод логов, время возникновения или обоснование квоты..."
-          >${escapeHtml(draft.description)}</textarea>
-          ${descErr ? `<span class="hd-field-error">${escapeHtml(descErr)}</span>` : ''}
-        </div>
+            <div class="input-group">
+              <label class="input-label" for="hd-create-resource">Связанный ресурс</label>
+              <select id="hd-create-resource" class="form-control ${resErr ? 'hd-form-control-invalid' : ''}">
+                ${resources
+                  .map(
+                    (res, idx) =>
+                      `<option value="${idx}" ${draft.selectedResourceIndex === idx ? 'selected' : ''}>${escapeHtml(formatResourceSummary(res))}</option>`
+                  )
+                  .join('')}
+              </select>
+              ${resErr ? `<div class="hd-field-error">${escapeHtml(resErr)}</div>` : ''}
+            </div>
 
-        <div class="hd-form-field">
-          <label class="hd-label" for="hd-create-tags">Теги через запятую (до 6 шт., необязательно)</label>
-          <input
-            type="text"
-            id="hd-create-tags"
-            class="hd-input ${tagsErr ? 'hd-input--invalid' : ''}"
-            placeholder="kubevirt, tls, postgresql, lvm"
-            value="${escapeHtml(draft.tagsRaw)}"
-          />
-          ${tagsErr ? `<span class="hd-field-error">${escapeHtml(tagsErr)}</span>` : ''}
-        </div>
+            ${
+              selectedResource.kind === 'quota'
+                ? `
+                  <div class="input-group">
+                    <label class="input-label" for="hd-create-quota-delta">Запрашиваемое изменение лимитов</label>
+                    <input
+                      type="text"
+                      id="hd-create-quota-delta"
+                      class="form-control ${resErr ? 'hd-form-control-invalid' : ''}"
+                      placeholder="+4 vCPU, +8 ГБ RAM"
+                      value="${escapeHtml(draft.customQuotaDelta)}"
+                    />
+                  </div>
+                `
+                : ''
+            }
 
-        <div class="hd-row-top" style="padding-top:6px;">
-          <button type="button" class="hd-btn" data-hd-action="close-create" ${isSubmitting ? 'disabled' : ''}>
-            Отмена
-          </button>
-          <button type="submit" class="hd-btn hd-btn--primary" ${isSubmitting ? 'disabled' : ''}>
-            ${isSubmitting ? '<span class="hd-spinner"></span> Отправка обращения...' : 'Зарегистрировать обращение'}
-          </button>
-        </div>
-      </form>
+            <div class="input-group">
+              <label class="input-label" for="hd-create-title">Тема обращения</label>
+              <input
+                type="text"
+                id="hd-create-title"
+                class="form-control ${titleErr ? 'hd-form-control-invalid' : ''}"
+                placeholder="Краткая суть проблемы (6–120 символов)"
+                value="${escapeHtml(draft.title)}"
+              />
+              ${titleErr ? `<div class="hd-field-error">${escapeHtml(titleErr)}</div>` : ''}
+            </div>
+
+            <div class="input-group">
+              <label class="input-label" for="hd-create-desc">Описание</label>
+              <textarea
+                id="hd-create-desc"
+                rows="4"
+                class="form-control ${descErr ? 'hd-form-control-invalid' : ''}"
+                placeholder="Симптомы, вывод логов, время возникновения или обоснование запроса"
+              >${escapeHtml(draft.description)}</textarea>
+              ${descErr ? `<div class="hd-field-error">${escapeHtml(descErr)}</div>` : ''}
+            </div>
+
+            <div class="input-group" style="margin-bottom: 0;">
+              <label class="input-label" for="hd-create-tags">Теги через запятую (необязательно)</label>
+              <input
+                type="text"
+                id="hd-create-tags"
+                class="form-control ${tagsErr ? 'hd-form-control-invalid' : ''}"
+                placeholder="kubevirt, lvm, tls"
+                value="${escapeHtml(draft.tagsRaw)}"
+              />
+              ${tagsErr ? `<div class="hd-field-error">${escapeHtml(tagsErr)}</div>` : ''}
+            </div>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" data-hd-action="close-create" ${isSubmitting ? 'disabled' : ''}>
+              Отмена
+            </button>
+            <button type="submit" class="btn btn-primary" ${isSubmitting ? 'disabled' : ''}>
+              ${isSubmitting ? '<span class="spinner"></span> Создание...' : `${iconSvg('plus', 15)} Создать обращение`}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   `;
 }

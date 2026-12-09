@@ -2,44 +2,40 @@ import {
   DEFAULT_FILTER_STATE,
   computeDashboardMetrics,
   queryTickets,
-} from './domain/collections';
-import { normalizeUnknownError } from './services/errors';
-import { HostingApiHelpDeskGateway } from './services/hostingApiGateway';
-import { LocalStorageHelpDeskGateway } from './services/localStorageGateway';
-import { DEMO_ACTORS } from './services/seedData';
+} from './domain/collections.ts';
+import { normalizeUnknownError } from './services/errors.ts';
+import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
+import { LocalStorageHelpDeskGateway } from './services/localStorageGateway.ts';
+import { DEMO_ACTORS } from './services/seedData.ts';
 import type {
   AsyncState,
   HelpDeskActor,
   HelpDeskGateway,
   HostingResourceRef,
-  ResourceKind,
   SupportTicket,
   TicketCategory,
   TicketFilterState,
   TicketPriority,
   TicketSortBy,
   TicketStatus,
-} from './types/helpdesk';
+} from './types/helpdesk.ts';
 import {
   createInitialModalDraft,
   renderCreateTicketModalHtml,
   type CreateModalDraftState,
-} from './ui/createTicketModal';
-import { escapeHtml } from './ui/dom';
-import { hasNonDefaultFilters, renderFilterBarHtml } from './ui/filterBar';
-import { renderKpiCardsHtml } from './ui/kpiCards';
+} from './ui/createTicketModal.ts';
+import { escapeHtml } from './ui/dom.ts';
+import { hasNonDefaultFilters, renderFilterBarHtml } from './ui/filterBar.ts';
+import { iconSvg } from './ui/icons.ts';
+import { renderKpiCardsHtml } from './ui/kpiCards.ts';
 import './ui/styles.css';
 import {
   renderTicketDetailPaneHtml,
   type DetailUiDraftState,
-} from './ui/ticketDetailView';
-import { renderTicketListPaneHtml } from './ui/ticketListView';
+} from './ui/ticketDetailView.ts';
+import { renderTicketListPaneHtml } from './ui/ticketListView.ts';
 
 export interface HelpDeskMountOptions {
-  /**
-   * `standalone` — отдельная страница (Moodle / `npm run dev` / маршрут `/helpdesk/`) с переключателем ролей.
-   * `embedded` — вкладка внутри React-панели ByteBurners Hosting.
-   */
   readonly layout: 'standalone' | 'embedded';
   readonly initialGateway?: HelpDeskGateway;
   readonly initialActor?: HelpDeskActor;
@@ -65,10 +61,6 @@ function createEmptyDetailDraft(): DetailUiDraftState {
   };
 }
 
-/**
- * Монтирует приложение ByteBurners HelpDesk & SLA Center в переданный DOM-контейнер.
- * Не использует внешние UI-фреймворки: вся логика состояния, событий и рендеринга реализована на строгом TypeScript.
- */
 export function mountHelpDesk(
   container: HTMLElement,
   options: HelpDeskMountOptions
@@ -77,7 +69,10 @@ export function mountHelpDesk(
     options.getHostingAuthToken ??
     ((): string | null => {
       try {
-        return window.localStorage.getItem('aegis_token');
+        return (
+          window.localStorage.getItem('aegis_admin_token') ||
+          window.localStorage.getItem('aegis_token')
+        );
       } catch {
         return null;
       }
@@ -119,7 +114,7 @@ export function mountHelpDesk(
   let modalDraft: CreateModalDraftState = createInitialModalDraft();
   let isMutating = false;
   let toastBanner: {
-    readonly tone: 'success' | 'error' | 'warning';
+    readonly tone: 'success' | 'danger' | 'warning';
     readonly text: string;
   } | null = null;
 
@@ -136,7 +131,6 @@ export function mountHelpDesk(
   };
 
   const render = (): void => {
-    // Сохраняем фокус и курсор поисковой строки при перерисовке
     const activeEl = document.activeElement;
     const preserveSearchFocus =
       activeEl instanceof HTMLInputElement && activeEl.id === 'hd-search-input';
@@ -154,89 +148,97 @@ export function mountHelpDesk(
     const currentTheme =
       document.documentElement.getAttribute('data-theme') ?? 'dark';
     const failActive = gateway.isFailureSimulationEnabled();
+    const standaloneHref = options.standaloneUrl ?? '/helpdesk/?source=hosting';
 
-    const standaloneToolbarHtml =
+    // Верхняя шапка только для автономного режима (/helpdesk/ или npm run dev) —
+    // повторяет .top-header основной панели ByteBurners
+    const standaloneTopHeaderHtml =
       options.layout === 'standalone'
         ? `
-          <div class="hd-standalone-bar">
-            <div class="hd-brand">
-              <span class="hd-brand-mark">BB</span>
-              <div>
-                <div class="hd-brand-title">ByteBurners HelpDesk &amp; SLA Center</div>
-                <div class="hd-brand-sub">
-                  TypeScript Strict · Источник: ${gateway.kind === 'local' ? 'localStorage (автономный)' : 'REST API хостинга (/api/helpdesk)'}
+          <header class="top-header">
+            <div class="top-header-inner">
+              <div style="display: flex; align-items: center; gap: 12px;">
+                <span class="logo-icon">${iconSvg('layers', 18)}</span>
+                <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
+                  <span style="font-size: 1.1rem; font-weight: 700; color: var(--text-heading); letter-spacing: -0.3px;">ByteBurners</span>
+                  <span style="font-size: 0.9rem; color: var(--text-secondary); font-weight: 500;">Поддержка и SLA</span>
+                  <span class="badge" style="font-family: var(--font-mono);">
+                    ${gateway.kind === 'local' ? 'localStorage' : '/api/helpdesk'}
+                  </span>
                 </div>
               </div>
+
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                ${
+                  gateway.kind === 'local'
+                    ? `
+                      <select id="hd-actor-switcher" class="form-control" style="width: auto; padding: 6px 32px 6px 10px; font-size: 0.82rem;" aria-label="Активный профиль">
+                        ${DEMO_ACTORS.map(
+                          (a) =>
+                            `<option value="${escapeHtml(a.username)}" ${a.username === actor.username ? 'selected' : ''}>
+                              ${escapeHtml(a.displayName)}
+                             </option>`
+                        ).join('')}
+                      </select>
+                    `
+                    : `<span class="badge badge-info">${iconSvg('user', 12)} ${escapeHtml(actor.username)} (${actor.role === 'admin' ? 'админ' : 'клиент'})</span>`
+                }
+
+                ${
+                  getToken()
+                    ? `
+                      <button type="button" class="btn btn-secondary btn-sm" data-hd-action="toggle-gateway">
+                        ${gateway.kind === 'local' ? 'Подключить API хостинга' : 'Демо localStorage'}
+                      </button>
+                    `
+                    : ''
+                }
+
+                <button
+                  type="button"
+                  class="btn ${failActive ? 'btn-danger' : 'btn-secondary'} btn-sm"
+                  data-hd-action="toggle-failure"
+                  title="Проверка обработки отказа асинхронного запроса"
+                >
+                  ${iconSvg('wifiOff', 13)} ${failActive ? 'Сбой API: вкл' : 'Тест отказа API'}
+                </button>
+
+                ${
+                  gateway.kind === 'local'
+                    ? `
+                      <button type="button" class="btn btn-secondary btn-sm" data-hd-action="reset-demo" ${isMutating ? 'disabled' : ''} title="Восстановить начальный набор данных">
+                        ${iconSvg('rotateCcw', 13)} Сброс
+                      </button>
+                    `
+                    : ''
+                }
+
+                <button type="button" class="header-icon-btn" data-hd-action="toggle-theme" title="Сменить тему оформления">
+                  ${currentTheme === 'dark' ? iconSvg('sun', 16) : iconSvg('moon', 16)}
+                </button>
+              </div>
             </div>
-
-            <div class="hd-lab-controls">
-              ${
-                gateway.kind === 'local'
-                  ? `
-                    <select id="hd-actor-switcher" class="hd-select" style="width:auto;" aria-label="Переключение роли и пользователя">
-                      ${DEMO_ACTORS.map(
-                        (a) =>
-                          `<option value="${escapeHtml(a.username)}" ${a.username === actor.username ? 'selected' : ''}>
-                            ${a.role === 'admin' ? '🛡️ ' : '👤 '}${escapeHtml(a.displayName)}
-                           </option>`
-                      ).join('')}
-                    </select>
-                  `
-                  : `<span class="hd-badge hd-badge--info">${actor.role === 'admin' ? '🛡️ Администратор' : '👤 Клиент'}: ${escapeHtml(actor.username)}</span>`
-              }
-
-              ${
-                getToken()
-                  ? `
-                    <button type="button" class="hd-btn hd-btn--sm" data-hd-action="toggle-gateway">
-                      ${gateway.kind === 'local' ? 'Подключить Live API хостинга' : 'Переключить на localStorage'}
-                    </button>
-                  `
-                  : ''
-              }
-
-              <button
-                type="button"
-                class="hd-btn hd-btn--sm ${failActive ? 'hd-btn--danger-active' : 'hd-btn--danger'}"
-                data-hd-action="toggle-failure"
-                title="Воспроизводимый сценарий отказа асинхронного источника данных"
-              >
-                ⚡ Имитация сбоя API: ${failActive ? 'ВКЛ' : 'ВЫКЛ'}
-              </button>
-
-              ${
-                gateway.kind === 'local'
-                  ? `<button type="button" class="hd-btn hd-btn--sm" data-hd-action="reset-demo" ${isMutating ? 'disabled' : ''}>
-                      Сбросить демо-данные
-                     </button>`
-                  : ''
-              }
-
-              <button type="button" class="hd-btn hd-btn--sm" data-hd-action="toggle-theme" title="Переключить тему">
-                ${currentTheme === 'dark' ? '☀️ Светлая' : '🌙 Тёмная'}
-              </button>
-            </div>
-          </div>
+          </header>
         `
         : '';
 
-    const asyncErrorBannerHtml =
+    const errorAlertHtml =
       listState.status === 'error'
         ? `
-          <div class="hd-banner hd-banner--error" role="alert">
-            <div>
-              <strong>Ошибка асинхронной операции (${escapeHtml(listState.code)}):</strong>
-              ${escapeHtml(listState.message)}
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;">
+          <div class="alert alert-danger" role="alert" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <span style="display: inline-flex; align-items: center; gap: 8px;">
+              ${iconSvg('alertTriangle', 16)}
+              <span>${escapeHtml(listState.message)}</span>
+            </span>
+            <div style="display: flex; gap: 8px;">
               ${
                 failActive
-                  ? `<button type="button" class="hd-btn hd-btn--sm" data-hd-action="disable-failure-and-retry">Отключить сбой и повторить</button>`
+                  ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="disable-failure-and-retry">Отключить тест сбоя и повторить</button>`
                   : ''
               }
               ${
                 listState.retryable
-                  ? `<button type="button" class="hd-btn hd-btn--sm" data-hd-action="refresh">Повторить запрос</button>`
+                  ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="refresh">${iconSvg('refresh', 13)} Повторить</button>`
                   : ''
               }
             </div>
@@ -244,69 +246,52 @@ export function mountHelpDesk(
         `
         : '';
 
-    const toastHtml = toastBanner
+    const toastAlertHtml = toastBanner
       ? `
-        <div class="hd-banner hd-banner--${toastBanner.tone}" role="status">
+        <div class="alert alert-${toastBanner.tone}" role="status" style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
           <span>${escapeHtml(toastBanner.text)}</span>
-          <button type="button" class="hd-btn hd-btn--sm" data-hd-action="dismiss-toast">Скрыть</button>
+          <button type="button" class="btn-close" style="width: 26px; height: 26px;" data-hd-action="dismiss-toast">
+            ${iconSvg('x', 14)}
+          </button>
         </div>
       `
       : '';
 
-    const standaloneHref =
-      options.standaloneUrl ?? '/helpdesk/?source=hosting';
-
-    container.innerHTML = `
-      <div class="hd-shell ${options.layout === 'standalone' ? 'hd-shell--standalone' : ''}">
-        ${standaloneToolbarHtml}
-
-        <div class="hd-header">
+    const panelBodyHtml = `
+      <div class="panel-container">
+        <div class="panel-header">
           <div>
-            <h2 class="hd-title">
-              Центр техподдержки и SLA (HelpDesk)
-              <span class="hd-badge hd-badge--${actor.role === 'admin' ? 'warning' : 'info'}">
-                ${actor.role === 'admin' ? 'Режим инженера (все обращения)' : `Мои обращения (${escapeHtml(actor.username)})`}
-              </span>
-            </h2>
-            <p class="hd-subtitle">
-              Регистрация обращений по ресурсам хостинга, контроль переходов статусов и автоматический расчёт SLA с паузой на ожидании клиента.
+            <p class="panel-subtitle">
+              Обращения по виртуальным машинам, базам данных, хранилищам и доменам с контролем сроков SLA
             </p>
           </div>
 
-          <div class="hd-header-actions">
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <button type="button" class="btn btn-secondary" data-hd-action="refresh" ${listState.status === 'loading' ? 'disabled' : ''}>
+              ${iconSvg('refresh', 15)} Обновить
+            </button>
             ${
               options.layout === 'embedded'
                 ? `
-                  <button
-                    type="button"
-                    class="hd-btn hd-btn--sm ${failActive ? 'hd-btn--danger-active' : ''}"
-                    data-hd-action="toggle-failure"
-                    title="Проверочный переключатель отказа асинхронного запроса"
-                  >
-                    ⚡ Тест сбоя API: ${failActive ? 'ВКЛ' : 'ВЫКЛ'}
-                  </button>
-                  <a href="${escapeHtml(standaloneHref)}" target="_blank" rel="noopener noreferrer" class="hd-btn hd-btn--sm">
-                    Автономная TS-панель ↗
+                  <a href="${escapeHtml(standaloneHref)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+                    ${iconSvg('externalLink', 15)} Отдельная панель
                   </a>
                 `
                 : ''
             }
-            <button type="button" class="hd-btn" data-hd-action="refresh" ${listState.status === 'loading' ? 'disabled' : ''}>
-              ${listState.status === 'loading' ? '<span class="hd-spinner"></span> Обновление...' : '↻ Обновить'}
-            </button>
-            <button type="button" class="hd-btn hd-btn--primary" data-hd-action="open-create">
-              + Новое обращение
+            <button type="button" class="btn btn-primary" data-hd-action="open-create">
+              ${iconSvg('plus', 16)} Новое обращение
             </button>
           </div>
         </div>
 
-        ${asyncErrorBannerHtml}
-        ${toastHtml}
+        ${errorAlertHtml}
+        ${toastAlertHtml}
 
         ${renderKpiCardsHtml(metrics, filters, actor.role)}
         ${renderFilterBarHtml(filters)}
 
-        <div class="hd-workspace">
+        <div class="hd-grid">
           ${renderTicketListPaneHtml({
             tickets: visibleTickets,
             totalScopedCount: ticketsCache.length,
@@ -335,8 +320,14 @@ export function mountHelpDesk(
       </div>
     `;
 
+    container.innerHTML =
+      options.layout === 'standalone'
+        ? `${standaloneTopHeaderHtml}<main class="content-container">${panelBodyHtml}</main>`
+        : panelBodyHtml;
+
     if (preserveSearchFocus) {
-      const nextSearch = container.querySelector<HTMLInputElement>('#hd-search-input');
+      const nextSearch =
+        container.querySelector<HTMLInputElement>('#hd-search-input');
       if (nextSearch) {
         nextSearch.focus();
         if (searchSelStart !== null && searchSelEnd !== null) {
@@ -381,12 +372,10 @@ export function mountHelpDesk(
     listState = { status: 'success', data: ticketsCache };
   };
 
-  // Единое делегирование кликов
   const onClick = (event: MouseEvent): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
 
-    // Клик по фону модального окна закрывает его
     if (target.id === 'hd-create-backdrop' && !isMutating) {
       modalDraft = { ...modalDraft, isOpen: false };
       render();
@@ -404,17 +393,47 @@ export function mountHelpDesk(
       return;
     }
 
+    const chipBtn = target.closest<HTMLElement>('[data-hd-chip]');
+    if (chipBtn) {
+      const key = chipBtn.getAttribute('data-hd-chip');
+      if (key === 'all') {
+        filters = { ...filters, status: 'all', slaFilter: 'all' };
+      } else if (key === 'sla_breached') {
+        filters = {
+          ...filters,
+          status: 'all',
+          slaFilter: filters.slaFilter === 'breached' ? 'all' : 'breached',
+        };
+      } else if (key === 'sla_at_risk') {
+        filters = {
+          ...filters,
+          status: 'all',
+          slaFilter: filters.slaFilter === 'at_risk' ? 'all' : 'at_risk',
+        };
+      } else if (key) {
+        filters = {
+          ...filters,
+          slaFilter: 'all',
+          status: key as TicketStatus | 'active_only',
+        };
+      }
+      render();
+      return;
+    }
+
     const quickFilterBtn = target.closest<HTMLElement>('[data-hd-quick-filter]');
     if (quickFilterBtn) {
       const qf = quickFilterBtn.getAttribute('data-hd-quick-filter');
       if (qf === 'active') {
         filters = {
           ...filters,
+          slaFilter: 'all',
           status: filters.status === 'active_only' ? 'all' : 'active_only',
         };
-      } else if (qf === 'breached' || qf === 'at_risk' || qf === 'paused') {
+      } else if (qf === 'breached' || qf === 'paused') {
         filters = {
           ...filters,
+          status: 'all',
           slaFilter: filters.slaFilter === qf ? 'all' : qf,
         };
       }
@@ -431,7 +450,6 @@ export function mountHelpDesk(
         ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
       if (!nextStatus || !currentTicket) return;
 
-      // Переходы, требующие ввода резолюции, причины возврата или оценки, раскрывают встроенную форму
       if (
         nextStatus === 'resolved' ||
         nextStatus === 'closed' ||
@@ -448,7 +466,6 @@ export function mountHelpDesk(
         return;
       }
 
-      // Прямой переход (взять в работу, ожидание клиента, отмена)
       void (async (): Promise<void> => {
         isMutating = true;
         toastBanner = null;
@@ -462,11 +479,13 @@ export function mountHelpDesk(
           detailDraft = createEmptyDetailDraft();
           toastBanner = {
             tone: 'success',
-            text: `Статус обращения #${updated.code} обновлён.`,
+            text: `Статус обращения ${updated.code} изменён.`,
           };
         } catch (err: unknown) {
-          const norm = normalizeUnknownError(err);
-          toastBanner = { tone: 'error', text: norm.message };
+          toastBanner = {
+            tone: 'danger',
+            text: normalizeUnknownError(err).message,
+          };
         } finally {
           isMutating = false;
           render();
@@ -481,10 +500,7 @@ export function mountHelpDesk(
 
     switch (action) {
       case 'open-create':
-        modalDraft = {
-          ...createInitialModalDraft(),
-          isOpen: true,
-        };
+        modalDraft = { ...createInitialModalDraft(), isOpen: true };
         render();
         break;
       case 'close-create':
@@ -516,11 +532,11 @@ export function mountHelpDesk(
         toastBanner = nextVal
           ? {
               tone: 'warning',
-              text: 'Режим имитации сетевого отказа ВКЛЮЧЁН: следующая асинхронная операция завершится ошибкой HTTP 503.',
+              text: 'Включена имитация сетевого отказа: следующий запрос вернёт ошибку HTTP 503.',
             }
           : {
               tone: 'success',
-              text: 'Режим имитации сетевого отказа отключён.',
+              text: 'Имитация сетевого отказа отключена.',
             };
         render();
         break;
@@ -535,13 +551,19 @@ export function mountHelpDesk(
           document.documentElement.getAttribute('data-theme') ?? 'dark';
         const next = cur === 'dark' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', next);
+        try {
+          window.localStorage.setItem('aegis_theme', next);
+        } catch {
+          // ignore
+        }
         render();
         break;
       }
       case 'toggle-gateway': {
         if (gateway.kind === 'local') {
           gateway = apiGateway;
-          const savedUser = window.localStorage.getItem('aegis_username') || 'admin';
+          const savedUser =
+            window.localStorage.getItem('aegis_username') || 'admin';
           const savedRole =
             window.localStorage.getItem('aegis_role') === 'admin'
               ? 'admin'
@@ -571,11 +593,11 @@ export function mountHelpDesk(
             listState = { status: 'success', data: ticketsCache };
             toastBanner = {
               tone: 'success',
-              text: 'Демо-данные в localStorage восстановлены к исходному состоянию.',
+              text: 'Начальный набор данных в localStorage восстановлен.',
             };
           } catch (err: unknown) {
             toastBanner = {
-              tone: 'error',
+              tone: 'danger',
               text: normalizeUnknownError(err).message,
             };
           } finally {
@@ -609,11 +631,11 @@ export function mountHelpDesk(
             replaceUpdatedTicket(updated);
             toastBanner = {
               tone: 'success',
-              text: `Триаж обращения #${updated.code} сохранён (целевое окно SLA пересчитано).`,
+              text: `Параметры обращения ${updated.code} сохранены.`,
             };
           } catch (err: unknown) {
             toastBanner = {
-              tone: 'error',
+              tone: 'danger',
               text: normalizeUnknownError(err).message,
             };
           } finally {
@@ -626,7 +648,6 @@ export function mountHelpDesk(
     }
   };
 
-  // Обработка ввода и переключения селектов
   const onInputOrChange = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
@@ -651,37 +672,15 @@ export function mountHelpDesk(
     const filterAttr = target.getAttribute('data-hd-filter');
     if (filterAttr && target instanceof HTMLSelectElement) {
       const val = target.value;
-      switch (filterAttr) {
-        case 'status':
-          filters = {
-            ...filters,
-            status: val as TicketStatus | 'all' | 'active_only',
-          };
-          break;
-        case 'priority':
-          filters = { ...filters, priority: val as TicketPriority | 'all' };
-          break;
-        case 'category':
-          filters = { ...filters, category: val as TicketCategory | 'all' };
-          break;
-        case 'resourceKind':
-          filters = { ...filters, resourceKind: val as ResourceKind | 'all' };
-          break;
-        case 'slaFilter':
-          filters = {
-            ...filters,
-            slaFilter: val as TicketFilterState['slaFilter'],
-          };
-          break;
-        case 'sortBy':
-          filters = { ...filters, sortBy: val as TicketSortBy };
-          break;
+      if (filterAttr === 'category') {
+        filters = { ...filters, category: val as TicketCategory | 'all' };
+      } else if (filterAttr === 'sortBy') {
+        filters = { ...filters, sortBy: val as TicketSortBy };
       }
       render();
       return;
     }
 
-    // Поля деталей обращения (без полного ререндера на каждый символ в textarea)
     if (
       target instanceof HTMLTextAreaElement &&
       target.id === 'hd-reply-textarea'
@@ -719,20 +718,13 @@ export function mountHelpDesk(
       return;
     }
 
-    // Поля модального окна создания тикета
     if (target instanceof HTMLSelectElement && target.id === 'hd-create-category') {
-      modalDraft = {
-        ...modalDraft,
-        category: target.value as TicketCategory,
-      };
+      modalDraft = { ...modalDraft, category: target.value as TicketCategory };
       render();
       return;
     }
     if (target instanceof HTMLSelectElement && target.id === 'hd-create-priority') {
-      modalDraft = {
-        ...modalDraft,
-        priority: target.value as TicketPriority,
-      };
+      modalDraft = { ...modalDraft, priority: target.value as TicketPriority };
       render();
       return;
     }
@@ -762,7 +754,6 @@ export function mountHelpDesk(
     }
   };
 
-  // Отправка форм (создание обращения, ответ в диалоге, подтверждение перехода FSM)
   const onSubmit = (event: SubmitEvent): void => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
@@ -779,10 +770,7 @@ export function mountHelpDesk(
 
       const effectiveResource: HostingResourceRef =
         baseRes.kind === 'quota'
-          ? {
-              ...baseRes,
-              requestedDelta: modalDraft.customQuotaDelta.trim(),
-            }
+          ? { ...baseRes, requestedDelta: modalDraft.customQuotaDelta.trim() }
           : baseRes;
 
       void (async (): Promise<void> => {
@@ -805,14 +793,14 @@ export function mountHelpDesk(
           detailDraft = createEmptyDetailDraft();
           toastBanner = {
             tone: 'success',
-            text: `Обращение #${created.code} успешно зарегистрировано и поставлено на контроль SLA.`,
+            text: `Обращение ${created.code} создано.`,
           };
         } catch (err: unknown) {
           const norm = normalizeUnknownError(err);
           if (norm.fieldErrors.length > 0) {
             modalDraft = { ...modalDraft, fieldErrors: norm.fieldErrors };
           } else {
-            toastBanner = { tone: 'error', text: norm.message };
+            toastBanner = { tone: 'danger', text: norm.message };
           }
         } finally {
           isMutating = false;
@@ -849,15 +837,15 @@ export function mountHelpDesk(
           toastBanner = {
             tone: 'success',
             text: wasWaiting
-              ? `Ответ отправлен — обращение #${updated.code} автоматически возвращено в работу, таймер SLA возобновлён.`
-              : `Сообщение добавлено в обращение #${updated.code}.`,
+              ? `Ответ отправлен — обращение ${updated.code} возвращено в работу.`
+              : `Сообщение добавлено в ${updated.code}.`,
           };
         } catch (err: unknown) {
           const norm = normalizeUnknownError(err);
           if (norm.fieldErrors.length > 0) {
             detailDraft = { ...detailDraft, fieldErrors: norm.fieldErrors };
           } else {
-            toastBanner = { tone: 'error', text: norm.message };
+            toastBanner = { tone: 'danger', text: norm.message };
           }
         } finally {
           isMutating = false;
@@ -893,14 +881,14 @@ export function mountHelpDesk(
           detailDraft = createEmptyDetailDraft();
           toastBanner = {
             tone: 'success',
-            text: `Обращение #${updated.code} переведено в статус «${updated.status}».`,
+            text: `Статус обращения ${updated.code} обновлён.`,
           };
         } catch (err: unknown) {
           const norm = normalizeUnknownError(err);
           if (norm.fieldErrors.length > 0) {
             detailDraft = { ...detailDraft, fieldErrors: norm.fieldErrors };
           } else {
-            toastBanner = { tone: 'error', text: norm.message };
+            toastBanner = { tone: 'danger', text: norm.message };
           }
         } finally {
           isMutating = false;
@@ -915,7 +903,6 @@ export function mountHelpDesk(
   container.addEventListener('change', onInputOrChange);
   container.addEventListener('submit', onSubmit);
 
-  // Живое обновление таймеров SLA каждые 30 секунд (если пользователь не печатает в форме)
   const slaTickerId = window.setInterval(() => {
     const active = document.activeElement;
     const isTyping =

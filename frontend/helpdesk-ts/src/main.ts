@@ -1,8 +1,8 @@
-import { HostingApiHelpDeskGateway } from './services/hostingApiGateway';
-import { LocalStorageHelpDeskGateway } from './services/localStorageGateway';
-import { DEMO_ACTORS } from './services/seedData';
-import type { HelpDeskActor, HelpDeskGateway } from './types/helpdesk';
-import { mountHelpDesk } from './mount';
+import { mountHelpDesk } from './mount.ts';
+import { HostingApiHelpDeskGateway } from './services/hostingApiGateway.ts';
+import { LocalStorageHelpDeskGateway } from './services/localStorageGateway.ts';
+import { DEMO_ACTORS } from './services/seedData.ts';
+import type { HelpDeskActor, HelpDeskGateway } from './types/helpdesk.ts';
 
 const root = document.getElementById('helpdesk-app');
 
@@ -10,15 +10,25 @@ if (!root) {
   throw new Error('Не найден корневой контейнер #helpdesk-app в index.html.');
 }
 
-// Синхронизируем тему с основной панелью ByteBurners, если она сохранена в браузере
 try {
   const savedTheme = window.localStorage.getItem('aegis_theme');
   if (savedTheme === 'light' || savedTheme === 'dark') {
     document.documentElement.setAttribute('data-theme', savedTheme);
   }
 } catch {
-  // Игнорируем ограничения доступа к localStorage
+  // ignore
 }
+
+const getSavedHostingToken = (): string | null => {
+  try {
+    return (
+      window.localStorage.getItem('aegis_admin_token') ||
+      window.localStorage.getItem('aegis_token')
+    );
+  } catch {
+    return null;
+  }
+};
 
 const params = new URLSearchParams(window.location.search);
 const simulateErrorFromUrl = params.get('simulateError') === '1';
@@ -34,13 +44,11 @@ let initialActor: HelpDeskActor =
     role: 'student',
   };
 
-// Если автономная панель открыта по ссылке из боевого хостинга (/helpdesk/?source=hosting)
-// и у пользователя есть активный JWT-токен, сразу подключаемся к реальному /api/helpdesk
 try {
-  const token = window.localStorage.getItem('aegis_token');
+  const token = getSavedHostingToken();
   if (sourceFromUrl === 'hosting' && token) {
     initialGateway = new HostingApiHelpDeskGateway({
-      getAuthToken: () => window.localStorage.getItem('aegis_token'),
+      getAuthToken: getSavedHostingToken,
       initialSimulateFailure: simulateErrorFromUrl,
     });
     const username = window.localStorage.getItem('aegis_username') || 'admin';
@@ -55,12 +63,13 @@ try {
     };
   }
 } catch {
-  // Остаёмся на автономном localStorage
+  // remain on localStorage
 }
 
 mountHelpDesk(root, {
   layout: 'standalone',
   initialGateway,
   initialActor,
+  getHostingAuthToken: getSavedHostingToken,
   initialSimulateFailure: simulateErrorFromUrl,
 });

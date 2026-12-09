@@ -1,10 +1,15 @@
-import { formatDurationRu } from '../domain/sla';
+import { formatDurationRu } from '../domain/sla.ts';
 import type {
   HelpDeskDashboardMetrics,
   TicketFilterState,
   UserRole,
-} from '../types/helpdesk';
+} from '../types/helpdesk.ts';
+import { iconSvg } from './icons.ts';
 
+/**
+ * Четыре сводные плитки в точном стиле AuditPanel / HostStats хостинга ByteBurners:
+ * `.grid-cols-4` -> `.glass-card` + `.connect-tile-icon` (44x44) + крупное число + `.text-muted`.
+ */
 export function renderKpiCardsHtml(
   metrics: HelpDeskDashboardMetrics,
   filters: TicketFilterState,
@@ -14,72 +19,118 @@ export function renderKpiCardsHtml(
     metrics.slaCompliancePercent !== null
       ? `${metrics.slaCompliancePercent}%`
       : '—';
-  const complianceClass =
-    metrics.slaCompliancePercent === null
-      ? ''
-      : metrics.slaCompliancePercent >= 85
-        ? 'hd-kpi-value--success'
-        : metrics.slaCompliancePercent >= 65
-          ? 'hd-kpi-value--warning'
-          : 'hd-kpi-value--danger';
 
   const mttrText =
     metrics.avgResolutionMinutes !== null
       ? formatDurationRu(metrics.avgResolutionMinutes * 60_000)
-      : '—';
+      : 'нет данных';
 
-  const isActiveOnly = filters.status === 'active_only';
-  const isBreachedFilter = filters.slaFilter === 'breached';
-  const isAtRiskFilter = filters.slaFilter === 'at_risk';
-  const isPausedFilter = filters.slaFilter === 'paused';
+  const activeOutline =
+    filters.status === 'active_only'
+      ? 'border-color: var(--accent-primary);'
+      : '';
+  const breachedOutline =
+    filters.slaFilter === 'breached'
+      ? 'border-color: var(--status-danger);'
+      : '';
+  const pausedOutline =
+    filters.slaFilter === 'paused'
+      ? 'border-color: var(--accent-primary);'
+      : '';
 
   return `
-    <section class="hd-kpi-grid" aria-label="Сводные показатели HelpDesk и SLA">
-      <button
-        type="button"
-        class="hd-kpi-card hd-kpi-card--interactive ${isActiveOnly ? 'hd-kpi-card--active' : ''}"
+    <div class="grid-cols-4" style="margin-bottom: 20px;">
+      <div
+        class="glass-card interactive"
+        role="button"
+        tabindex="0"
         data-hd-quick-filter="active"
+        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px; cursor: pointer; ${activeOutline}"
       >
-        <span class="hd-kpi-label">${role === 'admin' ? 'Активная очередь' : 'Мои открытые тикеты'}</span>
-        <span class="hd-kpi-value">${metrics.openCount}</span>
-        <span class="hd-kpi-foot">Всего доступно: ${metrics.totalVisible} · Решено: ${metrics.resolvedOrClosedCount}</span>
-      </button>
-
-      <button
-        type="button"
-        class="hd-kpi-card hd-kpi-card--interactive ${isBreachedFilter ? 'hd-kpi-card--active' : ''}"
-        data-hd-quick-filter="breached"
-      >
-        <span class="hd-kpi-label">Нарушение SLA</span>
-        <span class="hd-kpi-value ${metrics.breachedCount > 0 ? 'hd-kpi-value--danger' : ''}">${metrics.breachedCount}</span>
-        <span class="hd-kpi-foot">Клик для фильтра просроченных</span>
-      </button>
-
-      <button
-        type="button"
-        class="hd-kpi-card hd-kpi-card--interactive ${isAtRiskFilter ? 'hd-kpi-card--active' : ''}"
-        data-hd-quick-filter="at_risk"
-      >
-        <span class="hd-kpi-label">Риск срыва (&lt; 25% окна)</span>
-        <span class="hd-kpi-value ${metrics.atRiskCount > 0 ? 'hd-kpi-value--warning' : ''}">${metrics.atRiskCount}</span>
-        <span class="hd-kpi-foot">Требуют приоритетной реакции</span>
-      </button>
-
-      <button
-        type="button"
-        class="hd-kpi-card hd-kpi-card--interactive ${isPausedFilter ? 'hd-kpi-card--active' : ''}"
-        data-hd-quick-filter="paused"
-      >
-        <span class="hd-kpi-label">Ожидают клиента (Пауза SLA)</span>
-        <span class="hd-kpi-value">${metrics.waitingCustomerCount}</span>
-        <span class="hd-kpi-foot">Таймер SLA заморожен до ответа</span>
-      </button>
-
-      <div class="hd-kpi-card">
-        <span class="hd-kpi-label">Соблюдение SLA / MTTR</span>
-        <span class="hd-kpi-value ${complianceClass}">${complianceText}</span>
-        <span class="hd-kpi-foot">Среднее активное решение: ${mttrText}</span>
+        <div class="connect-tile-icon" style="width: 44px; height: 44px; margin: 0;">
+          ${iconSvg('messageSquare', 20)}
+        </div>
+        <div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: var(--text-heading); line-height: 1.1;">
+            ${metrics.openCount}
+          </div>
+          <div class="text-muted" style="font-size: 0.8rem;">
+            ${role === 'admin' ? 'Открыто в очереди' : 'Мои открытые'} · всего ${metrics.totalVisible}
+          </div>
+        </div>
       </div>
-    </section>
+
+      <div
+        class="glass-card interactive"
+        role="button"
+        tabindex="0"
+        data-hd-quick-filter="breached"
+        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px; cursor: pointer; ${breachedOutline}"
+      >
+        <div
+          class="connect-tile-icon"
+          style="width: 44px; height: 44px; margin: 0; ${
+            metrics.breachedCount > 0
+              ? 'background: var(--status-danger-bg); color: var(--status-danger);'
+              : 'background: var(--bg-surface-hover); color: var(--text-secondary);'
+          }"
+        >
+          ${iconSvg('alertTriangle', 20)}
+        </div>
+        <div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: ${
+            metrics.breachedCount > 0 ? 'var(--status-danger)' : 'var(--text-heading)'
+          }; line-height: 1.1;">
+            ${metrics.breachedCount}
+          </div>
+          <div class="text-muted" style="font-size: 0.8rem;">
+            Нарушен SLA · риск срыва: ${metrics.atRiskCount}
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="glass-card interactive"
+        role="button"
+        tabindex="0"
+        data-hd-quick-filter="paused"
+        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px; cursor: pointer; ${pausedOutline}"
+      >
+        <div
+          class="connect-tile-icon"
+          style="width: 44px; height: 44px; margin: 0; background: var(--bg-surface-hover); color: var(--text-primary);"
+        >
+          ${iconSvg('pauseCircle', 20)}
+        </div>
+        <div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: var(--text-heading); line-height: 1.1;">
+            ${metrics.waitingCustomerCount}
+          </div>
+          <div class="text-muted" style="font-size: 0.8rem;">
+            Ожидают клиента (пауза SLA)
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="glass-card"
+        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px;"
+      >
+        <div
+          class="connect-tile-icon"
+          style="width: 44px; height: 44px; margin: 0; background: var(--status-success-bg); color: var(--status-success);"
+        >
+          ${iconSvg('checkCircle', 20)}
+        </div>
+        <div>
+          <div style="font-size: 1.5rem; font-weight: 800; color: var(--text-heading); line-height: 1.1;">
+            ${complianceText}
+          </div>
+          <div class="text-muted" style="font-size: 0.8rem;">
+            В рамках SLA · среднее ${mttrText}
+          </div>
+        </div>
+      </div>
+    </div>
   `;
 }

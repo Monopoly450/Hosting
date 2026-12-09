@@ -3,21 +3,29 @@ import {
   PRIORITY_META,
   STATUS_META,
   formatResourceSummary,
-} from '../domain/metadata';
-import { evaluateTicketSla, formatDurationRu } from '../domain/sla';
+} from '../domain/metadata.ts';
+import { evaluateTicketSla, formatDurationRu } from '../domain/sla.ts';
 import {
   MIN_RESOLUTION_LENGTH,
   getAvailableTransitions,
   type TransitionRule,
-} from '../domain/stateMachine';
+} from '../domain/stateMachine.ts';
 import type {
   FieldValidationError,
   HelpDeskActor,
   SupportTicket,
   TicketPriority,
   TicketStatus,
-} from '../types/helpdesk';
-import { escapeHtml, formatDateTimeRu, slaToneClass } from './dom';
+} from '../types/helpdesk.ts';
+import {
+  escapeHtml,
+  formatDateTimeRu,
+  resourceKindIcon,
+  slaBadgeClass,
+  slaProgressClass,
+  statusBadgeClass,
+} from './dom.ts';
+import { iconSvg } from './icons.ts';
 
 export interface DetailUiDraftState {
   readonly pendingTransitionTo: TicketStatus | null;
@@ -44,28 +52,28 @@ function renderPendingTransitionForm(
   const resolutionErr = findFieldError(draft.fieldErrors, 'resolutionSummary');
   const commentErr = findFieldError(draft.fieldErrors, 'messageBody');
   const statusErr = findFieldError(draft.fieldErrors, 'status');
-
   const isClosing = rule.to === 'closed';
 
   return `
-    <form class="hd-transition-form" id="hd-transition-form">
-      <div style="font-size:0.82rem;font-weight:700;color:var(--hd-text-heading);">
-        Подтверждение перехода: «${escapeHtml(STATUS_META[rule.from].label)}» → «${escapeHtml(STATUS_META[rule.to].label)}»
+    <form id="hd-transition-form" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+      <div style="font-size: 0.84rem; font-weight: 700; color: var(--text-heading); margin-bottom: 10px;">
+        Перевод статуса: ${escapeHtml(STATUS_META[rule.from].label)} → ${escapeHtml(STATUS_META[rule.to].label)}
       </div>
 
       ${
         rule.requiresResolution
           ? `
-            <div class="hd-form-field">
-              <label class="hd-label" for="hd-resolution-input">
-                Итоговое решение инженера (обязательно, не менее ${MIN_RESOLUTION_LENGTH} символов) *
+            <div class="input-group" style="margin-bottom: 12px;">
+              <label class="input-label" for="hd-resolution-input">
+                Описание решения инженера (не менее ${MIN_RESOLUTION_LENGTH} символов)
               </label>
               <textarea
                 id="hd-resolution-input"
-                class="hd-textarea ${resolutionErr ? 'hd-textarea--invalid' : ''}"
-                placeholder="Опишите выполненные действия и результат проверки..."
+                rows="3"
+                class="form-control ${resolutionErr ? 'hd-form-control-invalid' : ''}"
+                placeholder="Укажите причину неисправности и выполненные действия"
               >${escapeHtml(draft.resolutionDraft)}</textarea>
-              ${resolutionErr ? `<span class="hd-field-error">${escapeHtml(resolutionErr)}</span>` : ''}
+              ${resolutionErr ? `<div class="hd-field-error">${escapeHtml(resolutionErr)}</div>` : ''}
             </div>
           `
           : ''
@@ -74,13 +82,13 @@ function renderPendingTransitionForm(
       ${
         isClosing
           ? `
-            <div class="hd-form-field">
-              <label class="hd-label" for="hd-rating-select">Оценка работы техподдержки (1–5)</label>
-              <select id="hd-rating-select" class="hd-select" style="max-width:220px;">
+            <div class="input-group" style="margin-bottom: 12px; max-width: 240px;">
+              <label class="input-label" for="hd-rating-select">Оценка решения</label>
+              <select id="hd-rating-select" class="form-control">
                 ${[5, 4, 3, 2, 1]
                   .map(
                     (n) =>
-                      `<option value="${n}" ${draft.ratingDraft === n ? 'selected' : ''}>${'★'.repeat(n)} (${n}/5)</option>`
+                      `<option value="${n}" ${draft.ratingDraft === n ? 'selected' : ''}>${n} из 5</option>`
                   )
                   .join('')}
               </select>
@@ -89,26 +97,26 @@ function renderPendingTransitionForm(
           : ''
       }
 
-      <div class="hd-form-field">
-        <label class="hd-label" for="hd-transition-comment">
-          ${rule.requiresCommentOnReopen ? 'Причина возврата обращения в работу (минимум 8 символов) *' : 'Комментарий к смене статуса (необязательно)'}
+      <div class="input-group" style="margin-bottom: 12px;">
+        <label class="input-label" for="hd-transition-comment">
+          ${rule.requiresCommentOnReopen ? 'Причина возврата обращения в работу (минимум 8 символов)' : 'Комментарий к переходу (необязательно)'}
         </label>
         <input
           type="text"
           id="hd-transition-comment"
-          class="hd-input ${commentErr ? 'hd-input--invalid' : ''}"
-          placeholder="${rule.requiresCommentOnReopen ? 'Уточните, что именно продолжает работать некорректно...' : 'Краткое примечание в историю...'}"
+          class="form-control ${commentErr ? 'hd-form-control-invalid' : ''}"
+          placeholder="${rule.requiresCommentOnReopen ? 'Уточните, что именно продолжает работать некорректно' : 'Примечание для журнала переходов'}"
           value="${escapeHtml(draft.transitionCommentDraft)}"
         />
-        ${commentErr ? `<span class="hd-field-error">${escapeHtml(commentErr)}</span>` : ''}
-        ${statusErr ? `<span class="hd-field-error">${escapeHtml(statusErr)}</span>` : ''}
+        ${commentErr ? `<div class="hd-field-error">${escapeHtml(commentErr)}</div>` : ''}
+        ${statusErr ? `<div class="hd-field-error">${escapeHtml(statusErr)}</div>` : ''}
       </div>
 
-      <div class="hd-actions-row">
-        <button type="submit" class="hd-btn hd-btn--primary hd-btn--sm" ${isBusy ? 'disabled' : ''}>
-          ${isBusy ? '<span class="hd-spinner"></span> Сохранение...' : escapeHtml(rule.actionLabel)}
+      <div style="display: flex; gap: 8px; align-items: center;">
+        <button type="submit" class="btn btn-primary btn-sm" ${isBusy ? 'disabled' : ''}>
+          ${isBusy ? '<span class="spinner"></span> Сохранение...' : escapeHtml(rule.actionLabel)}
         </button>
-        <button type="button" class="hd-btn hd-btn--sm" data-hd-action="cancel-transition" ${isBusy ? 'disabled' : ''}>
+        <button type="button" class="btn btn-secondary btn-sm" data-hd-action="cancel-transition" ${isBusy ? 'disabled' : ''}>
           Отмена
         </button>
       </div>
@@ -127,12 +135,13 @@ export function renderTicketDetailPaneHtml(options: {
 
   if (!ticket) {
     return `
-      <section class="hd-detail-pane">
-        <div class="hd-empty">
-          <strong>Выберите обращение из списка слева</strong>
-          <span>Здесь отобразятся параметры ресурса хостинга, таймер SLA, допустимые переходы статусов и история диалога.</span>
+      <div class="glass-card" style="text-align: center; padding: 54px 20px;">
+        <div style="color: var(--text-muted); margin-bottom: 12px; display: flex; justify-content: center;">
+          ${iconSvg('messageSquare', 42)}
         </div>
-      </section>
+        <h3 class="section-title" style="justify-content: center;">Обращение не выбрано</h3>
+        <p class="text-muted">Выберите обращение в списке слева или создайте новое.</p>
+      </div>
     `;
   }
 
@@ -140,8 +149,7 @@ export function renderTicketDetailPaneHtml(options: {
   const prioMeta = PRIORITY_META[ticket.priority];
   const catMeta = CATEGORY_META[ticket.category];
   const sla = evaluateTicketSla(ticket, nowMs);
-  const slaTone = slaToneClass(sla.state);
-  const fillWidth = Math.min(100, Math.max(4, sla.usedPercent));
+  const fillWidth = Math.min(100, Math.max(3, sla.usedPercent));
 
   const availableTransitions = getAvailableTransitions(ticket, actor);
   const activeRule = draft.pendingTransitionTo
@@ -152,246 +160,259 @@ export function renderTicketDetailPaneHtml(options: {
     ? findFieldError(draft.fieldErrors, 'messageBody')
     : null;
 
+  const prioBadgeCls =
+    prioMeta.tone === 'danger'
+      ? 'badge badge-danger'
+      : prioMeta.tone === 'warning'
+        ? 'badge badge-warning'
+        : prioMeta.tone === 'info'
+          ? 'badge badge-info'
+          : 'badge';
+
   return `
-    <section class="hd-detail-pane" aria-label="Карточка обращения #${escapeHtml(ticket.code)}">
-      <header class="hd-detail-head">
-        <div class="hd-row-top">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="hd-code" style="font-size:0.9rem;">#${escapeHtml(ticket.code)}</span>
-            <span class="hd-badge hd-badge--${statusMeta.tone}">${escapeHtml(statusMeta.label)}</span>
-            <span class="hd-badge hd-badge--${prioMeta.tone}">Приоритет: ${escapeHtml(prioMeta.label)}</span>
-            <span class="hd-badge hd-badge--neutral">${escapeHtml(catMeta.label)}</span>
+    <div class="glass-card">
+      <!-- Шапка карточки обращения -->
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+        <div style="flex: 1; min-width: 260px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+            <span style="font-family: var(--font-mono); font-size: 0.82rem; font-weight: 700; color: var(--accent-primary);">
+              ${escapeHtml(ticket.code)}
+            </span>
+            <span class="${statusBadgeClass(ticket.status)}">${escapeHtml(statusMeta.label)}</span>
+            <span class="${prioBadgeCls}">Приоритет: ${escapeHtml(prioMeta.label)}</span>
+            <span class="badge">${escapeHtml(catMeta.label)}</span>
           </div>
-          <span style="font-size:0.76rem;color:var(--hd-text-muted);font-family:var(--hd-font-mono);">
-            Создано: ${escapeHtml(formatDateTimeRu(ticket.createdAt))}
-          </span>
+          <h3 style="margin: 0; font-size: 1.15rem; font-weight: 700; color: var(--text-heading); letter-spacing: -0.2px;">
+            ${escapeHtml(ticket.title)}
+          </h3>
         </div>
 
-        <h3 class="hd-detail-title">${escapeHtml(ticket.title)}</h3>
-
-        ${
-          ticket.tags.length > 0
-            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
-                ${ticket.tags.map((t) => `<span class="hd-badge hd-badge--neutral hd-badge--mono">#${escapeHtml(t)}</span>`).join('')}
-               </div>`
-            : ''
-        }
-      </header>
-
-      <!-- SLA-индикатор -->
-      <div class="hd-sla-box">
-        <div class="hd-row-top">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="hd-badge hd-badge--${slaTone}">${escapeHtml(sla.label)}</span>
-            <span style="font-size:0.82rem;font-weight:600;color:var(--hd-text-primary);">${escapeHtml(sla.detailText)}</span>
-          </div>
-          <span style="font-size:0.75rem;color:var(--hd-text-muted);font-family:var(--hd-font-mono);">
-            Дедлайн: ${escapeHtml(formatDateTimeRu(sla.effectiveDeadlineIso))}
-            ${sla.pausedDurationMs > 0 ? ` · Накопленная пауза: ${escapeHtml(formatDurationRu(sla.pausedDurationMs))}` : ''}
-          </span>
-        </div>
-        <div class="hd-sla-track" role="progressbar" aria-valuenow="${Math.min(100, sla.usedPercent)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="hd-sla-fill hd-sla-fill--${slaTone}" style="width:${fillWidth}%"></div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          ${availableTransitions
+            .map((tr) => {
+              const btnCls =
+                tr.to === 'in_progress' || tr.to === 'resolved' || tr.to === 'closed'
+                  ? 'btn btn-primary btn-sm'
+                  : tr.to === 'cancelled'
+                    ? 'btn btn-danger btn-sm'
+                    : 'btn btn-secondary btn-sm';
+              return `
+                <button
+                  type="button"
+                  class="${btnCls}"
+                  data-hd-transition-to="${tr.to}"
+                  ${isBusy ? 'disabled' : ''}
+                >
+                  ${escapeHtml(tr.actionLabel)}
+                </button>
+              `;
+            })
+            .join('')}
         </div>
       </div>
 
-      <!-- Сведения о привязанном ресурсе и участниках -->
-      <div class="hd-meta-grid">
-        <div class="hd-meta-item">
-          <span class="hd-meta-key">Затронутый ресурс хостинга</span>
-          <span class="hd-meta-val">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+      ${activeRule ? renderPendingTransitionForm(activeRule, draft, isBusy) : ''}
+
+      <!-- Индикатор SLA на базе нативного .progress-track -->
+      <div style="padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-body); margin: 14px 0;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span class="${slaBadgeClass(sla.state)}">${iconSvg('clock', 12)} ${escapeHtml(sla.label)}</span>
+            <span style="font-size: 0.84rem; font-weight: 600; color: var(--text-primary);">
+              ${escapeHtml(sla.detailText)}
+            </span>
+          </div>
+          <span class="text-muted" style="font-family: var(--font-mono); font-size: 0.76rem;">
+            Дедлайн: ${escapeHtml(formatDateTimeRu(sla.effectiveDeadlineIso))}${
+              sla.pausedDurationMs > 0
+                ? ` · пауза ${escapeHtml(formatDurationRu(sla.pausedDurationMs))}`
+                : ''
+            }
+          </span>
         </div>
-        <div class="hd-meta-item">
-          <span class="hd-meta-key">Автор обращения</span>
-          <span class="hd-meta-val">${escapeHtml(ticket.authorUsername)}</span>
-        </div>
-        <div class="hd-meta-item">
-          <span class="hd-meta-key">Ответственный инженер</span>
-          <span class="hd-meta-val">${escapeHtml(ticket.assigneeUsername ?? 'Не назначен')}</span>
-        </div>
-        <div class="hd-meta-item">
-          <span class="hd-meta-key">Последнее обновление</span>
-          <span class="hd-meta-val">${escapeHtml(formatDateTimeRu(ticket.updatedAt))}</span>
+        <div class="progress-track">
+          <div class="${slaProgressClass(sla.state)}" style="width: ${fillWidth}%;"></div>
         </div>
       </div>
 
-      <!-- Панель триажа приоритета и назначения (доступна только администратору) -->
+      <!-- Сводка ресурса и параметров -->
+      <div class="hd-meta-strip">
+        <div>
+          <span class="hd-meta-label">Ресурс инфраструктуры</span>
+          <span class="hd-meta-value">
+            ${iconSvg(resourceKindIcon(ticket.resource.kind), 14)}
+            ${escapeHtml(formatResourceSummary(ticket.resource))}
+          </span>
+        </div>
+        <div>
+          <span class="hd-meta-label">Автор</span>
+          <span class="hd-meta-value">${iconSvg('user', 14)} ${escapeHtml(ticket.authorUsername)}</span>
+        </div>
+        <div>
+          <span class="hd-meta-label">Ответственный</span>
+          <span class="hd-meta-value">${iconSvg('shield', 14)} ${escapeHtml(ticket.assigneeUsername ?? 'Не назначен')}</span>
+        </div>
+        <div>
+          <span class="hd-meta-label">Создано / обновлено</span>
+          <span class="hd-meta-value" style="font-family: var(--font-mono); font-size: 0.78rem; font-weight: 500;">
+            ${escapeHtml(formatDateTimeRu(ticket.createdAt))}
+          </span>
+        </div>
+      </div>
+
+      ${
+        ticket.tags.length > 0
+          ? `<div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;">
+              ${ticket.tags.map((t) => `<span class="badge" style="font-family: var(--font-mono);">${escapeHtml(t)}</span>`).join('')}
+             </div>`
+          : ''
+      }
+
+      <!-- Компактная строка триажа (только для администратора) -->
       ${
         actor.role === 'admin' && !statusMeta.isTerminal
           ? `
-            <div class="hd-actions-box">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
-                <span style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--hd-text-secondary);">
-                  Инженерный триаж и SLA-приоритет
-                </span>
-                <div class="hd-actions-row">
-                  <select id="hd-triage-priority" class="hd-select" style="width:auto;" aria-label="Приоритет SLA">
-                    ${(Object.keys(PRIORITY_META) as TicketPriority[])
-                      .map(
-                        (pr) =>
-                          `<option value="${pr}" ${ticket.priority === pr ? 'selected' : ''}>Приоритет: ${escapeHtml(PRIORITY_META[pr].label)}</option>`
-                      )
-                      .join('')}
-                  </select>
-                  <input
-                    type="text"
-                    id="hd-triage-assignee"
-                    class="hd-input"
-                    style="width:170px;"
-                    placeholder="Инженер (login)"
-                    value="${escapeHtml(ticket.assigneeUsername ?? actor.username)}"
-                  />
-                  <button type="button" class="hd-btn hd-btn--sm" data-hd-action="save-triage" ${isBusy ? 'disabled' : ''}>
-                    Применить триаж
-                  </button>
-                </div>
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+              <span class="text-muted" style="font-size: 0.82rem; font-weight: 600;">Параметры обработки (SLA и исполнитель)</span>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                <select id="hd-triage-priority" class="form-control" style="width: auto; padding: 6px 32px 6px 10px; font-size: 0.82rem;">
+                  ${(Object.keys(PRIORITY_META) as TicketPriority[])
+                    .map(
+                      (pr) =>
+                        `<option value="${pr}" ${ticket.priority === pr ? 'selected' : ''}>Приоритет: ${escapeHtml(PRIORITY_META[pr].label)}</option>`
+                    )
+                    .join('')}
+                </select>
+                <input
+                  type="text"
+                  id="hd-triage-assignee"
+                  class="form-control"
+                  style="width: 155px; padding: 6px 10px; font-size: 0.82rem;"
+                  placeholder="Логин инженера"
+                  value="${escapeHtml(ticket.assigneeUsername ?? actor.username)}"
+                />
+                <button type="button" class="btn btn-secondary btn-sm" data-hd-action="save-triage" ${isBusy ? 'disabled' : ''}>
+                  Сохранить
+                </button>
               </div>
             </div>
           `
           : ''
       }
 
-      <!-- Исходное описание проблемы -->
-      <div class="hd-msg">
-        <div class="hd-msg-head">
-          <span><strong>Исходное описание</strong> · ${escapeHtml(ticket.authorUsername)}</span>
-          <span>${escapeHtml(formatDateTimeRu(ticket.createdAt))}</span>
-        </div>
-        <div class="hd-msg-body">${escapeHtml(ticket.description)}</div>
-      </div>
+      <hr class="hd-section-divider" />
 
-      <!-- Зафиксированное решение инженера -->
+      <!-- Резолюция инженера (если вынесена) -->
       ${
         ticket.resolutionSummary
           ? `
-            <div class="hd-resolution-card">
-              <div class="hd-row-top">
-                <span class="hd-resolution-title">Зафиксированное решение инженера</span>
+            <div class="alert alert-success" style="margin-bottom: 16px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+                <strong style="display: inline-flex; align-items: center; gap: 6px;">
+                  ${iconSvg('checkCircle', 15)} Решение инженера поддержки
+                </strong>
                 ${
                   ticket.satisfactionRating !== null
-                    ? `<span class="hd-badge hd-badge--success">Оценка клиента: ${'★'.repeat(ticket.satisfactionRating)} (${ticket.satisfactionRating}/5)</span>`
+                    ? `<span class="badge badge-success">${iconSvg('star', 12)} Оценка: ${ticket.satisfactionRating}/5</span>`
                     : ''
                 }
               </div>
-              <div class="hd-msg-body">${escapeHtml(ticket.resolutionSummary)}</div>
+              <div style="color: var(--text-primary); white-space: pre-wrap;">${escapeHtml(ticket.resolutionSummary)}</div>
             </div>
           `
           : ''
       }
 
-      <!-- Управление жизненным циклом статусов (State Machine) -->
-      <div class="hd-actions-box">
-        <div class="hd-row-top">
-          <span style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--hd-text-secondary);">
-            Доступные переходы статуса (${actor.role === 'admin' ? 'Роль: Администратор' : 'Роль: Клиент'})
-          </span>
-          <span style="font-size:0.75rem;color:var(--hd-text-muted);">${escapeHtml(statusMeta.shortHint)}</span>
+      <!-- Исходное описание и лента сообщений -->
+      <div class="section-title" style="font-size: 0.95rem; margin-bottom: 12px;">
+        ${iconSvg('messageSquare', 16)} Переписка по обращению (${ticket.messages.length + 1})
+      </div>
+
+      <div class="hd-message-list">
+        <div class="hd-message-card">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.78rem; color: var(--text-secondary);">
+            <span style="display: inline-flex; align-items: center; gap: 6px;">
+              <strong>${escapeHtml(ticket.authorUsername)}</strong>
+              <span class="badge">Описание проблемы</span>
+            </span>
+            <span style="font-family: var(--font-mono);">${escapeHtml(formatDateTimeRu(ticket.createdAt))}</span>
+          </div>
+          <div class="hd-message-body">${escapeHtml(ticket.description)}</div>
         </div>
 
-        ${
-          availableTransitions.length > 0
-            ? `
-              <div class="hd-actions-row">
-                ${availableTransitions
-                  .map((tr) => {
-                    const btnVariant =
-                      tr.to === 'resolved' || tr.to === 'closed'
-                        ? 'hd-btn--success'
-                        : tr.to === 'cancelled'
-                          ? 'hd-btn--danger'
-                          : tr.to === 'in_progress'
-                            ? 'hd-btn--primary'
-                            : '';
-                    return `
-                      <button
-                        type="button"
-                        class="hd-btn hd-btn--sm ${btnVariant}"
-                        data-hd-transition-to="${tr.to}"
-                        ${isBusy ? 'disabled' : ''}
-                      >
-                        ${escapeHtml(tr.actionLabel)}
-                      </button>
-                    `;
-                  })
-                  .join('')}
+        ${ticket.messages
+          .map(
+            (msg) => `
+              <div class="hd-message-card ${
+                msg.isInternal
+                  ? 'hd-message-card--internal'
+                  : msg.authorRole === 'admin'
+                    ? 'hd-message-card--engineer'
+                    : ''
+              }">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.78rem; color: var(--text-secondary);">
+                  <span style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <strong>${escapeHtml(msg.authorUsername)}</strong>
+                    <span class="${msg.authorRole === 'admin' ? 'badge badge-info' : 'badge'}">
+                      ${msg.authorRole === 'admin' ? 'Поддержка' : 'Клиент'}
+                    </span>
+                    ${
+                      msg.isInternal
+                        ? `<span class="badge badge-warning">${iconSvg('lock', 11)} Внутренняя заметка</span>`
+                        : ''
+                    }
+                    ${
+                      msg.systemEvent
+                        ? `<span class="badge">${escapeHtml(msg.systemEvent)}</span>`
+                        : ''
+                    }
+                  </span>
+                  <span style="font-family: var(--font-mono);">${escapeHtml(formatDateTimeRu(msg.createdAt))}</span>
+                </div>
+                <div class="hd-message-body">${escapeHtml(msg.body)}</div>
               </div>
             `
-            : `<span style="font-size:0.8rem;color:var(--hd-text-muted);">Для вашей роли в текущем статусе «${escapeHtml(statusMeta.label)}» прямых переходов нет.</span>`
-        }
-
-        ${activeRule ? renderPendingTransitionForm(activeRule, draft, isBusy) : ''}
+          )
+          .join('')}
       </div>
 
-      <!-- Диалог сообщений и внутренних заметок -->
-      <div class="hd-thread">
-        <div style="font-size:0.8rem;font-weight:700;text-transform:uppercase;color:var(--hd-text-secondary);">
-          Диалог по обращению (${ticket.messages.length})
-        </div>
-
-        ${
-          ticket.messages.length === 0
-            ? `<div style="font-size:0.82rem;color:var(--hd-text-muted);">Сообщений в переписке пока нет.</div>`
-            : ticket.messages
-                .map(
-                  (msg) => `
-                    <article class="hd-msg ${msg.isInternal ? 'hd-msg--internal' : msg.authorRole === 'admin' ? 'hd-msg--admin' : ''}">
-                      <div class="hd-msg-head">
-                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                          <strong>${escapeHtml(msg.authorUsername)}</strong>
-                          <span class="hd-badge hd-badge--${msg.authorRole === 'admin' ? 'info' : 'neutral'}">
-                            ${msg.authorRole === 'admin' ? 'Инженер поддержки' : 'Клиент'}
-                          </span>
-                          ${
-                            msg.isInternal
-                              ? `<span class="hd-badge hd-badge--warning">Внутренняя заметка (скрыта от клиента)</span>`
-                              : ''
-                          }
-                          ${
-                            msg.systemEvent
-                              ? `<span class="hd-badge hd-badge--neutral">${escapeHtml(msg.systemEvent)}</span>`
-                              : ''
-                          }
-                        </div>
-                        <span>${escapeHtml(formatDateTimeRu(msg.createdAt))}</span>
-                      </div>
-                      <div class="hd-msg-body">${escapeHtml(msg.body)}</div>
-                    </article>
-                  `
-                )
-                .join('')
-        }
-      </div>
-
-      <!-- Форма отправки сообщения -->
+      <!-- Форма нового сообщения -->
       ${
         !statusMeta.isTerminal
           ? `
-            <form class="hd-reply-box" id="hd-reply-form">
+            <form id="hd-reply-form" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-subtle);">
               ${
                 actor.role === 'student' && ticket.status === 'waiting_customer'
-                  ? `<div class="hd-banner hd-banner--warning">
-                      <span>Инженер ожидает вашего ответа. После отправки сообщения обращение автоматически вернётся в статус <strong>«В работе»</strong>, а таймер SLA возобновится.</span>
+                  ? `<div class="alert alert-warning" style="margin-bottom: 12px;">
+                      Инженер ожидает вашего уточнения. После отправки ответа обращение автоматически вернётся в статус «В работе».
                      </div>`
                   : ''
               }
-              <textarea
-                id="hd-reply-textarea"
-                class="hd-textarea ${replyBodyErr ? 'hd-textarea--invalid' : ''}"
-                placeholder="${draft.replyIsInternal ? 'Внутренняя инженерная заметка (видна только администраторам)...' : 'Введите ответ по обращению (для проверки отказа сети можно добавить [FAIL])...'}"
-              >${escapeHtml(draft.replyBodyDraft)}</textarea>
-              ${replyBodyErr ? `<span class="hd-field-error">${escapeHtml(replyBodyErr)}</span>` : ''}
+              <div class="input-group" style="margin-bottom: 10px;">
+                <textarea
+                  id="hd-reply-textarea"
+                  rows="3"
+                  class="form-control ${replyBodyErr ? 'hd-form-control-invalid' : ''}"
+                  placeholder="${
+                    draft.replyIsInternal
+                      ? 'Текст внутренней инженерной заметки (скрыта от клиента)...'
+                      : 'Напишите сообщение по обращению...'
+                  }"
+                >${escapeHtml(draft.replyBodyDraft)}</textarea>
+                ${replyBodyErr ? `<div class="hd-field-error">${escapeHtml(replyBodyErr)}</div>` : ''}
+              </div>
 
-              <div class="hd-row-top" style="flex-wrap:wrap;">
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
                 ${
                   actor.role === 'admin'
-                    ? `<label style="display:inline-flex;align-items:center;gap:7px;font-size:0.8rem;cursor:pointer;color:var(--hd-text-secondary);">
-                        <input type="checkbox" id="hd-reply-internal" ${draft.replyIsInternal ? 'checked' : ''} />
-                        Скрытая инженерная заметка (не видна клиенту)
+                    ? `<label style="display: inline-flex; align-items: center; gap: 7px; font-size: 0.82rem; color: var(--text-secondary); cursor: pointer;">
+                        <input type="checkbox" id="hd-reply-internal" style="accent-color: var(--accent-primary);" ${draft.replyIsInternal ? 'checked' : ''} />
+                        Внутренняя заметка (видна только администраторам)
                        </label>`
                     : `<span></span>`
                 }
-                <button type="submit" class="hd-btn hd-btn--primary" ${isBusy ? 'disabled' : ''}>
-                  ${isBusy ? '<span class="hd-spinner"></span> Отправка...' : draft.replyIsInternal ? 'Сохранить заметку' : 'Отправить сообщение'}
+                <button type="submit" class="btn btn-primary btn-sm" ${isBusy ? 'disabled' : ''}>
+                  ${isBusy ? '<span class="spinner"></span> Отправка...' : `${iconSvg('send', 14)} ${draft.replyIsInternal ? 'Сохранить заметку' : 'Отправить'}`}
                 </button>
               </div>
             </form>
@@ -399,28 +420,43 @@ export function renderTicketDetailPaneHtml(options: {
           : ''
       }
 
-      <!-- Журнал переходов статуса -->
+      <!-- Таблица аудита переходов статусов -->
       ${
         ticket.history.length > 0
           ? `
-            <div class="hd-history-list">
-              <strong style="color:var(--hd-text-primary);">Журнал переходов статуса (${ticket.history.length}):</strong>
-              ${ticket.history
-                .map(
-                  (h) => `
-                    <div>
-                      <span style="font-family:var(--hd-font-mono);">${escapeHtml(formatDateTimeRu(h.changedAt))}</span>
-                      · <strong>${escapeHtml(h.changedBy)}</strong>:
-                      «${escapeHtml(STATUS_META[h.fromStatus].label)}» → «${escapeHtml(STATUS_META[h.toStatus].label)}»
-                      ${h.note ? `(${escapeHtml(h.note)})` : ''}
-                    </div>
-                  `
-                )
-                .join('')}
+            <hr class="hd-section-divider" />
+            <div class="stat-box-title" style="margin-bottom: 8px;">История переходов статуса (${ticket.history.length})</div>
+            <div class="table-responsive">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Время</th>
+                    <th>Пользователь</th>
+                    <th>Переход</th>
+                    <th>Примечание</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${ticket.history
+                    .map(
+                      (h) => `
+                        <tr>
+                          <td style="font-family: var(--font-mono); font-size: 0.76rem; color: var(--text-secondary); white-space: nowrap;">
+                            ${escapeHtml(formatDateTimeRu(h.changedAt))}
+                          </td>
+                          <td style="font-weight: 600;">${escapeHtml(h.changedBy)}</td>
+                          <td>${escapeHtml(STATUS_META[h.fromStatus].label)} → ${escapeHtml(STATUS_META[h.toStatus].label)}</td>
+                          <td class="text-muted">${escapeHtml(h.note ?? '—')}</td>
+                        </tr>
+                      `
+                    )
+                    .join('')}
+                </tbody>
+              </table>
             </div>
           `
           : ''
       }
-    </section>
+    </div>
   `;
 }
