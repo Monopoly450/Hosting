@@ -330,6 +330,7 @@ export function mountHelpDesk(
       `
       : '';
 
+    const canNavigateToResource = Boolean(options.onNavigateToResource);
     let bodyContentHtml: string;
 
     if (actor.role === 'student') {
@@ -365,6 +366,7 @@ export function mountHelpDesk(
             isEditingResource: clientEditingResource,
             openSelectId,
             isConfirmingDelete: clientConfirmDelete,
+            canNavigateToResource,
             isLoading: listState.status === 'loading',
             isBusy: isMutating,
           })}
@@ -423,8 +425,6 @@ export function mountHelpDesk(
         </div>
       `;
 
-      const canNavigateToResource = Boolean(options.onNavigateToResource);
-
       const adminWorkspaceHtml =
         viewMode === 'table'
           ? renderTicketTableViewHtml({
@@ -442,6 +442,7 @@ export function mountHelpDesk(
                 selectedTicketId: selectedTicket?.id ?? null,
                 isLoading: listState.status === 'loading',
                 hasActiveFilters: hasNonDefaultFilters(filters),
+                canNavigateToResource,
                 actorRole: actor.role,
                 nowMs,
               })}
@@ -452,6 +453,8 @@ export function mountHelpDesk(
                 draft: detailDraft,
                 openSelectId,
                 canNavigateToResource,
+                resources: resourcesCache,
+                isEditingResource: clientEditingResource,
                 isBusy: isMutating,
                 nowMs,
               })}
@@ -563,6 +566,7 @@ export function mountHelpDesk(
       isLoading: false,
       totalCount: ticketsCache.length,
     });
+    const canNavigate = Boolean(options.onNavigateToResource);
     if (!clientEditingResource && !clientConfirmDelete && openSelectId === null) {
       headerEl.innerHTML = renderClientChatHeaderHtml({
         selectedTicket: currentTicket,
@@ -570,6 +574,7 @@ export function mountHelpDesk(
         isEditingResource: clientEditingResource,
         openSelectId,
         isConfirmingDelete: clientConfirmDelete,
+        canNavigateToResource: canNavigate,
         isBusy: isMutating,
       });
     }
@@ -581,6 +586,7 @@ export function mountHelpDesk(
       reopenMode: clientReopenMode,
       reopenReasonDraft: detailDraft.transitionCommentDraft,
       ratingDraft: detailDraft.ratingDraft,
+      canNavigateToResource: canNavigate,
       isBusy: isMutating,
     });
     scrollClientFeedBottom();
@@ -787,7 +793,41 @@ export function mountHelpDesk(
       if (jumpTicket && options.onNavigateToResource) {
         options.onNavigateToResource({
           resource: jumpTicket.resource,
+          category: jumpTicket.category,
           authorUsername: jumpTicket.authorUsername,
+        });
+      }
+      return;
+    }
+
+    const jumpCategoryBtn = target.closest<HTMLElement>('[data-hd-jump-category-ticket]');
+    if (jumpCategoryBtn) {
+      const jumpId = jumpCategoryBtn.getAttribute('data-hd-jump-category-ticket');
+      const jumpTicket = ticketsCache.find((t) => t.id === jumpId) ?? null;
+      if (jumpTicket && options.onNavigateToResource) {
+        options.onNavigateToResource({
+          resource: jumpTicket.resource,
+          category: jumpTicket.category,
+          authorUsername: jumpTicket.authorUsername,
+          categoryTabOnly: true,
+        });
+      }
+      return;
+    }
+
+    const jumpUserBtn = target.closest<HTMLElement>('[data-hd-jump-user]');
+    if (jumpUserBtn) {
+      const uname = jumpUserBtn.getAttribute('data-hd-jump-user')?.trim() ?? '';
+      if (uname && options.onNavigateToResource) {
+        options.onNavigateToResource({
+          resource: {
+            kind: 'quota',
+            id: `quota-${uname}`,
+            name: uname,
+            requestedDelta: '',
+          },
+          category: 'quota_billing',
+          authorUsername: uname,
         });
       }
       return;

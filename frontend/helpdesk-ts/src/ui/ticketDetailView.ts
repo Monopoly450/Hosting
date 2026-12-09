@@ -4,7 +4,8 @@ import {
   STATUS_META,
   formatResourceLiveSublabel,
   formatResourceSummary,
-  getAdminJumpLabel,
+  getCategoryTabLabel,
+  getServiceNavigationLabel,
 } from '../domain/metadata.ts';
 import { evaluateTicketSla, formatDurationRu } from '../domain/sla.ts';
 import {
@@ -15,6 +16,7 @@ import {
 import type {
   FieldValidationError,
   HelpDeskActor,
+  HostingResourceRef,
   SupportTicket,
   TicketPriority,
   TicketStatus,
@@ -218,6 +220,8 @@ export function renderTicketDetailPaneHtml(options: {
   readonly draft: DetailUiDraftState;
   readonly openSelectId: string | null;
   readonly canNavigateToResource: boolean;
+  readonly resources?: readonly HostingResourceRef[];
+  readonly isEditingResource?: boolean;
   readonly isBusy: boolean;
   readonly nowMs: number;
 }): string {
@@ -227,6 +231,8 @@ export function renderTicketDetailPaneHtml(options: {
     draft,
     openSelectId,
     canNavigateToResource,
+    resources = [],
+    isEditingResource = false,
     isBusy,
     nowMs,
   } = options;
@@ -294,7 +300,20 @@ export function renderTicketDetailPaneHtml(options: {
             </span>
             <span class="${statusBadgeClass(ticket.status)}">${escapeHtml(statusMeta.label)}</span>
             <span class="${prioBadgeCls}">${escapeHtml(prioMeta.label)}</span>
-            <span class="badge">${escapeHtml(catMeta.label)}</span>
+            ${
+              canNavigateToResource
+                ? `
+                  <button
+                    type="button"
+                    class="badge hd-clickable-badge"
+                    data-hd-jump-category-ticket="${escapeHtml(ticket.id)}"
+                    title="Открыть вкладку «${escapeHtml(getCategoryTabLabel(ticket.category, actor.role))}»"
+                  >
+                    ${escapeHtml(catMeta.label)} ${iconSvg('externalLink', 11)}
+                  </button>
+                `
+                : `<span class="badge">${escapeHtml(catMeta.label)}</span>`
+            }
             ${ticket.tags
               .map(
                 (t) =>
@@ -392,24 +411,41 @@ export function renderTicketDetailPaneHtml(options: {
                 ${iconSvg(resourceKindIcon(ticket.resource.kind), 16)}
               </span>
             </div>
-            <div style="font-size: 0.94rem; font-weight: 700; color: var(--text-heading); word-break: break-word;">
-              ${escapeHtml(formatResourceSummary(ticket.resource))}
+            <div>
+              ${
+                canNavigateToResource
+                  ? `
+                    <button
+                      type="button"
+                      class="hd-service-title-link"
+                      data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                      title="${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, actor.role))}"
+                    >
+                      <span>${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+                      ${iconSvg('externalLink', 14, 'color:var(--accent-primary);flex-shrink:0;')}
+                    </button>
+                  `
+                  : `
+                    <div style="font-size: 0.94rem; font-weight: 700; color: var(--text-heading); word-break: break-word;">
+                      ${escapeHtml(formatResourceSummary(ticket.resource))}
+                    </div>
+                  `
+              }
             </div>
             <div class="text-muted" style="font-size: 0.77rem;">
               ${escapeHtml(formatResourceLiveSublabel(ticket.resource))}
             </div>
-            ${
-              canNavigateToResource &&
-              getAdminJumpLabel(ticket.resource, ticket.authorUsername)
-                ? `
-                  <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
+            <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
+              ${
+                canNavigateToResource
+                  ? `
                     <button
                       type="button"
                       class="btn btn-primary btn-sm"
                       style="padding: 5px 10px; font-size: 0.77rem;"
                       data-hd-jump-ticket="${escapeHtml(ticket.id)}"
                     >
-                      ${iconSvg('externalLink', 13)} ${escapeHtml(getAdminJumpLabel(ticket.resource, ticket.authorUsername) ?? '')}
+                      ${iconSvg('externalLink', 13)} ${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, actor.role))}
                     </button>
                     ${
                       (ticket.resource.kind === 'deployment' && ticket.resource.vmName) ||
@@ -435,6 +471,54 @@ export function renderTicketDetailPaneHtml(options: {
                         `
                         : ''
                     }
+                  `
+                  : ''
+              }
+              ${
+                resources.filter((r) => r.kind !== 'quota').length > 1
+                  ? `
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      style="padding: 5px 9px; font-size: 0.75rem;"
+                      data-hd-action="toggle-edit-resource"
+                      ${isBusy ? 'disabled' : ''}
+                    >
+                      ${iconSvg('link', 12)} ${isEditingResource ? 'Скрыть выбор' : ticket.resource.kind === 'general' ? 'Привязать сервис' : 'Сменить сервис'}
+                    </button>
+                  `
+                  : ''
+              }
+            </div>
+            ${
+              isEditingResource && resources.filter((r) => r.kind !== 'quota').length > 1
+                ? `
+                  <div style="margin-top: 6px;">
+                    ${renderCustomSelectHtml({
+                      id: 'attach-live-resource',
+                      value: String(
+                        Math.max(
+                          0,
+                          resources
+                            .filter((r) => r.kind !== 'quota')
+                            .findIndex(
+                              (r) =>
+                                r.kind === ticket.resource.kind &&
+                                r.name === ticket.resource.name
+                            )
+                        )
+                      ),
+                      items: resources
+                        .filter((r) => r.kind !== 'quota')
+                        .map((r, idx) => ({
+                          value: String(idx),
+                          label: formatResourceSummary(r),
+                          sublabel: formatResourceLiveSublabel(r),
+                        })),
+                      openSelectId,
+                      compact: true,
+                      placeholder: 'Выберите работающий сервис...',
+                    })}
                   </div>
                 `
                 : ''
@@ -447,7 +531,11 @@ export function renderTicketDetailPaneHtml(options: {
               <span style="color: var(--text-muted); display: inline-flex;">${iconSvg('shield', 15)}</span>
             </div>
             <div style="font-size: 0.86rem; color: var(--text-primary); display: flex; flex-direction: column; gap: 4px;">
-              <span>Заявитель: <strong style="color: var(--text-heading);">${escapeHtml(ticket.authorUsername)}</strong></span>
+              <span>Заявитель: ${
+                canNavigateToResource && actor.role === 'admin'
+                  ? `<button type="button" class="hd-inline-link" data-hd-jump-user="${escapeHtml(ticket.authorUsername)}" title="Открыть пользователя в разделе «Пользователи»">${escapeHtml(ticket.authorUsername)} ${iconSvg('externalLink', 11, 'color:var(--accent-primary);')}</button>`
+                  : `<strong style="color: var(--text-heading);">${escapeHtml(ticket.authorUsername)}</strong>`
+              }</span>
               <span>Инженер: <strong style="color: var(--text-heading);">${escapeHtml(ticket.assigneeUsername ?? 'ожидает назначения')}</strong></span>
             </div>
           </div>

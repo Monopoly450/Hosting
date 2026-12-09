@@ -11,6 +11,8 @@ import {
   formatResourceLiveSublabel,
   formatResourceSummary,
   getAdminJumpLabel,
+  getCategoryTabLabel,
+  getServiceNavigationLabel,
 } from '../src/domain/metadata.ts';
 import { computeTicketsSignature } from '../src/domain/realtime.ts';
 import {
@@ -417,5 +419,26 @@ test('Привязка живых сервисов хостинга, быстр�
   assert.equal(
     adminAll.some((t) => t.id === annaTicket.id || t.id === ticket.id),
     false
+  );
+
+  // 5. Для тикетов без конкретного инстанса (`general`) формируется переход во вкладку раздела
+  assert.equal(getCategoryTabLabel('deployment_ci', 'admin'), 'Деплой приложений');
+  assert.equal(
+    getServiceNavigationLabel(
+      { kind: 'general', id: 'general', name: 'Общий вопрос' },
+      'database_storage',
+      'student_ivan',
+      'admin'
+    ),
+    'Открыть вкладку «Базы данных»'
+  );
+  assert.equal(
+    getServiceNavigationLabel(
+      { kind: 'quota', id: 'q1', name: 'Квота', requestedDelta: '+4 vCPU' },
+      'quota_billing',
+      'student_ivan',
+      'student'
+    ),
+    'Открыть вкладку «Виртуальные машины»'
   );
 });

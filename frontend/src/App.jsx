@@ -213,69 +213,126 @@ const App = () => {
     setSidebarOpen(false);
   };
 
-  const handleHelpDeskResourceJump = ({ resource, authorUsername }) => {
-    if (!resource || resource.kind === 'general') return;
+  const handleHelpDeskResourceJump = ({ resource, category, authorUsername, categoryTabOnly }) => {
     setSidebarOpen(false);
+    const ts = Date.now();
+    const parsedRawId =
+      resource?.rawId ??
+      (typeof resource?.id === 'string' && /-(\d+)$/.test(resource.id)
+        ? Number(resource.id.match(/-(\d+)$/)[1])
+        : undefined);
+
+    const categoryTabNames = {
+      vm_compute: 'Виртуальные машины',
+      security_access: 'Виртуальные машины',
+      deployment_ci: 'Деплой приложений',
+      database_storage: 'Базы данных',
+      network_dns_tls: 'Домены и TLS',
+      quota_billing: userRole === 'admin' ? 'Пользователи' : 'Виртуальные машины',
+    };
+
+    const jumpByCategory = (cat) => {
+      setSelectedVMDetailName(null);
+      const effCat = cat || 'vm_compute';
+      setOpenedFromHelpdesk({
+        name: categoryTabNames[effCat] || 'Виртуальные машины',
+        authorUsername: userRole === 'admin' ? (authorUsername || '') : '',
+      });
+      if (effCat === 'deployment_ci') {
+        setHelpdeskFocusTarget(null);
+        setActiveTab('deployments');
+      } else if (effCat === 'database_storage') {
+        setHelpdeskFocusTarget(null);
+        setActiveTab('databases');
+      } else if (effCat === 'network_dns_tls') {
+        setHelpdeskFocusTarget(null);
+        setActiveTab('domains');
+      } else if (effCat === 'quota_billing') {
+        if (userRole === 'admin' && authorUsername) {
+          setHelpdeskFocusTarget({ kind: 'quota', username: authorUsername, name: authorUsername, ts });
+          setActiveTab('users');
+        } else {
+          setHelpdeskFocusTarget(null);
+          setActiveTab('vms');
+        }
+      } else {
+        setHelpdeskFocusTarget(null);
+        setActiveTab('vms');
+      }
+    };
+
+    if (categoryTabOnly || !resource || resource.kind === 'general') {
+      jumpByCategory(category);
+      return;
+    }
+
     setOpenedFromHelpdesk({
-      name: resource.kind === 'quota' ? `Квоты (${authorUsername})` : resource.name,
-      authorUsername: authorUsername || '',
+      name: resource.kind === 'quota' ? `Квоты (${authorUsername || username})` : resource.name,
+      authorUsername: userRole === 'admin' ? (authorUsername || '') : '',
     });
 
-    const ts = Date.now();
     switch (resource.kind) {
       case 'vm':
         setHelpdeskFocusTarget(null);
         setActiveTab('vms');
-        setSelectedVMDetailName(resource.name);
+        if (vms.length === 0 || vms.some((v) => v.name === resource.name)) {
+          setSelectedVMDetailName(resource.name);
+        } else {
+          setSelectedVMDetailName(null);
+        }
         break;
       case 'deployment':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 'deployment', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 'deployment', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('deployments');
         break;
       case 'database':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 'database', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 'database', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('databases');
         break;
       case 's3':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 's3', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 's3', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('s3');
         break;
       case 'volume':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 'volume', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 'volume', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('volumes');
         break;
       case 'cluster':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 'cluster', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 'cluster', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('clusters');
         break;
       case 'domain':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 'domain', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 'domain', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('domains');
         break;
       case 'mail':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 'mail', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 'mail', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('mail');
         break;
       case 'external_server':
         setSelectedVMDetailName(null);
-        setHelpdeskFocusTarget({ kind: 'external_server', rawId: resource.rawId, name: resource.name, ts });
+        setHelpdeskFocusTarget({ kind: 'external_server', rawId: parsedRawId, name: resource.name, ts });
         setActiveTab('external_agents');
         break;
       case 'quota':
+        setSelectedVMDetailName(null);
         if (userRole === 'admin') {
-          setSelectedVMDetailName(null);
           setHelpdeskFocusTarget({ kind: 'quota', username: authorUsername, name: authorUsername, ts });
           setActiveTab('users');
+        } else {
+          setHelpdeskFocusTarget(null);
+          setActiveTab('vms');
         }
         break;
       default:
+        jumpByCategory(category);
         break;
     }
   };
@@ -1098,7 +1155,7 @@ const App = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
                 <span className="ext-live-dot" />
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  Открыт сервис <strong style={{ color: 'var(--text-heading)' }}>{openedFromHelpdesk.name}</strong>
+                  Открыт раздел / сервис <strong style={{ color: 'var(--text-heading)' }}>{openedFromHelpdesk.name}</strong>
                   {openedFromHelpdesk.authorUsername ? (
                     <> заявителя <strong style={{ color: 'var(--text-heading)' }}>{openedFromHelpdesk.authorUsername}</strong></>
                   ) : null}
@@ -1114,7 +1171,7 @@ const App = () => {
                   setActiveTab('helpdesk');
                 }}
               >
-                <ChevronLeft size={15} /> Вернуться в обращение HelpDesk
+                <ChevronLeft size={15} /> {userRole === 'admin' ? 'Вернуться в обращение HelpDesk' : 'Вернуться в поддержку'}
               </button>
             </div>
           )}
@@ -1321,6 +1378,7 @@ const App = () => {
         username={username}
         userRole={userRole}
         hidden={activeTab === 'helpdesk' && !selectedVMDetailName}
+        onNavigateToResource={handleHelpDeskResourceJump}
       />
 
       {/* Modals */}

@@ -11,6 +11,7 @@ import type {
   HelpDeskActor,
   HelpDeskGateway,
   HostingResourceRef,
+  ResourceNavigationTarget,
   SupportTicket,
 } from './types/helpdesk.ts';
 import {
@@ -34,6 +35,7 @@ export interface FloatingSupportChatOptions {
   readonly username: string;
   readonly getHostingAuthToken: () => string | null;
   readonly gateway?: HelpDeskGateway;
+  readonly onNavigateToResource?: (target: ResourceNavigationTarget) => void;
 }
 
 export interface FloatingSupportChatInstance {
@@ -276,6 +278,7 @@ export function mountFloatingSupportChat(
             reopenMode,
             reopenReasonDraft,
             ratingDraft,
+            canNavigateToResource: Boolean(options.onNavigateToResource),
             isBusy,
             compact: true,
           })}
@@ -461,6 +464,7 @@ export function mountFloatingSupportChat(
             reopenMode,
             reopenReasonDraft,
             ratingDraft,
+            canNavigateToResource: Boolean(options.onNavigateToResource),
             isBusy,
             compact: true,
           });
@@ -497,6 +501,20 @@ export function mountFloatingSupportChat(
   const onClick = (event: MouseEvent): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+
+    const jumpBtn = target.closest<HTMLElement>('[data-hd-jump-ticket]');
+    if (jumpBtn) {
+      const tid = jumpBtn.getAttribute('data-hd-jump-ticket');
+      const jumpTicket = tickets.find((t) => t.id === tid) ?? null;
+      if (jumpTicket && options.onNavigateToResource) {
+        options.onNavigateToResource({
+          resource: jumpTicket.resource,
+          category: jumpTicket.category,
+          authorUsername: jumpTicket.authorUsername,
+        });
+      }
+      return;
+    }
 
     const quickPickBtn = target.closest<HTMLElement>('[data-hd-float-pick-res]');
     if (quickPickBtn) {

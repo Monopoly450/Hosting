@@ -23,8 +23,9 @@ export function hasNonDefaultFilters(filters: TicketFilterState): boolean {
 }
 
 /**
- * Единая панель сегментированных вкладок `.explorer-seg-tabs` + поиск + `CustomSelect`
- * в точном стиле `DataExplorerPanel.jsx`.
+ * Выровненная двухрядная панель управления очередью обращений:
+ * Верхний ряд — сегментированные фильтры статусов слева и переключатель «Инспектор / Таблица» справа.
+ * Нижний ряд — полноширинный поиск на всю свободную ширину + фильтры категории и сортировки.
  */
 export function renderFilterBarHtml(options: {
   readonly filters: TicketFilterState;
@@ -54,12 +55,54 @@ export function renderFilterBarHtml(options: {
   const isWaiting = filters.status === 'waiting_customer';
   const isResolved = filters.status === 'resolved';
   const isBreached = filters.slaFilter === 'breached';
+  const showReset = hasNonDefaultFilters(filters);
 
   return `
-    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
-      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
-        <!-- Переключатель представления (Инспектор / Таблица) -->
-        <div class="explorer-seg-tabs">
+    <div class="hd-toolbar-card">
+      <div class="hd-toolbar-top">
+        <!-- Сегментированные фильтры статусов со счётчиками -->
+        <div class="explorer-seg-tabs hd-seg-tabs-uniform">
+          <button
+            type="button"
+            class="explorer-seg-tab ${isAll ? 'active' : ''}"
+            data-hd-chip="all"
+          >
+            Все <span class="explorer-seg-count">${metrics.totalVisible}</span>
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isActive ? 'active' : ''}"
+            data-hd-chip="active_only"
+          >
+            Открытые <span class="explorer-seg-count">${metrics.openCount}</span>
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isWaiting ? 'active' : ''}"
+            data-hd-chip="waiting_customer"
+          >
+            Ожидают ответа
+            ${metrics.waitingCustomerCount > 0 ? `<span class="explorer-seg-count">${metrics.waitingCustomerCount}</span>` : ''}
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isResolved ? 'active' : ''}"
+            data-hd-chip="resolved"
+          >
+            Решено
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isBreached ? 'active' : ''}"
+            data-hd-chip="sla_breached"
+          >
+            Просрочен SLA
+            ${metrics.breachedCount > 0 ? `<span class="explorer-seg-count danger">${metrics.breachedCount}</span>` : ''}
+          </button>
+        </div>
+
+        <!-- Переключатель представления (Инспектор / Таблица) по правому краю -->
+        <div class="explorer-seg-tabs hd-seg-tabs-uniform">
           <button
             type="button"
             class="explorer-seg-tab ${viewMode === 'split' ? 'active' : ''}"
@@ -75,66 +118,19 @@ export function renderFilterBarHtml(options: {
             ${iconSvg('table', 15)} Таблица
           </button>
         </div>
-
-        <!-- Сегментированные фильтры статусов со счётчиками -->
-        <div class="explorer-seg-tabs">
-          <button
-            type="button"
-            class="explorer-seg-tab ${isAll ? 'active' : ''}"
-            data-hd-chip="all"
-            style="padding: 7px 12px; font-size: 0.84rem;"
-          >
-            Все <span class="explorer-seg-count">${metrics.totalVisible}</span>
-          </button>
-          <button
-            type="button"
-            class="explorer-seg-tab ${isActive ? 'active' : ''}"
-            data-hd-chip="active_only"
-            style="padding: 7px 12px; font-size: 0.84rem;"
-          >
-            Открытые <span class="explorer-seg-count">${metrics.openCount}</span>
-          </button>
-          <button
-            type="button"
-            class="explorer-seg-tab ${isWaiting ? 'active' : ''}"
-            data-hd-chip="waiting_customer"
-            style="padding: 7px 12px; font-size: 0.84rem;"
-          >
-            Ожидают ответа
-            ${metrics.waitingCustomerCount > 0 ? `<span class="explorer-seg-count">${metrics.waitingCustomerCount}</span>` : ''}
-          </button>
-          <button
-            type="button"
-            class="explorer-seg-tab ${isResolved ? 'active' : ''}"
-            data-hd-chip="resolved"
-            style="padding: 7px 12px; font-size: 0.84rem;"
-          >
-            Решено
-          </button>
-          <button
-            type="button"
-            class="explorer-seg-tab ${isBreached ? 'active' : ''}"
-            data-hd-chip="sla_breached"
-            style="padding: 7px 12px; font-size: 0.84rem;"
-          >
-            Просрочен SLA
-            ${metrics.breachedCount > 0 ? `<span class="explorer-seg-count danger">${metrics.breachedCount}</span>` : ''}
-          </button>
-        </div>
       </div>
 
-      <!-- Поиск + CustomSelect категории и сортировки -->
-      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; flex: 1 1 360px; justify-content: flex-end;">
-        <div style="position: relative; min-width: 220px; max-width: 340px; flex: 1 1 220px;">
-          <span style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; display: inline-flex;">
+      <!-- Поиск на всю ширину + выбор категории и сортировки по одной линии -->
+      <div class="hd-toolbar-controls ${showReset ? 'has-reset' : ''}">
+        <div class="hd-search-box">
+          <span class="hd-search-icon">
             ${iconSvg('search', 15)}
           </span>
           <input
             type="search"
             id="hd-search-input"
-            class="form-control"
-            style="padding-left: 36px; height: 38px; font-size: 0.86rem;"
-            placeholder="Поиск по HD-коду, теме, ресурсу, автору..."
+            class="form-control hd-toolbar-input"
+            placeholder="Поиск по коду HD, теме обращения, привязанному сервису или автору..."
             value="${escapeHtml(filters.searchQuery)}"
           />
         </div>
@@ -145,7 +141,7 @@ export function renderFilterBarHtml(options: {
           items: categoryItems,
           openSelectId,
           compact: true,
-          style: 'width: 215px;',
+          style: 'width: 100%;',
         })}
 
         ${renderCustomSelectHtml({
@@ -154,12 +150,12 @@ export function renderFilterBarHtml(options: {
           items: sortItems,
           openSelectId,
           compact: true,
-          style: 'width: 185px;',
+          style: 'width: 100%;',
         })}
 
         ${
-          hasNonDefaultFilters(filters)
-            ? `<button type="button" class="btn btn-secondary btn-sm" style="height: 38px;" data-hd-action="reset-filters">Сбросить</button>`
+          showReset
+            ? `<button type="button" class="btn btn-secondary btn-sm hd-toolbar-reset" data-hd-action="reset-filters">${iconSvg('x', 13)} Сбросить</button>`
             : ''
         }
       </div>

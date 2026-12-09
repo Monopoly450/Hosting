@@ -5,6 +5,7 @@ import type {
   TicketCategory,
   TicketPriority,
   TicketStatus,
+  UserRole,
 } from '../types/helpdesk.ts';
 
 export interface StatusMeta {
@@ -231,6 +232,26 @@ export function formatResourceLiveSublabel(resource: HostingResourceRef): string
   }
 }
 
+/** Название вкладки хостинга, соответствующей категории обращения */
+export function getCategoryTabLabel(
+  category: TicketCategory,
+  viewerRole: UserRole = 'admin'
+): string {
+  switch (category) {
+    case 'vm_compute':
+    case 'security_access':
+      return 'Виртуальные машины';
+    case 'deployment_ci':
+      return 'Деплой приложений';
+    case 'database_storage':
+      return 'Базы данных';
+    case 'network_dns_tls':
+      return 'Домены и TLS';
+    case 'quota_billing':
+      return viewerRole === 'admin' ? 'Пользователи' : 'Виртуальные машины';
+  }
+}
+
 /** Текст кнопки мгновенного перехода администратора к привязанному сервису */
 export function getAdminJumpLabel(resource: HostingResourceRef, authorUsername: string): string | null {
   switch (resource.kind) {
@@ -257,4 +278,21 @@ export function getAdminJumpLabel(resource: HostingResourceRef, authorUsername: 
     case 'general':
       return null;
   }
+}
+
+/** Всегда возвращает понятную подпись перехода к конкретному сервису либо во вкладку его раздела */
+export function getServiceNavigationLabel(
+  resource: HostingResourceRef,
+  category: TicketCategory,
+  authorUsername: string,
+  viewerRole: UserRole = 'admin'
+): string {
+  if (resource.kind === 'quota' && viewerRole !== 'admin') {
+    return 'Открыть вкладку «Виртуальные машины»';
+  }
+  const direct = getAdminJumpLabel(resource, authorUsername);
+  if (direct) {
+    return direct;
+  }
+  return `Открыть вкладку «${getCategoryTabLabel(category, viewerRole)}»`;
 }

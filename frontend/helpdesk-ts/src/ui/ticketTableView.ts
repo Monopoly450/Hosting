@@ -3,7 +3,8 @@ import {
   PRIORITY_META,
   STATUS_META,
   formatResourceSummary,
-  getAdminJumpLabel,
+  getCategoryTabLabel,
+  getServiceNavigationLabel,
 } from '../domain/metadata.ts';
 import { evaluateTicketSla } from '../domain/sla.ts';
 import type { SupportTicket, UserRole } from '../types/helpdesk.ts';
@@ -40,8 +41,8 @@ export function renderTicketTableViewHtml(options: {
         <thead>
           <tr>
             <th>Код</th>
-            <th>Обращение и категория</th>
-            <th>Ресурс инфраструктуры</th>
+            <th>Обращение и раздел</th>
+            <th>Связанный сервис (вкладка)</th>
             ${actorRole === 'admin' ? '<th>Заявитель</th>' : ''}
             <th>Приоритет</th>
             <th>Статус</th>
@@ -65,6 +66,12 @@ export function renderTicketTableViewHtml(options: {
                     const prioMeta = PRIORITY_META[ticket.priority];
                     const catMeta = CATEGORY_META[ticket.category];
                     const sla = evaluateTicketSla(ticket, nowMs);
+                    const jumpLabel = getServiceNavigationLabel(
+                      ticket.resource,
+                      ticket.category,
+                      ticket.authorUsername,
+                      actorRole
+                    );
 
                     const prioCls =
                       prioMeta.tone === 'danger'
@@ -84,36 +91,57 @@ export function renderTicketTableViewHtml(options: {
                           <div style="font-weight: 700; color: var(--text-heading); font-size: 0.92rem;">
                             ${escapeHtml(ticket.title)}
                           </div>
-                          <div style="font-size: 0.78rem; color: var(--text-secondary);">
-                            ${escapeHtml(catMeta.label)} · обновлено ${escapeHtml(formatDateTimeRu(ticket.updatedAt))}
-                          </div>
-                        </td>
-                        <td>
-                          <div style="display: flex; flex-direction: column; gap: 5px;">
-                            <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; font-weight: 600;">
-                              ${iconSvg(resourceKindIcon(ticket.resource.kind), 14, 'color:var(--text-muted);')}
-                              ${escapeHtml(formatResourceSummary(ticket.resource))}
-                            </span>
+                          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; font-size: 0.78rem; color: var(--text-secondary);">
                             ${
-                              canNavigateToResource &&
-                              getAdminJumpLabel(ticket.resource, ticket.authorUsername)
+                              canNavigateToResource
                                 ? `
                                   <button
                                     type="button"
-                                    class="btn btn-secondary btn-sm"
-                                    style="width: fit-content; padding: 3px 8px; font-size: 0.73rem;"
-                                    data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                                    class="hd-inline-link"
+                                    style="font-weight: 600; color: var(--text-secondary); font-size: 0.78rem;"
+                                    data-hd-jump-category-ticket="${escapeHtml(ticket.id)}"
+                                    title="Открыть вкладку «${escapeHtml(getCategoryTabLabel(ticket.category, actorRole))}»"
                                   >
-                                    ${iconSvg('externalLink', 12)} Перейти к сервису
+                                    ${escapeHtml(catMeta.label)} ${iconSvg('externalLink', 11)}
                                   </button>
                                 `
-                                : ''
+                                : `<span>${escapeHtml(catMeta.label)}</span>`
                             }
+                            <span>· обновлено ${escapeHtml(formatDateTimeRu(ticket.updatedAt))}</span>
                           </div>
+                        </td>
+                        <td>
+                          ${
+                            canNavigateToResource
+                              ? `
+                                <button
+                                  type="button"
+                                  class="hd-service-chip-link"
+                                  data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                                  title="${escapeHtml(jumpLabel)}"
+                                >
+                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 14, 'flex-shrink:0;')}
+                                  <span class="hd-service-chip-link__label">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+                                  ${iconSvg('externalLink', 12, 'flex-shrink:0;')}
+                                </button>
+                              `
+                              : `
+                                <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; font-weight: 600;">
+                                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 14, 'color:var(--text-muted);')}
+                                  ${escapeHtml(formatResourceSummary(ticket.resource))}
+                                </span>
+                              `
+                          }
                         </td>
                         ${
                           actorRole === 'admin'
-                            ? `<td style="font-weight: 600;">${escapeHtml(ticket.authorUsername)}</td>`
+                            ? `<td style="font-weight: 600;">
+                                ${
+                                  canNavigateToResource
+                                    ? `<button type="button" class="hd-inline-link" data-hd-jump-user="${escapeHtml(ticket.authorUsername)}" title="Открыть пользователя в разделе «Пользователи»">${escapeHtml(ticket.authorUsername)} ${iconSvg('externalLink', 11)}</button>`
+                                    : escapeHtml(ticket.authorUsername)
+                                }
+                               </td>`
                             : ''
                         }
                         <td><span class="${prioCls}">${escapeHtml(prioMeta.label)}</span></td>

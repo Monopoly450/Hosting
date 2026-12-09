@@ -329,10 +329,12 @@ export interface AvailableHostingResources {
   readonly resources: readonly HostingResourceRef[];
 }
 
-/** Цель быстрого перехода администратора из тикета прямо к работающему сервису пользователя */
+/** Цель быстрого перехода из тикета прямо к работающему сервису или его вкладке в панели */
 export interface ResourceNavigationTarget {
   readonly resource: HostingResourceRef;
+  readonly category?: TicketCategory;
   readonly authorUsername: string;
+  readonly categoryTabOnly?: boolean;
 }
 
 /**

@@ -2,6 +2,7 @@ import {
   STATUS_META,
   formatResourceLiveSublabel,
   formatResourceSummary,
+  getServiceNavigationLabel,
 } from '../domain/metadata.ts';
 import type {
   FieldValidationError,
@@ -69,6 +70,7 @@ export interface ClientChatFeedOptions {
   readonly reopenMode: boolean;
   readonly reopenReasonDraft: string;
   readonly ratingDraft: number;
+  readonly canNavigateToResource?: boolean;
   readonly isBusy: boolean;
   readonly compact?: boolean;
 }
@@ -83,6 +85,7 @@ export function renderClientMessagesStreamOnlyHtml(options: {
   readonly reopenMode: boolean;
   readonly reopenReasonDraft: string;
   readonly ratingDraft: number;
+  readonly canNavigateToResource?: boolean;
   readonly isBusy: boolean;
   readonly compact?: boolean;
 }): string {
@@ -92,6 +95,7 @@ export function renderClientMessagesStreamOnlyHtml(options: {
     reopenMode,
     reopenReasonDraft,
     ratingDraft,
+    canNavigateToResource = false,
     isBusy,
     compact = false,
   } = options;
@@ -264,10 +268,27 @@ export function renderClientMessagesStreamOnlyHtml(options: {
       <article class="hd-brief-card">
         <div class="hd-brief-top">
           <span class="hd-brief-code">${escapeHtml(ticket.code)}</span>
-          <span class="hd-brief-res">
-            ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
-            ${escapeHtml(formatResourceSummary(ticket.resource))}
-          </span>
+          ${
+            canNavigateToResource
+              ? `
+                <button
+                  type="button"
+                  class="hd-brief-res is-clickable"
+                  data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                  title="${escapeHtml(getServiceNavigationLabel(ticket.resource, ticket.category, ticket.authorUsername, 'student'))}"
+                >
+                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
+                  <span>${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+                  ${iconSvg('externalLink', 11)}
+                </button>
+              `
+              : `
+                <span class="hd-brief-res">
+                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13)}
+                  ${escapeHtml(formatResourceSummary(ticket.resource))}
+                </span>
+              `
+          }
           <span class="hd-brief-date">${escapeHtml(formatDateTimeRu(ticket.createdAt))}</span>
         </div>
         <div class="hd-brief-title">${escapeHtml(ticket.title)}</div>
@@ -419,6 +440,7 @@ export function renderClientChatHeaderHtml(options: {
   readonly isEditingResource: boolean;
   readonly openSelectId: string | null;
   readonly isConfirmingDelete: boolean;
+  readonly canNavigateToResource?: boolean;
   readonly isBusy: boolean;
 }): string {
   const {
@@ -427,6 +449,7 @@ export function renderClientChatHeaderHtml(options: {
     isEditingResource,
     openSelectId,
     isConfirmingDelete,
+    canNavigateToResource = false,
     isBusy,
   } = options;
 
@@ -461,10 +484,27 @@ export function renderClientChatHeaderHtml(options: {
         <span style="font-family: var(--font-mono); font-weight: 600; color: var(--accent-primary);">
           ${escapeHtml(selectedTicket.code)}
         </span>
-        <span style="display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 4px; background: var(--bg-surface-hover); border: 1px solid var(--border-subtle);">
-          ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13)}
-          ${escapeHtml(formatResourceSummary(selectedTicket.resource))}
-        </span>
+        ${
+          canNavigateToResource
+            ? `
+              <button
+                type="button"
+                class="hd-service-chip-link"
+                data-hd-jump-ticket="${escapeHtml(selectedTicket.id)}"
+                title="${escapeHtml(getServiceNavigationLabel(selectedTicket.resource, selectedTicket.category, selectedTicket.authorUsername, 'student'))}"
+              >
+                ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13, 'flex-shrink:0;')}
+                <span class="hd-service-chip-link__label">${escapeHtml(formatResourceSummary(selectedTicket.resource))}</span>
+                ${iconSvg('externalLink', 12, 'flex-shrink:0;')}
+              </button>
+            `
+            : `
+              <span style="display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 4px; background: var(--bg-surface-hover); border: 1px solid var(--border-subtle);">
+                ${iconSvg(resourceKindIcon(selectedTicket.resource.kind), 13)}
+                ${escapeHtml(formatResourceSummary(selectedTicket.resource))}
+              </span>
+            `
+        }
         ${
           canAttachService && attachableItems.length > 1
             ? `
@@ -574,6 +614,7 @@ export function renderClientSupportTabHtml(options: {
   readonly isEditingResource: boolean;
   readonly openSelectId: string | null;
   readonly isConfirmingDelete: boolean;
+  readonly canNavigateToResource?: boolean;
   readonly isLoading: boolean;
   readonly isBusy: boolean;
 }): string {
@@ -590,6 +631,7 @@ export function renderClientSupportTabHtml(options: {
     isEditingResource,
     openSelectId,
     isConfirmingDelete,
+    canNavigateToResource = false,
     isLoading,
     isBusy,
   } = options;
@@ -668,6 +710,7 @@ export function renderClientSupportTabHtml(options: {
                   isEditingResource,
                   openSelectId,
                   isConfirmingDelete,
+                  canNavigateToResource,
                   isBusy,
                 })}
               </header>
@@ -679,6 +722,7 @@ export function renderClientSupportTabHtml(options: {
                 reopenMode,
                 reopenReasonDraft,
                 ratingDraft,
+                canNavigateToResource,
                 isBusy,
               })}
             `

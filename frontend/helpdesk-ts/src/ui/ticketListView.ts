@@ -2,6 +2,7 @@ import {
   PRIORITY_META,
   STATUS_META,
   formatResourceSummary,
+  getServiceNavigationLabel,
 } from '../domain/metadata.ts';
 import { evaluateTicketSla } from '../domain/sla.ts';
 import type { SupportTicket, UserRole } from '../types/helpdesk.ts';
@@ -19,6 +20,7 @@ export function renderTicketListPaneHtml(options: {
   readonly selectedTicketId: string | null;
   readonly isLoading: boolean;
   readonly hasActiveFilters: boolean;
+  readonly canNavigateToResource?: boolean;
   readonly actorRole: UserRole;
   readonly nowMs: number;
 }): string {
@@ -28,6 +30,7 @@ export function renderTicketListPaneHtml(options: {
     selectedTicketId,
     isLoading,
     hasActiveFilters,
+    canNavigateToResource = false,
     actorRole,
     nowMs,
   } = options;
@@ -76,6 +79,12 @@ export function renderTicketListPaneHtml(options: {
             const prioMeta = PRIORITY_META[ticket.priority];
             const sla = evaluateTicketSla(ticket, nowMs);
             const isSelected = ticket.id === selectedTicketId;
+            const jumpTitle = getServiceNavigationLabel(
+              ticket.resource,
+              ticket.category,
+              ticket.authorUsername,
+              actorRole
+            );
 
             const prioDotColor =
               ticket.priority === 'critical'
@@ -86,10 +95,31 @@ export function renderTicketListPaneHtml(options: {
                     ? 'var(--accent-primary)'
                     : 'var(--text-muted)';
 
+            const resourceSummaryHtml = canNavigateToResource
+              ? `
+                <button
+                  type="button"
+                  class="hd-service-chip-link"
+                  style="max-width: 215px; padding: 2px 8px; font-size: 0.75rem;"
+                  data-hd-jump-ticket="${escapeHtml(ticket.id)}"
+                  title="${escapeHtml(jumpTitle)}"
+                >
+                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 12, 'flex-shrink:0;')}
+                  <span class="hd-service-chip-link__label">${escapeHtml(formatResourceSummary(ticket.resource))}</span>
+                  ${iconSvg('externalLink', 11, 'flex-shrink:0;opacity:0.85;')}
+                </button>
+              `
+              : `
+                <span style="font-size: 0.77rem; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; max-width: 205px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                  ${iconSvg(resourceKindIcon(ticket.resource.kind), 13, 'color:var(--text-muted);')}
+                  ${escapeHtml(formatResourceSummary(ticket.resource))}
+                </span>
+              `;
+
             return `
-              <button
-                type="button"
+              <div
                 role="option"
+                tabindex="0"
                 aria-selected="${isSelected ? 'true' : 'false'}"
                 class="hd-queue-item ${isSelected ? 'is-active' : ''} ${sla.state === 'breached' ? 'is-breached' : ''}"
                 data-hd-select-ticket="${escapeHtml(ticket.id)}"
@@ -108,10 +138,7 @@ export function renderTicketListPaneHtml(options: {
                 </div>
 
                 <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px; flex-wrap: wrap;">
-                  <span style="font-size: 0.77rem; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; max-width: 205px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                    ${iconSvg(resourceKindIcon(ticket.resource.kind), 13, 'color:var(--text-muted);')}
-                    ${escapeHtml(formatResourceSummary(ticket.resource))}
-                  </span>
+                  ${resourceSummaryHtml}
                   <span class="${slaBadgeClass(sla.state)}" style="font-size: 0.7rem; padding: 2px 8px;">
                     ${escapeHtml(sla.label)}
                   </span>
@@ -125,7 +152,7 @@ export function renderTicketListPaneHtml(options: {
                        </div>`
                     : ''
                 }
-              </button>
+              </div>
             `;
           })
           .join('')}
