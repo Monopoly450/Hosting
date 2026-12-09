@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { mountHelpDesk } from '../../helpdesk-ts/src/mount.ts';
 
 /**
- * Обёртка для монтирования TypeScript-модуля `helpdesk-ts`
+ * Монтирует TypeScript-модуль `helpdesk-ts` непосредственно
  * во вкладку «Поддержка (HelpDesk)» панели ByteBurners Hosting.
  */
 export default function HelpDeskPanel({ username, userRole }) {
@@ -25,7 +25,6 @@ export default function HelpDeskPanel({ username, userRole }) {
       getHostingAuthToken: () =>
         localStorage.getItem('aegis_admin_token') ||
         localStorage.getItem('aegis_token'),
-      standaloneUrl: '/helpdesk/?source=hosting',
     });
 
     instanceRef.current = app;

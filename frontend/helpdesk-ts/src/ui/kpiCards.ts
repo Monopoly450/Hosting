@@ -7,8 +7,8 @@ import type {
 import { iconSvg } from './icons.ts';
 
 /**
- * Четыре сводные плитки в точном стиле AuditPanel / HostStats хостинга ByteBurners:
- * `.grid-cols-4` -> `.glass-card` + `.connect-tile-icon` (44x44) + крупное число + `.text-muted`.
+ * 4 крупные карточки сводки на базе `.explorer-kpi-grid` / `.explorer-kpi-card`
+ * (точный паттерн `DataExplorerPanel.jsx`).
  */
 export function renderKpiCardsHtml(
   metrics: HelpDeskDashboardMetrics,
@@ -18,117 +18,84 @@ export function renderKpiCardsHtml(
   const complianceText =
     metrics.slaCompliancePercent !== null
       ? `${metrics.slaCompliancePercent}%`
-      : '—';
+      : '100%';
 
   const mttrText =
     metrics.avgResolutionMinutes !== null
       ? formatDurationRu(metrics.avgResolutionMinutes * 60_000)
-      : 'нет данных';
+      : '—';
 
-  const activeOutline =
-    filters.status === 'active_only'
-      ? 'border-color: var(--accent-primary);'
-      : '';
-  const breachedOutline =
-    filters.slaFilter === 'breached'
-      ? 'border-color: var(--status-danger);'
-      : '';
-  const pausedOutline =
-    filters.slaFilter === 'paused'
-      ? 'border-color: var(--accent-primary);'
-      : '';
+  const isActiveSelected =
+    filters.status === 'active_only' && filters.slaFilter === 'all';
+  const isBreachedSelected = filters.slaFilter === 'breached';
+  const isPausedSelected = filters.status === 'waiting_customer';
 
   return `
-    <div class="grid-cols-4" style="margin-bottom: 20px;">
-      <div
-        class="glass-card interactive"
-        role="button"
-        tabindex="0"
+    <div class="explorer-kpi-grid">
+      <button
+        type="button"
+        class="explorer-kpi-card hd-kpi-clickable ${isActiveSelected ? 'is-selected' : ''}"
         data-hd-quick-filter="active"
-        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px; cursor: pointer; ${activeOutline}"
       >
-        <div class="connect-tile-icon" style="width: 44px; height: 44px; margin: 0;">
-          ${iconSvg('messageSquare', 20)}
+        <div class="explorer-kpi-label">
+          <span>${role === 'admin' ? 'Активная очередь' : 'Мои открытые обращения'}</span>
+          <span style="color: var(--accent-primary); display: inline-flex;">${iconSvg('messageSquare', 18)}</span>
         </div>
-        <div>
-          <div style="font-size: 1.5rem; font-weight: 800; color: var(--text-heading); line-height: 1.1;">
-            ${metrics.openCount}
-          </div>
-          <div class="text-muted" style="font-size: 0.8rem;">
-            ${role === 'admin' ? 'Открыто в очереди' : 'Мои открытые'} · всего ${metrics.totalVisible}
-          </div>
+        <div class="explorer-kpi-value">${metrics.openCount}</div>
+        <div class="explorer-kpi-sub">
+          Всего обращений: <strong>${metrics.totalVisible}</strong> · Решено: <strong>${metrics.resolvedOrClosedCount}</strong>
         </div>
-      </div>
+      </button>
 
-      <div
-        class="glass-card interactive"
-        role="button"
-        tabindex="0"
+      <button
+        type="button"
+        class="explorer-kpi-card hd-kpi-clickable ${isBreachedSelected ? 'is-selected-danger' : ''}"
         data-hd-quick-filter="breached"
-        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px; cursor: pointer; ${breachedOutline}"
       >
+        <div class="explorer-kpi-label">
+          <span>Контроль сроков SLA</span>
+          <span style="color: ${metrics.breachedCount > 0 ? 'var(--status-danger)' : 'var(--status-success)'}; display: inline-flex;">
+            ${metrics.breachedCount > 0 ? iconSvg('alertTriangle', 18) : iconSvg('checkCircle', 18)}
+          </span>
+        </div>
         <div
-          class="connect-tile-icon"
-          style="width: 44px; height: 44px; margin: 0; ${
-            metrics.breachedCount > 0
-              ? 'background: var(--status-danger-bg); color: var(--status-danger);'
-              : 'background: var(--bg-surface-hover); color: var(--text-secondary);'
-          }"
+          class="explorer-kpi-value"
+          style="color: ${metrics.breachedCount > 0 ? 'var(--status-danger)' : 'var(--status-success)'};"
         >
-          ${iconSvg('alertTriangle', 20)}
+          ${metrics.breachedCount > 0 ? `${metrics.breachedCount} просрочено` : 'В норме'}
         </div>
-        <div>
-          <div style="font-size: 1.5rem; font-weight: 800; color: ${
-            metrics.breachedCount > 0 ? 'var(--status-danger)' : 'var(--text-heading)'
-          }; line-height: 1.1;">
-            ${metrics.breachedCount}
-          </div>
-          <div class="text-muted" style="font-size: 0.8rem;">
-            Нарушен SLA · риск срыва: ${metrics.atRiskCount}
-          </div>
+        <div class="explorer-kpi-sub">
+          ${
+            metrics.atRiskCount > 0
+              ? `Риск срыва (&lt; 25% окна): <strong>${metrics.atRiskCount}</strong>`
+              : 'Критических отклонений нет'
+          }
         </div>
-      </div>
+      </button>
 
-      <div
-        class="glass-card interactive"
-        role="button"
-        tabindex="0"
-        data-hd-quick-filter="paused"
-        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px; cursor: pointer; ${pausedOutline}"
+      <button
+        type="button"
+        class="explorer-kpi-card hd-kpi-clickable ${isPausedSelected ? 'is-selected' : ''}"
+        data-hd-quick-filter="waiting"
       >
-        <div
-          class="connect-tile-icon"
-          style="width: 44px; height: 44px; margin: 0; background: var(--bg-surface-hover); color: var(--text-primary);"
-        >
-          ${iconSvg('pauseCircle', 20)}
+        <div class="explorer-kpi-label">
+          <span>Ожидание клиента</span>
+          <span style="color: #0284c7; display: inline-flex;">${iconSvg('pauseCircle', 18)}</span>
         </div>
-        <div>
-          <div style="font-size: 1.5rem; font-weight: 800; color: var(--text-heading); line-height: 1.1;">
-            ${metrics.waitingCustomerCount}
-          </div>
-          <div class="text-muted" style="font-size: 0.8rem;">
-            Ожидают клиента (пауза SLA)
-          </div>
+        <div class="explorer-kpi-value">${metrics.waitingCustomerCount}</div>
+        <div class="explorer-kpi-sub">
+          Таймер SLA поставлен на паузу
         </div>
-      </div>
+      </button>
 
-      <div
-        class="glass-card"
-        style="padding: 18px 20px; display: flex; align-items: center; gap: 14px;"
-      >
-        <div
-          class="connect-tile-icon"
-          style="width: 44px; height: 44px; margin: 0; background: var(--status-success-bg); color: var(--status-success);"
-        >
-          ${iconSvg('checkCircle', 20)}
+      <div class="explorer-kpi-card">
+        <div class="explorer-kpi-label">
+          <span>Соблюдение SLA</span>
+          <span style="color: var(--status-success); display: inline-flex;">${iconSvg('shieldCheck', 18)}</span>
         </div>
-        <div>
-          <div style="font-size: 1.5rem; font-weight: 800; color: var(--text-heading); line-height: 1.1;">
-            ${complianceText}
-          </div>
-          <div class="text-muted" style="font-size: 0.8rem;">
-            В рамках SLA · среднее ${mttrText}
-          </div>
+        <div class="explorer-kpi-value">${complianceText}</div>
+        <div class="explorer-kpi-sub">
+          Среднее время решения: <strong>${mttrText}</strong>
         </div>
       </div>
     </div>

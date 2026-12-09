@@ -1,6 +1,7 @@
 import {
   CATEGORY_META,
   PRIORITY_META,
+  RESOURCE_KIND_LABELS,
   formatResourceSummary,
 } from '../domain/metadata.ts';
 import {
@@ -14,6 +15,7 @@ import type {
   TicketCategory,
   TicketPriority,
 } from '../types/helpdesk.ts';
+import { renderCustomSelectHtml, type SelectOptionItem } from './customSelect.ts';
 import { escapeHtml } from './dom.ts';
 import { iconSvg } from './icons.ts';
 
@@ -51,16 +53,17 @@ function getErr(
 }
 
 /**
- * Модальное окно создания обращения на базе нативных классов ByteBurners:
- * `.modal-overlay` -> `.modal-content` -> `.modal-header` + `.input-group` + `.modal-actions`.
+ * Боковая шторка создания обращения (`.slide-over-overlay` -> `.slide-over-content`),
+ * рендерящаяся через портал в `document.body` поверх всей панели ByteBurners Hosting.
  */
-export function renderCreateTicketModalHtml(options: {
+export function renderCreateTicketSlideOverHtml(options: {
   readonly draft: CreateModalDraftState;
   readonly resources: readonly HostingResourceRef[];
   readonly actor: HelpDeskActor;
+  readonly openSelectId: string | null;
   readonly isSubmitting: boolean;
 }): string {
-  const { draft, resources, actor, isSubmitting } = options;
+  const { draft, resources, actor, openSelectId, isSubmitting } = options;
   if (!draft.isOpen) return '';
 
   const selectedResource =
@@ -71,7 +74,20 @@ export function renderCreateTicketModalHtml(options: {
       name: 'Общий вопрос по панели ByteBurners',
     };
 
-  const targetSlaMs = computeTargetSlaDurationMs(draft.priority, draft.category);
+  const categoryItems: readonly SelectOptionItem[] = (
+    Object.keys(CATEGORY_META) as TicketCategory[]
+  ).map((cat) => ({
+    value: cat,
+    label: CATEGORY_META[cat].label,
+  }));
+
+  const resourceItems: readonly SelectOptionItem[] = resources.map(
+    (res, idx) => ({
+      value: String(idx),
+      label: formatResourceSummary(res),
+      sublabel: RESOURCE_KIND_LABELS[res.kind],
+    })
+  );
 
   const titleErr = getErr(draft.fieldErrors, 'title');
   const descErr = getErr(draft.fieldErrors, 'description');
@@ -80,59 +96,41 @@ export function renderCreateTicketModalHtml(options: {
   const tagsErr = getErr(draft.fieldErrors, 'tags');
 
   return `
-    <div class="modal-overlay" id="hd-create-backdrop" role="dialog" aria-modal="true" aria-labelledby="hd-create-modal-title">
-      <div class="modal-content" style="max-width: 580px;">
-        <div class="modal-header">
-          <h2 id="hd-create-modal-title">Новое обращение в поддержку</h2>
+    <div class="slide-over-overlay" id="hd-create-backdrop" role="dialog" aria-modal="true" aria-labelledby="hd-create-drawer-title">
+      <div class="slide-over-content" style="max-width: 540px;">
+        <div class="slide-over-header">
+          <div>
+            <h2 id="hd-create-drawer-title">Новое обращение</h2>
+            <div class="text-muted" style="font-size: 0.8rem; margin-top: 2px;">
+              Заявитель: <strong style="color: var(--text-heading);">${escapeHtml(actor.username)}</strong>
+            </div>
+          </div>
           <button type="button" class="btn-close" data-hd-action="close-create" ${isSubmitting ? 'disabled' : ''}>
             ${iconSvg('x', 18)}
           </button>
         </div>
 
-        <form id="hd-create-form" novalidate>
-          <div style="padding: 20px 24px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; margin-bottom: 16px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-body); font-size: 0.82rem;">
-              <span class="text-muted">Заявитель: <strong style="color: var(--text-heading);">${escapeHtml(actor.username)}</strong></span>
-              <span class="text-muted">Норматив SLA: <strong style="color: var(--accent-primary); font-family: var(--font-mono);">${escapeHtml(formatDurationRu(targetSlaMs))}</strong></span>
-            </div>
-
-            <div class="hd-two-cols">
-              <div class="input-group">
-                <label class="input-label" for="hd-create-category">Категория</label>
-                <select id="hd-create-category" class="form-control">
-                  ${(Object.keys(CATEGORY_META) as TicketCategory[])
-                    .map(
-                      (cat) =>
-                        `<option value="${cat}" ${draft.category === cat ? 'selected' : ''}>${escapeHtml(CATEGORY_META[cat].label)}</option>`
-                    )
-                    .join('')}
-                </select>
-              </div>
-
-              <div class="input-group">
-                <label class="input-label" for="hd-create-priority">Приоритет</label>
-                <select id="hd-create-priority" class="form-control ${prioErr ? 'hd-form-control-invalid' : ''}">
-                  ${(Object.keys(PRIORITY_META) as TicketPriority[])
-                    .map(
-                      (pr) =>
-                        `<option value="${pr}" ${draft.priority === pr ? 'selected' : ''}>${escapeHtml(PRIORITY_META[pr].label)}</option>`
-                    )
-                    .join('')}
-                </select>
-                ${prioErr ? `<div class="hd-field-error">${escapeHtml(prioErr)}</div>` : ''}
-              </div>
+        <form id="hd-create-form" novalidate style="display: flex; flex-direction: column; flex: 1 1 0%; min-height: 0; overflow: hidden;">
+          <div class="slide-over-body">
+            <div class="input-group">
+              <label class="input-label">Категория инфраструктуры</label>
+              ${renderCustomSelectHtml({
+                id: 'create-category',
+                value: draft.category,
+                items: categoryItems,
+                openSelectId,
+              })}
             </div>
 
             <div class="input-group">
-              <label class="input-label" for="hd-create-resource">Связанный ресурс</label>
-              <select id="hd-create-resource" class="form-control ${resErr ? 'hd-form-control-invalid' : ''}">
-                ${resources
-                  .map(
-                    (res, idx) =>
-                      `<option value="${idx}" ${draft.selectedResourceIndex === idx ? 'selected' : ''}>${escapeHtml(formatResourceSummary(res))}</option>`
-                  )
-                  .join('')}
-              </select>
+              <label class="input-label">Связанный ресурс аккаунта</label>
+              ${renderCustomSelectHtml({
+                id: 'create-resource',
+                value: String(draft.selectedResourceIndex),
+                items: resourceItems,
+                openSelectId,
+                invalid: Boolean(resErr),
+              })}
               ${resErr ? `<div class="hd-field-error">${escapeHtml(resErr)}</div>` : ''}
             </div>
 
@@ -140,12 +138,12 @@ export function renderCreateTicketModalHtml(options: {
               selectedResource.kind === 'quota'
                 ? `
                   <div class="input-group">
-                    <label class="input-label" for="hd-create-quota-delta">Запрашиваемое изменение лимитов</label>
+                    <label class="input-label" for="hd-create-quota-delta">Запрашиваемое увеличение квот</label>
                     <input
                       type="text"
                       id="hd-create-quota-delta"
                       class="form-control ${resErr ? 'hd-form-control-invalid' : ''}"
-                      placeholder="+4 vCPU, +8 ГБ RAM"
+                      placeholder="+4 vCPU, +8 ГБ RAM, +50 ГБ LVM"
                       value="${escapeHtml(draft.customQuotaDelta)}"
                     />
                   </div>
@@ -154,24 +152,65 @@ export function renderCreateTicketModalHtml(options: {
             }
 
             <div class="input-group">
+              <label class="input-label">Приоритет и расчётное окно реакции SLA</label>
+              <div class="hd-priority-grid">
+                ${(Object.keys(PRIORITY_META) as TicketPriority[])
+                  .map((pr) => {
+                    const meta = PRIORITY_META[pr];
+                    const targetMs = computeTargetSlaDurationMs(pr, draft.category);
+                    const isSelected = draft.priority === pr;
+                    const dotColor =
+                      pr === 'critical'
+                        ? 'var(--status-danger)'
+                        : pr === 'high'
+                          ? 'var(--status-warning)'
+                          : pr === 'normal'
+                            ? 'var(--accent-primary)'
+                            : 'var(--text-muted)';
+
+                    return `
+                      <button
+                        type="button"
+                        class="hd-priority-tile ${isSelected ? 'is-selected' : ''}"
+                        data-hd-pick-priority="${pr}"
+                      >
+                        <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
+                          <span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 0.86rem; color: var(--text-heading);">
+                            <span style="width: 7px; height: 7px; border-radius: 50%; background: ${dotColor};"></span>
+                            ${escapeHtml(meta.label)}
+                          </span>
+                          ${isSelected ? `<span style="color: var(--accent-primary); display: inline-flex;">${iconSvg('check', 14)}</span>` : ''}
+                        </div>
+                        <span style="font-size: 0.76rem; color: var(--text-secondary); font-family: var(--font-mono);">
+                          SLA: ${escapeHtml(formatDurationRu(targetMs))}
+                        </span>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+              ${prioErr ? `<div class="hd-field-error">${escapeHtml(prioErr)}</div>` : ''}
+            </div>
+
+            <div class="input-group">
               <label class="input-label" for="hd-create-title">Тема обращения</label>
               <input
                 type="text"
                 id="hd-create-title"
                 class="form-control ${titleErr ? 'hd-form-control-invalid' : ''}"
-                placeholder="Краткая суть проблемы (6–120 символов)"
+                placeholder="Краткая суть проблемы или запроса (6–120 символов)"
                 value="${escapeHtml(draft.title)}"
               />
               ${titleErr ? `<div class="hd-field-error">${escapeHtml(titleErr)}</div>` : ''}
             </div>
 
             <div class="input-group">
-              <label class="input-label" for="hd-create-desc">Описание</label>
+              <label class="input-label" for="hd-create-desc">Подробное описание</label>
               <textarea
                 id="hd-create-desc"
-                rows="4"
+                rows="5"
                 class="form-control ${descErr ? 'hd-form-control-invalid' : ''}"
-                placeholder="Симптомы, вывод логов, время возникновения или обоснование запроса"
+                placeholder="Опишите симптомы, вывод ошибок, шаги воспроизведения или обоснование лимитов"
               >${escapeHtml(draft.description)}</textarea>
               ${descErr ? `<div class="hd-field-error">${escapeHtml(descErr)}</div>` : ''}
             </div>
@@ -182,19 +221,19 @@ export function renderCreateTicketModalHtml(options: {
                 type="text"
                 id="hd-create-tags"
                 class="form-control ${tagsErr ? 'hd-form-control-invalid' : ''}"
-                placeholder="kubevirt, lvm, tls"
+                placeholder="kubevirt, postgresql, lvm, tls"
                 value="${escapeHtml(draft.tagsRaw)}"
               />
               ${tagsErr ? `<div class="hd-field-error">${escapeHtml(tagsErr)}</div>` : ''}
             </div>
           </div>
 
-          <div class="modal-actions">
+          <div class="slide-over-actions">
             <button type="button" class="btn btn-secondary" data-hd-action="close-create" ${isSubmitting ? 'disabled' : ''}>
               Отмена
             </button>
             <button type="submit" class="btn btn-primary" ${isSubmitting ? 'disabled' : ''}>
-              ${isSubmitting ? '<span class="spinner"></span> Создание...' : `${iconSvg('plus', 15)} Создать обращение`}
+              ${isSubmitting ? '<span class="spinner"></span> Отправка...' : `${iconSvg('plus', 16)} Создать обращение`}
             </button>
           </div>
         </form>

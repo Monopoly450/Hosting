@@ -21,11 +21,16 @@ import type {
 } from './types/helpdesk.ts';
 import {
   createInitialModalDraft,
-  renderCreateTicketModalHtml,
+  renderCreateTicketSlideOverHtml,
   type CreateModalDraftState,
 } from './ui/createTicketModal.ts';
+import { renderCustomSelectHtml } from './ui/customSelect.ts';
 import { escapeHtml } from './ui/dom.ts';
-import { hasNonDefaultFilters, renderFilterBarHtml } from './ui/filterBar.ts';
+import {
+  hasNonDefaultFilters,
+  renderFilterBarHtml,
+  type HelpDeskViewMode,
+} from './ui/filterBar.ts';
 import { iconSvg } from './ui/icons.ts';
 import { renderKpiCardsHtml } from './ui/kpiCards.ts';
 import './ui/styles.css';
@@ -34,13 +39,13 @@ import {
   type DetailUiDraftState,
 } from './ui/ticketDetailView.ts';
 import { renderTicketListPaneHtml } from './ui/ticketListView.ts';
+import { renderTicketTableViewHtml } from './ui/ticketTableView.ts';
 
 export interface HelpDeskMountOptions {
   readonly layout: 'standalone' | 'embedded';
   readonly initialGateway?: HelpDeskGateway;
   readonly initialActor?: HelpDeskActor;
   readonly getHostingAuthToken?: () => string | null;
-  readonly standaloneUrl?: string;
   readonly initialSimulateFailure?: boolean;
 }
 
@@ -55,6 +60,7 @@ function createEmptyDetailDraft(): DetailUiDraftState {
     resolutionDraft: '',
     transitionCommentDraft: '',
     ratingDraft: 5,
+    triagePriorityDraft: null,
     replyBodyDraft: '',
     replyIsInternal: false,
     fieldErrors: [],
@@ -98,6 +104,12 @@ export function mountHelpDesk(
       role: 'student',
     };
 
+  // Портал в document.body для боковой шторки создания тикета (аналог <Portal> в React),
+  // чтобы оверлей перекрывал сайдбар и верхнюю панель хостинга без проблем с z-index.
+  const portalRoot = document.createElement('div');
+  portalRoot.setAttribute('data-hd-portal', 'true');
+  document.body.appendChild(portalRoot);
+
   let listState: AsyncState<readonly SupportTicket[]> = { status: 'idle' };
   let ticketsCache: readonly SupportTicket[] = [];
   let resourcesCache: readonly HostingResourceRef[] = [
@@ -108,6 +120,8 @@ export function mountHelpDesk(
     },
   ];
 
+  let viewMode: HelpDeskViewMode = 'split';
+  let openSelectId: string | null = null;
   let selectedTicketId: string | null = null;
   let filters: TicketFilterState = { ...DEFAULT_FILTER_STATE };
   let detailDraft: DetailUiDraftState = createEmptyDetailDraft();
@@ -148,10 +162,7 @@ export function mountHelpDesk(
     const currentTheme =
       document.documentElement.getAttribute('data-theme') ?? 'dark';
     const failActive = gateway.isFailureSimulationEnabled();
-    const standaloneHref = options.standaloneUrl ?? '/helpdesk/?source=hosting';
 
-    // Верхняя шапка только для автономного режима (/helpdesk/ или npm run dev) —
-    // повторяет .top-header основной панели ByteBurners
     const standaloneTopHeaderHtml =
       options.layout === 'standalone'
         ? `
@@ -160,7 +171,7 @@ export function mountHelpDesk(
               <div style="display: flex; align-items: center; gap: 12px;">
                 <span class="logo-icon">${iconSvg('layers', 18)}</span>
                 <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
-                  <span style="font-size: 1.1rem; font-weight: 700; color: var(--text-heading); letter-spacing: -0.3px;">ByteBurners</span>
+                  <span style="font-size: 1.12rem; font-weight: 700; color: var(--text-heading); letter-spacing: -0.3px;">ByteBurners</span>
                   <span style="font-size: 0.9rem; color: var(--text-secondary); font-weight: 500;">Поддержка и SLA</span>
                   <span class="badge" style="font-family: var(--font-mono);">
                     ${gateway.kind === 'local' ? 'localStorage' : '/api/helpdesk'}
@@ -171,49 +182,41 @@ export function mountHelpDesk(
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 ${
                   gateway.kind === 'local'
-                    ? `
-                      <select id="hd-actor-switcher" class="form-control" style="width: auto; padding: 6px 32px 6px 10px; font-size: 0.82rem;" aria-label="Активный профиль">
-                        ${DEMO_ACTORS.map(
-                          (a) =>
-                            `<option value="${escapeHtml(a.username)}" ${a.username === actor.username ? 'selected' : ''}>
-                              ${escapeHtml(a.displayName)}
-                             </option>`
-                        ).join('')}
-                      </select>
-                    `
-                    : `<span class="badge badge-info">${iconSvg('user', 12)} ${escapeHtml(actor.username)} (${actor.role === 'admin' ? 'админ' : 'клиент'})</span>`
-                }
-
-                ${
-                  getToken()
-                    ? `
-                      <button type="button" class="btn btn-secondary btn-sm" data-hd-action="toggle-gateway">
-                        ${gateway.kind === 'local' ? 'Подключить API хостинга' : 'Демо localStorage'}
-                      </button>
-                    `
-                    : ''
+                    ? renderCustomSelectHtml({
+                        id: 'standalone-actor',
+                        value: actor.username,
+                        items: DEMO_ACTORS.map((a) => ({
+                          value: a.username,
+                          label: a.displayName,
+                        })),
+                        openSelectId,
+                        compact: true,
+                        style: 'width: 230px;',
+                      })
+                    : `<span class="badge badge-info">${iconSvg('user', 12)} ${escapeHtml(actor.username)}</span>`
                 }
 
                 <button
                   type="button"
                   class="btn ${failActive ? 'btn-danger' : 'btn-secondary'} btn-sm"
+                  style="height: 38px;"
                   data-hd-action="toggle-failure"
                   title="Проверка обработки отказа асинхронного запроса"
                 >
-                  ${iconSvg('wifiOff', 13)} ${failActive ? 'Сбой API: вкл' : 'Тест отказа API'}
+                  ${iconSvg('wifiOff', 14)} ${failActive ? 'Сбой API: вкл' : 'Тест отказа API'}
                 </button>
 
                 ${
                   gateway.kind === 'local'
                     ? `
-                      <button type="button" class="btn btn-secondary btn-sm" data-hd-action="reset-demo" ${isMutating ? 'disabled' : ''} title="Восстановить начальный набор данных">
-                        ${iconSvg('rotateCcw', 13)} Сброс
+                      <button type="button" class="btn btn-secondary btn-sm" style="height: 38px;" data-hd-action="reset-demo" ${isMutating ? 'disabled' : ''}>
+                        ${iconSvg('rotateCcw', 14)} Сброс
                       </button>
                     `
                     : ''
                 }
 
-                <button type="button" class="header-icon-btn" data-hd-action="toggle-theme" title="Сменить тему оформления">
+                <button type="button" class="header-icon-btn" style="width: 38px; height: 38px;" data-hd-action="toggle-theme" title="Сменить тему">
                   ${currentTheme === 'dark' ? iconSvg('sun', 16) : iconSvg('moon', 16)}
                 </button>
               </div>
@@ -225,7 +228,7 @@ export function mountHelpDesk(
     const errorAlertHtml =
       listState.status === 'error'
         ? `
-          <div class="alert alert-danger" role="alert" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+          <div class="alert alert-danger" role="alert" style="margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
             <span style="display: inline-flex; align-items: center; gap: 8px;">
               ${iconSvg('alertTriangle', 16)}
               <span>${escapeHtml(listState.message)}</span>
@@ -233,7 +236,7 @@ export function mountHelpDesk(
             <div style="display: flex; gap: 8px;">
               ${
                 failActive
-                  ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="disable-failure-and-retry">Отключить тест сбоя и повторить</button>`
+                  ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="disable-failure-and-retry">Отключить сбой и повторить</button>`
                   : ''
               }
               ${
@@ -248,7 +251,7 @@ export function mountHelpDesk(
 
     const toastAlertHtml = toastBanner
       ? `
-        <div class="alert alert-${toastBanner.tone}" role="status" style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+        <div class="alert alert-${toastBanner.tone}" role="status" style="margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
           <span>${escapeHtml(toastBanner.text)}</span>
           <button type="button" class="btn-close" style="width: 26px; height: 26px;" data-hd-action="dismiss-toast">
             ${iconSvg('x', 14)}
@@ -257,73 +260,103 @@ export function mountHelpDesk(
       `
       : '';
 
-    const panelBodyHtml = `
-      <div class="panel-container">
-        <div class="panel-header">
-          <div>
-            <p class="panel-subtitle">
-              Обращения по виртуальным машинам, базам данных, хранилищам и доменам с контролем сроков SLA
-            </p>
+    // Верхняя карточка действий в стиле .ext-top-bar (DataExplorerPanel / ExternalServersAgentPanel)
+    const topBarHtml = `
+      <div class="ext-top-bar">
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span class="ext-live-dot"></span>
+            <strong style="font-size: 1.02rem; color: var(--text-heading);">
+              ${actor.role === 'admin' ? 'Инженерная очередь техподдержки и контроль SLA' : 'Служба технической поддержки пользователей'}
+            </strong>
+            <span class="badge ${actor.role === 'admin' ? 'badge-warning' : 'badge-info'}">
+              ${actor.role === 'admin' ? 'Администратор' : `Клиент: ${escapeHtml(actor.username)}`}
+            </span>
           </div>
-
-          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-            <button type="button" class="btn btn-secondary" data-hd-action="refresh" ${listState.status === 'loading' ? 'disabled' : ''}>
-              ${iconSvg('refresh', 15)} Обновить
-            </button>
-            ${
-              options.layout === 'embedded'
-                ? `
-                  <a href="${escapeHtml(standaloneHref)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
-                    ${iconSvg('externalLink', 15)} Отдельная панель
-                  </a>
-                `
-                : ''
-            }
-            <button type="button" class="btn btn-primary" data-hd-action="open-create">
-              ${iconSvg('plus', 16)} Новое обращение
-            </button>
-          </div>
+          <span style="font-size: 0.85rem; color: var(--text-secondary);">
+            Привязка обращений к ВМ, базам данных, S3-бакетам и доменам · автоматическая пауза SLA при ожидании ответа клиента
+          </span>
         </div>
 
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-hd-action="refresh"
+            ${listState.status === 'loading' ? 'disabled' : ''}
+          >
+            ${iconSvg('refresh', 15)} Обновить
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-hd-action="open-create"
+          >
+            ${iconSvg('plus', 16)} Новое обращение
+          </button>
+        </div>
+      </div>
+    `;
+
+    const mainWorkspaceHtml =
+      viewMode === 'table'
+        ? renderTicketTableViewHtml({
+            tickets: visibleTickets,
+            actorRole: actor.role,
+            hasActiveFilters: hasNonDefaultFilters(filters),
+            nowMs,
+          })
+        : `
+          <div class="hd-split-layout">
+            ${renderTicketListPaneHtml({
+              tickets: visibleTickets,
+              totalScopedCount: ticketsCache.length,
+              selectedTicketId: selectedTicket?.id ?? null,
+              isLoading: listState.status === 'loading',
+              hasActiveFilters: hasNonDefaultFilters(filters),
+              actorRole: actor.role,
+              nowMs,
+            })}
+
+            ${renderTicketDetailPaneHtml({
+              ticket: selectedTicket,
+              actor,
+              draft: detailDraft,
+              openSelectId,
+              isBusy: isMutating,
+              nowMs,
+            })}
+          </div>
+        `;
+
+    const stackHtml = `
+      <div class="hd-stack">
+        ${topBarHtml}
         ${errorAlertHtml}
         ${toastAlertHtml}
-
         ${renderKpiCardsHtml(metrics, filters, actor.role)}
-        ${renderFilterBarHtml(filters)}
-
-        <div class="hd-grid">
-          ${renderTicketListPaneHtml({
-            tickets: visibleTickets,
-            totalScopedCount: ticketsCache.length,
-            selectedTicketId: selectedTicket?.id ?? null,
-            isLoading: listState.status === 'loading',
-            hasActiveFilters: hasNonDefaultFilters(filters),
-            actorRole: actor.role,
-            nowMs,
-          })}
-
-          ${renderTicketDetailPaneHtml({
-            ticket: selectedTicket,
-            actor,
-            draft: detailDraft,
-            isBusy: isMutating,
-            nowMs,
-          })}
-        </div>
-
-        ${renderCreateTicketModalHtml({
-          draft: modalDraft,
-          resources: resourcesCache,
-          actor,
-          isSubmitting: isMutating,
+        ${renderFilterBarHtml({
+          filters,
+          metrics,
+          viewMode,
+          openSelectId,
         })}
+        ${mainWorkspaceHtml}
       </div>
     `;
 
     container.innerHTML =
       options.layout === 'standalone'
-        ? `${standaloneTopHeaderHtml}<main class="content-container">${panelBodyHtml}</main>`
-        : panelBodyHtml;
+        ? `${standaloneTopHeaderHtml}<main class="content-container">${stackHtml}</main>`
+        : stackHtml;
+
+    portalRoot.innerHTML = renderCreateTicketSlideOverHtml({
+      draft: modalDraft,
+      resources: resourcesCache,
+      actor,
+      openSelectId,
+      isSubmitting: isMutating,
+    });
 
     if (preserveSearchFocus) {
       const nextSearch =
@@ -372,16 +405,124 @@ export function mountHelpDesk(
     listState = { status: 'success', data: ticketsCache };
   };
 
-  const onClick = (event: MouseEvent): void => {
+  const applyCustomSelectChoice = (selectId: string, val: string): void => {
+    openSelectId = null;
+    switch (selectId) {
+      case 'filter-category':
+        filters = { ...filters, category: val as TicketCategory | 'all' };
+        render();
+        break;
+      case 'filter-sort':
+        filters = { ...filters, sortBy: val as TicketSortBy };
+        render();
+        break;
+      case 'triage-priority':
+        detailDraft = {
+          ...detailDraft,
+          triagePriorityDraft: val as TicketPriority,
+        };
+        render();
+        break;
+      case 'create-category':
+        modalDraft = { ...modalDraft, category: val as TicketCategory };
+        render();
+        break;
+      case 'create-resource':
+        modalDraft = {
+          ...modalDraft,
+          selectedResourceIndex: Number(val) || 0,
+        };
+        render();
+        break;
+      case 'standalone-actor': {
+        const nextActor = DEMO_ACTORS.find((a) => a.username === val);
+        if (nextActor) {
+          actor = nextActor;
+          detailDraft = createEmptyDetailDraft();
+          toastBanner = null;
+          void loadData();
+        }
+        break;
+      }
+    }
+  };
+
+  const handleDomClick = (event: MouseEvent): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
 
-    if (target.id === 'hd-create-backdrop' && !isMutating) {
-      modalDraft = { ...modalDraft, isOpen: false };
+    // 1. CustomSelect toggle & option pick
+    const selectToggle = target.closest<HTMLElement>('[data-hd-select-toggle]');
+    if (selectToggle) {
+      const id = selectToggle.getAttribute('data-hd-select-toggle');
+      openSelectId = openSelectId === id ? null : id;
       render();
       return;
     }
 
+    const selectPick = target.closest<HTMLElement>('[data-hd-select-pick]');
+    if (selectPick) {
+      const id = selectPick.getAttribute('data-hd-select-pick');
+      const val = selectPick.getAttribute('data-hd-select-val');
+      if (id && val !== null) {
+        applyCustomSelectChoice(id, val);
+      }
+      return;
+    }
+
+    if (openSelectId !== null && !target.closest('[data-hd-select-root]')) {
+      openSelectId = null;
+      render();
+    }
+
+    // 2. Закрытие шторки по клику на затемнённый фон
+    if (target.id === 'hd-create-backdrop' && !isMutating) {
+      modalDraft = { ...modalDraft, isOpen: false };
+      openSelectId = null;
+      render();
+      return;
+    }
+
+    // 3. Выбор приоритета плитками в Slide-Over шторке
+    const prioTile = target.closest<HTMLElement>('[data-hd-pick-priority]');
+    if (prioTile) {
+      const pr = prioTile.getAttribute(
+        'data-hd-pick-priority'
+      ) as TicketPriority | null;
+      if (pr) {
+        modalDraft = { ...modalDraft, priority: pr };
+        render();
+      }
+      return;
+    }
+
+    // 4. Переключение режима представления (Инспектор / Таблица)
+    const viewBtn = target.closest<HTMLElement>('[data-hd-view-mode]');
+    if (viewBtn) {
+      const nextMode = viewBtn.getAttribute(
+        'data-hd-view-mode'
+      ) as HelpDeskViewMode | null;
+      if (nextMode && nextMode !== viewMode) {
+        viewMode = nextMode;
+        render();
+      }
+      return;
+    }
+
+    // 5. Открытие тикета из таблицы в сплит-инспекторе
+    const openFromTable = target.closest<HTMLElement>('[data-hd-open-in-split]');
+    if (openFromTable) {
+      const id = openFromTable.getAttribute('data-hd-open-in-split');
+      if (id) {
+        selectedTicketId = id;
+        viewMode = 'split';
+        detailDraft = createEmptyDetailDraft();
+        render();
+      }
+      return;
+    }
+
+    // 6. Выбор тикета в левой очереди
     const selectBtn = target.closest<HTMLElement>('[data-hd-select-ticket]');
     if (selectBtn) {
       const nextId = selectBtn.getAttribute('data-hd-select-ticket');
@@ -393,6 +534,28 @@ export function mountHelpDesk(
       return;
     }
 
+    // 7. Переключатель публичного ответа / внутренней заметки
+    const replyModeBtn = target.closest<HTMLElement>('[data-hd-reply-mode]');
+    if (replyModeBtn) {
+      const mode = replyModeBtn.getAttribute('data-hd-reply-mode');
+      detailDraft = {
+        ...detailDraft,
+        replyIsInternal: mode === 'internal',
+      };
+      render();
+      return;
+    }
+
+    // 8. Оценка звёздами при закрытии тикета
+    const ratingBtn = target.closest<HTMLElement>('[data-hd-set-rating]');
+    if (ratingBtn) {
+      const r = Number(ratingBtn.getAttribute('data-hd-set-rating')) || 5;
+      detailDraft = { ...detailDraft, ratingDraft: r };
+      render();
+      return;
+    }
+
+    // 9. Вкладки фильтрации статусов и KPI-карточки
     const chipBtn = target.closest<HTMLElement>('[data-hd-chip]');
     if (chipBtn) {
       const key = chipBtn.getAttribute('data-hd-chip');
@@ -403,12 +566,6 @@ export function mountHelpDesk(
           ...filters,
           status: 'all',
           slaFilter: filters.slaFilter === 'breached' ? 'all' : 'breached',
-        };
-      } else if (key === 'sla_at_risk') {
-        filters = {
-          ...filters,
-          status: 'all',
-          slaFilter: filters.slaFilter === 'at_risk' ? 'all' : 'at_risk',
         };
       } else if (key) {
         filters = {
@@ -430,17 +587,25 @@ export function mountHelpDesk(
           slaFilter: 'all',
           status: filters.status === 'active_only' ? 'all' : 'active_only',
         };
-      } else if (qf === 'breached' || qf === 'paused') {
+      } else if (qf === 'breached') {
         filters = {
           ...filters,
           status: 'all',
-          slaFilter: filters.slaFilter === qf ? 'all' : qf,
+          slaFilter: filters.slaFilter === 'breached' ? 'all' : 'breached',
+        };
+      } else if (qf === 'waiting') {
+        filters = {
+          ...filters,
+          slaFilter: 'all',
+          status:
+            filters.status === 'waiting_customer' ? 'all' : 'waiting_customer',
         };
       }
       render();
       return;
     }
 
+    // 10. Переходы статусов (State Machine)
     const transitionBtn = target.closest<HTMLElement>('[data-hd-transition-to]');
     if (transitionBtn) {
       const nextStatus = transitionBtn.getAttribute(
@@ -479,7 +644,7 @@ export function mountHelpDesk(
           detailDraft = createEmptyDetailDraft();
           toastBanner = {
             tone: 'success',
-            text: `Статус обращения ${updated.code} изменён.`,
+            text: `Статус обращения ${updated.code} обновлён.`,
           };
         } catch (err: unknown) {
           toastBanner = {
@@ -494,6 +659,7 @@ export function mountHelpDesk(
       return;
     }
 
+    // 11. Общие действия кнопок
     const actionEl = target.closest<HTMLElement>('[data-hd-action]');
     if (!actionEl) return;
     const action = actionEl.getAttribute('data-hd-action');
@@ -501,10 +667,12 @@ export function mountHelpDesk(
     switch (action) {
       case 'open-create':
         modalDraft = { ...createInitialModalDraft(), isOpen: true };
+        openSelectId = null;
         render();
         break;
       case 'close-create':
         modalDraft = { ...modalDraft, isOpen: false };
+        openSelectId = null;
         render();
         break;
       case 'cancel-transition':
@@ -559,28 +727,6 @@ export function mountHelpDesk(
         render();
         break;
       }
-      case 'toggle-gateway': {
-        if (gateway.kind === 'local') {
-          gateway = apiGateway;
-          const savedUser =
-            window.localStorage.getItem('aegis_username') || 'admin';
-          const savedRole =
-            window.localStorage.getItem('aegis_role') === 'admin'
-              ? 'admin'
-              : 'student';
-          actor = {
-            username: savedUser,
-            displayName: savedUser,
-            role: savedRole,
-          };
-        } else {
-          gateway = localGateway;
-          actor = DEMO_ACTORS[0] ?? actor;
-        }
-        toastBanner = null;
-        void loadData();
-        break;
-      }
       case 'reset-demo': {
         if (!gateway.resetDemoData) break;
         const resetFn = gateway.resetDemoData.bind(gateway);
@@ -593,7 +739,7 @@ export function mountHelpDesk(
             listState = { status: 'success', data: ticketsCache };
             toastBanner = {
               tone: 'success',
-              text: 'Начальный набор данных в localStorage восстановлен.',
+              text: 'Демо-данные в localStorage восстановлены.',
             };
           } catch (err: unknown) {
             toastBanner = {
@@ -611,12 +757,10 @@ export function mountHelpDesk(
         const currentTicket =
           ticketsCache.find((t) => t.id === selectedTicketId) ?? null;
         if (!currentTicket) break;
-        const prioEl =
-          container.querySelector<HTMLSelectElement>('#hd-triage-priority');
         const assigneeEl =
           container.querySelector<HTMLInputElement>('#hd-triage-assignee');
-        const nextPriority = (prioEl?.value ??
-          currentTicket.priority) as TicketPriority;
+        const nextPriority =
+          detailDraft.triagePriorityDraft ?? currentTicket.priority;
         const nextAssignee = assigneeEl?.value.trim() || null;
 
         void (async (): Promise<void> => {
@@ -629,9 +773,10 @@ export function mountHelpDesk(
               assigneeUsername: nextAssignee,
             });
             replaceUpdatedTicket(updated);
+            detailDraft = { ...detailDraft, triagePriorityDraft: null };
             toastBanner = {
               tone: 'success',
-              text: `Параметры обращения ${updated.code} сохранены.`,
+              text: `Назначение и приоритет обращения ${updated.code} сохранены.`,
             };
           } catch (err: unknown) {
             toastBanner = {
@@ -648,7 +793,28 @@ export function mountHelpDesk(
     }
   };
 
-  const onInputOrChange = (event: Event): void => {
+  const handleOutsidePointerDown = (event: PointerEvent): void => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (openSelectId !== null && !target.closest('[data-hd-select-root]')) {
+      openSelectId = null;
+      render();
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') {
+      if (openSelectId !== null) {
+        openSelectId = null;
+        render();
+      } else if (modalDraft.isOpen && !isMutating) {
+        modalDraft = { ...modalDraft, isOpen: false };
+        render();
+      }
+    }
+  };
+
+  const handleInput = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
 
@@ -657,43 +823,11 @@ export function mountHelpDesk(
       render();
       return;
     }
-
-    if (target instanceof HTMLSelectElement && target.id === 'hd-actor-switcher') {
-      const nextActor = DEMO_ACTORS.find((a) => a.username === target.value);
-      if (nextActor) {
-        actor = nextActor;
-        detailDraft = createEmptyDetailDraft();
-        toastBanner = null;
-        void loadData();
-      }
-      return;
-    }
-
-    const filterAttr = target.getAttribute('data-hd-filter');
-    if (filterAttr && target instanceof HTMLSelectElement) {
-      const val = target.value;
-      if (filterAttr === 'category') {
-        filters = { ...filters, category: val as TicketCategory | 'all' };
-      } else if (filterAttr === 'sortBy') {
-        filters = { ...filters, sortBy: val as TicketSortBy };
-      }
-      render();
-      return;
-    }
-
     if (
       target instanceof HTMLTextAreaElement &&
       target.id === 'hd-reply-textarea'
     ) {
       detailDraft = { ...detailDraft, replyBodyDraft: target.value };
-      return;
-    }
-    if (
-      target instanceof HTMLInputElement &&
-      target.id === 'hd-reply-internal'
-    ) {
-      detailDraft = { ...detailDraft, replyIsInternal: target.checked };
-      render();
       return;
     }
     if (
@@ -711,32 +845,9 @@ export function mountHelpDesk(
       return;
     }
     if (
-      target instanceof HTMLSelectElement &&
-      target.id === 'hd-rating-select'
+      target instanceof HTMLInputElement &&
+      target.id === 'hd-create-quota-delta'
     ) {
-      detailDraft = { ...detailDraft, ratingDraft: Number(target.value) || 5 };
-      return;
-    }
-
-    if (target instanceof HTMLSelectElement && target.id === 'hd-create-category') {
-      modalDraft = { ...modalDraft, category: target.value as TicketCategory };
-      render();
-      return;
-    }
-    if (target instanceof HTMLSelectElement && target.id === 'hd-create-priority') {
-      modalDraft = { ...modalDraft, priority: target.value as TicketPriority };
-      render();
-      return;
-    }
-    if (target instanceof HTMLSelectElement && target.id === 'hd-create-resource') {
-      modalDraft = {
-        ...modalDraft,
-        selectedResourceIndex: Number(target.value) || 0,
-      };
-      render();
-      return;
-    }
-    if (target instanceof HTMLInputElement && target.id === 'hd-create-quota-delta') {
       modalDraft = { ...modalDraft, customQuotaDelta: target.value };
       return;
     }
@@ -744,7 +855,10 @@ export function mountHelpDesk(
       modalDraft = { ...modalDraft, title: target.value };
       return;
     }
-    if (target instanceof HTMLTextAreaElement && target.id === 'hd-create-desc') {
+    if (
+      target instanceof HTMLTextAreaElement &&
+      target.id === 'hd-create-desc'
+    ) {
       modalDraft = { ...modalDraft, description: target.value };
       return;
     }
@@ -754,7 +868,7 @@ export function mountHelpDesk(
     }
   };
 
-  const onSubmit = (event: SubmitEvent): void => {
+  const handleSubmit = (event: SubmitEvent): void => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
     event.preventDefault();
@@ -788,12 +902,13 @@ export function mountHelpDesk(
           });
           ticketsCache = [created, ...ticketsCache];
           selectedTicketId = created.id;
+          viewMode = 'split';
           listState = { status: 'success', data: ticketsCache };
           modalDraft = createInitialModalDraft();
           detailDraft = createEmptyDetailDraft();
           toastBanner = {
             tone: 'success',
-            text: `Обращение ${created.code} создано.`,
+            text: `Обращение ${created.code} зарегистрировано.`,
           };
         } catch (err: unknown) {
           const norm = normalizeUnknownError(err);
@@ -881,7 +996,7 @@ export function mountHelpDesk(
           detailDraft = createEmptyDetailDraft();
           toastBanner = {
             tone: 'success',
-            text: `Статус обращения ${updated.code} обновлён.`,
+            text: `Статус обращения ${updated.code} изменён.`,
           };
         } catch (err: unknown) {
           const norm = normalizeUnknownError(err);
@@ -898,18 +1013,21 @@ export function mountHelpDesk(
     }
   };
 
-  container.addEventListener('click', onClick);
-  container.addEventListener('input', onInputOrChange);
-  container.addEventListener('change', onInputOrChange);
-  container.addEventListener('submit', onSubmit);
+  container.addEventListener('click', handleDomClick);
+  portalRoot.addEventListener('click', handleDomClick);
+  container.addEventListener('input', handleInput);
+  portalRoot.addEventListener('input', handleInput);
+  container.addEventListener('submit', handleSubmit);
+  portalRoot.addEventListener('submit', handleSubmit);
+  document.addEventListener('pointerdown', handleOutsidePointerDown);
+  document.addEventListener('keydown', handleKeyDown);
 
   const slaTickerId = window.setInterval(() => {
     const active = document.activeElement;
     const isTyping =
       active instanceof HTMLInputElement ||
-      active instanceof HTMLTextAreaElement ||
-      active instanceof HTMLSelectElement;
-    if (!isTyping && !modalDraft.isOpen && !isMutating) {
+      active instanceof HTMLTextAreaElement;
+    if (!isTyping && !modalDraft.isOpen && openSelectId === null && !isMutating) {
       render();
     }
   }, 30_000);
@@ -919,11 +1037,16 @@ export function mountHelpDesk(
   return {
     destroy(): void {
       window.clearInterval(slaTickerId);
-      container.removeEventListener('click', onClick);
-      container.removeEventListener('input', onInputOrChange);
-      container.removeEventListener('change', onInputOrChange);
-      container.removeEventListener('submit', onSubmit);
+      container.removeEventListener('click', handleDomClick);
+      portalRoot.removeEventListener('click', handleDomClick);
+      container.removeEventListener('input', handleInput);
+      portalRoot.removeEventListener('input', handleInput);
+      container.removeEventListener('submit', handleSubmit);
+      portalRoot.removeEventListener('submit', handleSubmit);
+      document.removeEventListener('pointerdown', handleOutsidePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
       container.innerHTML = '';
+      portalRoot.remove();
     },
     setActor(nextActor: HelpDeskActor): void {
       if (

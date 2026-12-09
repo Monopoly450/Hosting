@@ -1,11 +1,15 @@
 import { CATEGORY_META } from '../domain/metadata.ts';
 import type {
+  HelpDeskDashboardMetrics,
   TicketCategory,
   TicketFilterState,
   TicketSortBy,
 } from '../types/helpdesk.ts';
+import { renderCustomSelectHtml, type SelectOptionItem } from './customSelect.ts';
 import { escapeHtml } from './dom.ts';
 import { iconSvg } from './icons.ts';
+
+export type HelpDeskViewMode = 'split' | 'table';
 
 export function hasNonDefaultFilters(filters: TicketFilterState): boolean {
   return (
@@ -19,127 +23,146 @@ export function hasNonDefaultFilters(filters: TicketFilterState): boolean {
 }
 
 /**
- * Компактная строка поиска и `.filter-chip` в точном стиле DnsManagerPanel / AuditPanel.
- * Без нагромождения шести выпадающих списков в ряд.
+ * Единая панель сегментированных вкладок `.explorer-seg-tabs` + поиск + `CustomSelect`
+ * в точном стиле `DataExplorerPanel.jsx`.
  */
-export function renderFilterBarHtml(filters: TicketFilterState): string {
-  const statusChips: readonly {
-    readonly key: string;
-    readonly label: string;
-    readonly isActive: boolean;
-  }[] = [
-    {
-      key: 'all',
-      label: 'Все',
-      isActive: filters.status === 'all' && filters.slaFilter === 'all',
-    },
-    {
-      key: 'active_only',
-      label: 'Активные',
-      isActive: filters.status === 'active_only' && filters.slaFilter === 'all',
-    },
-    {
-      key: 'new',
-      label: 'Новые',
-      isActive: filters.status === 'new',
-    },
-    {
-      key: 'in_progress',
-      label: 'В работе',
-      isActive: filters.status === 'in_progress',
-    },
-    {
-      key: 'waiting_customer',
-      label: 'Ожидают ответа',
-      isActive: filters.status === 'waiting_customer',
-    },
-    {
-      key: 'resolved',
-      label: 'Решено',
-      isActive: filters.status === 'resolved',
-    },
-    {
-      key: 'sla_breached',
-      label: 'Просрочен SLA',
-      isActive: filters.slaFilter === 'breached',
-    },
-    {
-      key: 'sla_at_risk',
-      label: 'Риск срыва',
-      isActive: filters.slaFilter === 'at_risk',
-    },
+export function renderFilterBarHtml(options: {
+  readonly filters: TicketFilterState;
+  readonly metrics: HelpDeskDashboardMetrics;
+  readonly viewMode: HelpDeskViewMode;
+  readonly openSelectId: string | null;
+}): string {
+  const { filters, metrics, viewMode, openSelectId } = options;
+
+  const categoryItems: readonly SelectOptionItem[] = [
+    { value: 'all', label: 'Все категории' },
+    ...(Object.keys(CATEGORY_META) as TicketCategory[]).map((cat) => ({
+      value: cat,
+      label: CATEGORY_META[cat].label,
+    })),
   ];
 
-  const sortOptions: readonly { value: TicketSortBy; label: string }[] = [
+  const sortItems: readonly SelectOptionItem[] = [
     { value: 'sla_urgency', label: 'По срочности SLA' },
     { value: 'priority_desc', label: 'По приоритету' },
     { value: 'updated_desc', label: 'По обновлению' },
     { value: 'created_desc', label: 'Сначала новые' },
   ];
 
+  const isAll = filters.status === 'all' && filters.slaFilter === 'all';
+  const isActive = filters.status === 'active_only' && filters.slaFilter === 'all';
+  const isWaiting = filters.status === 'waiting_customer';
+  const isResolved = filters.status === 'resolved';
+  const isBreached = filters.slaFilter === 'breached';
+
   return `
-    <div class="hd-toolbar-row">
-      <div class="hd-search-wrap">
-        <span class="hd-search-icon">${iconSvg('search', 15)}</span>
-        <input
-          type="search"
-          id="hd-search-input"
-          class="form-control"
-          style="padding-left: 36px; padding-top: 8px; padding-bottom: 8px; font-size: 0.85rem;"
-          placeholder="Поиск по коду HD-..., теме, имени ВМ/БД, автору или тегу"
-          value="${escapeHtml(filters.searchQuery)}"
-        />
+    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+        <!-- Переключатель представления (Инспектор / Таблица) -->
+        <div class="explorer-seg-tabs">
+          <button
+            type="button"
+            class="explorer-seg-tab ${viewMode === 'split' ? 'active' : ''}"
+            data-hd-view-mode="split"
+          >
+            ${iconSvg('columns', 15)} Инспектор
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${viewMode === 'table' ? 'active' : ''}"
+            data-hd-view-mode="table"
+          >
+            ${iconSvg('table', 15)} Таблица
+          </button>
+        </div>
+
+        <!-- Сегментированные фильтры статусов со счётчиками -->
+        <div class="explorer-seg-tabs">
+          <button
+            type="button"
+            class="explorer-seg-tab ${isAll ? 'active' : ''}"
+            data-hd-chip="all"
+            style="padding: 7px 12px; font-size: 0.84rem;"
+          >
+            Все <span class="explorer-seg-count">${metrics.totalVisible}</span>
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isActive ? 'active' : ''}"
+            data-hd-chip="active_only"
+            style="padding: 7px 12px; font-size: 0.84rem;"
+          >
+            Открытые <span class="explorer-seg-count">${metrics.openCount}</span>
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isWaiting ? 'active' : ''}"
+            data-hd-chip="waiting_customer"
+            style="padding: 7px 12px; font-size: 0.84rem;"
+          >
+            Ожидают ответа
+            ${metrics.waitingCustomerCount > 0 ? `<span class="explorer-seg-count">${metrics.waitingCustomerCount}</span>` : ''}
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isResolved ? 'active' : ''}"
+            data-hd-chip="resolved"
+            style="padding: 7px 12px; font-size: 0.84rem;"
+          >
+            Решено
+          </button>
+          <button
+            type="button"
+            class="explorer-seg-tab ${isBreached ? 'active' : ''}"
+            data-hd-chip="sla_breached"
+            style="padding: 7px 12px; font-size: 0.84rem;"
+          >
+            Просрочен SLA
+            ${metrics.breachedCount > 0 ? `<span class="explorer-seg-count danger">${metrics.breachedCount}</span>` : ''}
+          </button>
+        </div>
       </div>
 
-      <select
-        class="form-control"
-        data-hd-filter="category"
-        aria-label="Категория"
-        style="width: auto; min-width: 210px; padding-top: 8px; padding-bottom: 8px; font-size: 0.84rem;"
-      >
-        <option value="all" ${filters.category === 'all' ? 'selected' : ''}>Все категории</option>
-        ${(Object.keys(CATEGORY_META) as TicketCategory[])
-          .map(
-            (cat) =>
-              `<option value="${cat}" ${filters.category === cat ? 'selected' : ''}>${escapeHtml(CATEGORY_META[cat].label)}</option>`
-          )
-          .join('')}
-      </select>
+      <!-- Поиск + CustomSelect категории и сортировки -->
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; flex: 1 1 360px; justify-content: flex-end;">
+        <div style="position: relative; min-width: 220px; max-width: 340px; flex: 1 1 220px;">
+          <span style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; display: inline-flex;">
+            ${iconSvg('search', 15)}
+          </span>
+          <input
+            type="search"
+            id="hd-search-input"
+            class="form-control"
+            style="padding-left: 36px; height: 38px; font-size: 0.86rem;"
+            placeholder="Поиск по HD-коду, теме, ресурсу, автору..."
+            value="${escapeHtml(filters.searchQuery)}"
+          />
+        </div>
 
-      <select
-        class="form-control"
-        data-hd-filter="sortBy"
-        aria-label="Сортировка"
-        style="width: auto; min-width: 175px; padding-top: 8px; padding-bottom: 8px; font-size: 0.84rem;"
-      >
-        ${sortOptions
-          .map(
-            (opt) =>
-              `<option value="${opt.value}" ${filters.sortBy === opt.value ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`
-          )
-          .join('')}
-      </select>
-    </div>
+        ${renderCustomSelectHtml({
+          id: 'filter-category',
+          value: filters.category,
+          items: categoryItems,
+          openSelectId,
+          compact: true,
+          style: 'width: 215px;',
+        })}
 
-    <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 18px;">
-      ${statusChips
-        .map(
-          (chip) => `
-            <button
-              type="button"
-              class="filter-chip ${chip.isActive ? 'active' : ''}"
-              data-hd-chip="${chip.key}"
-            >
-              ${escapeHtml(chip.label)}
-            </button>
-          `
-        )
-        .join('')}
-      ${
-        hasNonDefaultFilters(filters)
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-hd-action="reset-filters">Сбросить</button>`
-          : ''
-      }
+        ${renderCustomSelectHtml({
+          id: 'filter-sort',
+          value: filters.sortBy as TicketSortBy,
+          items: sortItems,
+          openSelectId,
+          compact: true,
+          style: 'width: 185px;',
+        })}
+
+        ${
+          hasNonDefaultFilters(filters)
+            ? `<button type="button" class="btn btn-secondary btn-sm" style="height: 38px;" data-hd-action="reset-filters">Сбросить</button>`
+            : ''
+        }
+      </div>
     </div>
   `;
 }
