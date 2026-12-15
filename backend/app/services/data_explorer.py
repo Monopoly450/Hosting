@@ -3293,14 +3293,22 @@ def rotate_agent_token(db, user_id: int) -> str:
 
 
 def _build_candidate_base_urls(primary_base: str) -> list[str]:
-    """Строит список URL панели: основной домен + прямой резерв по IP сервера (:8000 и :8443)
-    на случай контроллеров домена AD или машин в локальной сети без внешнего DNS."""
-    urls = []
+    """Строит список URL панели: основной домен + PANEL_DOMAIN + прямой резерв по IP сервера (:8000 и :8443)
+    и локальному мосту ВМ (172.20.0.1:8000) на случай проблем с TLS/прокси, NAT-петлёй или AD DNS."""
+    urls: list[str] = []
     if primary_base:
-        urls.append(primary_base.rstrip("/"))
-    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        clean_primary = primary_base.strip().rstrip("/")
+        if clean_primary:
+            urls.append(clean_primary)
+    is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    if not is_pytest:
         try:
-            from app.services.domains import host_ip
+            from app.services.domains import host_ip, panel_domain
+            pdom = (panel_domain() or "").strip().rstrip("/")
+            if pdom:
+                pdom_url = pdom if "://" in pdom else f"https://{pdom}"
+                if pdom_url not in urls:
+                    urls.append(pdom_url)
             hip = (host_ip() or "").strip()
         except Exception:
             hip = (os.getenv("AEGIS_HOST_IP") or "").strip()
@@ -3310,6 +3318,8 @@ def _build_candidate_base_urls(primary_base: str) -> list[str]:
         for cand in (f"http://{hip}:8000", f"https://{hip}:8443"):
             if cand not in urls:
                 urls.append(cand)
+    if not is_pytest and "http://172.20.0.1:8000" not in urls:
+        urls.append("http://172.20.0.1:8000")
     return urls or ["http://127.0.0.1:8000"]
 
 
@@ -3602,13 +3612,22 @@ $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {{ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction SilentlyContinue }} catch {{}}
 try {{
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
   [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {{ $true }}
-  [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+  [System.Net.ServicePointManager]::CheckCertificateRevocationList = $false
+  [System.Net.ServicePointManager]::Expect100Continue = $false
+  if ([int][System.Net.ServicePointManager]::SecurityProtocol -ne 0) {{
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072
+  }}
 }} catch {{}}
 
-$ReportUrls = @({ps_urls_literal})
-$PollUrls = @({ps_poll_literal})
+$script:HasCurlExe = $false
+try {{
+  $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+  if ($curlCmd) {{ $script:HasCurlExe = $true }}
+}} catch {{}}
+
+$script:ReportUrls = @({ps_urls_literal})
+$script:PollUrls = @({ps_poll_literal})
 $script:LoopSeconds = {eff_loop}
 $InstallService = {'$true' if install_service else '$false'}
 $script:AgentMode = '{agent_mode}'
@@ -3617,6 +3636,112 @@ $IsAdmin = $false
 try {{
   $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }} catch {{}}
+
+function Invoke-ByteBurnersPostJson {{
+  param([string]$Uri, [byte[]]$Utf8Bytes)
+  $lastDetail = ''
+  if ($script:HasCurlExe) {{
+    $tmpPayload = Join-Path $env:TEMP ("bb-rep-" + $PID + "-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + ".json")
+    try {{
+      [System.IO.File]::WriteAllBytes($tmpPayload, $Utf8Bytes)
+      foreach ($noProxyFlag in @($true, $false)) {{
+        $cOut = $null
+        if ($noProxyFlag) {{
+          $cOut = & curl.exe -fsSLk --ssl-no-revoke --noproxy "*" --connect-timeout 7 --max-time 25 -X POST -H "Content-Type: application/json; charset=utf-8" --data-binary "@$tmpPayload" $Uri 2>&1
+        }} else {{
+          $cOut = & curl.exe -fsSLk --ssl-no-revoke --connect-timeout 7 --max-time 25 -X POST -H "Content-Type: application/json; charset=utf-8" --data-binary "@$tmpPayload" $Uri 2>&1
+        }}
+        if ($LASTEXITCODE -eq 0 -and $cOut) {{
+          $rawTxt = ($cOut | Out-String).Trim()
+          if ($rawTxt.StartsWith('{{')) {{
+            $parsedObj = $rawTxt | ConvertFrom-Json
+            if ($parsedObj) {{ return @{{ ok = $true; data = $parsedObj; err = '' }} }}
+          }}
+        }} else {{
+          $lastDetail = ($cOut | Out-String).Trim()
+        }}
+      }}
+    }} catch {{
+      $lastDetail = $_.Exception.Message
+    }} finally {{
+      if (Test-Path -LiteralPath $tmpPayload) {{ Remove-Item -LiteralPath $tmpPayload -Force -ErrorAction SilentlyContinue }}
+    }}
+  }}
+  foreach ($protoVal in @(0, 3072)) {{
+    foreach ($bypassProxy in @($true, $false)) {{
+      try {{
+        $irArgs = @{{
+          Uri = $Uri
+          Method = 'Post'
+          ContentType = 'application/json; charset=utf-8'
+          Body = $Utf8Bytes
+          TimeoutSec = 20
+        }}
+        if ($PSVersionTable.PSVersion.Major -ge 6) {{
+          $irArgs['SkipCertificateCheck'] = $true
+          if ($bypassProxy) {{ $irArgs['NoProxy'] = $true }}
+        }} else {{
+          try {{ [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]$protoVal }} catch {{}}
+          if ($bypassProxy) {{
+            [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+          }} else {{
+            [System.Net.WebRequest]::DefaultWebProxy = [System.Net.WebRequest]::GetSystemWebProxy()
+          }}
+        }}
+        $respObj = Invoke-RestMethod @irArgs
+        return @{{ ok = $true; data = $respObj; err = '' }}
+      }} catch {{
+        $lastDetail = $_.Exception.Message
+      }}
+    }}
+    if ($PSVersionTable.PSVersion.Major -ge 6) {{ break }}
+  }}
+  return @{{ ok = $false; data = $null; err = $lastDetail }}
+}}
+
+function Invoke-ByteBurnersGetJson {{
+  param([string]$Uri)
+  if ($script:HasCurlExe) {{
+    foreach ($noProxyFlag in @($true, $false)) {{
+      try {{
+        $cOut = $null
+        if ($noProxyFlag) {{
+          $cOut = & curl.exe -fsSLk --ssl-no-revoke --noproxy "*" --connect-timeout 3 --max-time 5 $Uri 2>$null
+        }} else {{
+          $cOut = & curl.exe -fsSLk --ssl-no-revoke --connect-timeout 3 --max-time 5 $Uri 2>$null
+        }}
+        if ($LASTEXITCODE -eq 0 -and $cOut) {{
+          $rawTxt = ($cOut | Out-String).Trim()
+          if ($rawTxt.StartsWith('{{')) {{
+            $parsedObj = $rawTxt | ConvertFrom-Json
+            if ($parsedObj) {{ return $parsedObj }}
+          }}
+        }}
+      }} catch {{}}
+    }}
+  }}
+  foreach ($protoVal in @(0, 3072)) {{
+    foreach ($bypassProxy in @($true, $false)) {{
+      try {{
+        $pArgs = @{{ Uri = $Uri; Method = 'Get'; TimeoutSec = 4 }}
+        if ($PSVersionTable.PSVersion.Major -ge 6) {{
+          $pArgs['SkipCertificateCheck'] = $true
+          if ($bypassProxy) {{ $pArgs['NoProxy'] = $true }}
+        }} else {{
+          try {{ [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]$protoVal }} catch {{}}
+          if ($bypassProxy) {{
+            [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+          }} else {{
+            [System.Net.WebRequest]::DefaultWebProxy = [System.Net.WebRequest]::GetSystemWebProxy()
+          }}
+        }}
+        return (Invoke-RestMethod @pArgs)
+      }} catch {{}}
+    }}
+    if ($PSVersionTable.PSVersion.Major -ge 6) {{ break }}
+  }}
+  return $null
+}}
 
 if (-not $BackgroundWorker) {{
   Write-Host ""
@@ -3635,20 +3760,27 @@ function Send-ByteBurnersSnapshot {{
   $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonPayload)
   $sentOk = $false
   $errList = @()
-  foreach ($u in $ReportUrls) {{
-    try {{
-      $irArgs = @{{
-        Uri = $u
-        Method = 'Post'
-        ContentType = 'application/json; charset=utf-8'
-        Body = $utf8Bytes
-        TimeoutSec = 25
+  for ($uIdx = 0; $uIdx -lt $script:ReportUrls.Count; $uIdx++) {{
+    $u = $script:ReportUrls[$uIdx]
+    $postRes = Invoke-ByteBurnersPostJson -Uri $u -Utf8Bytes $utf8Bytes
+    if ($postRes.ok) {{
+      $resp = $postRes.data
+      if ($uIdx -gt 0) {{
+        $winRep = $script:ReportUrls[$uIdx]
+        $restRep = @()
+        for ($ri = 0; $ri -lt $script:ReportUrls.Count; $ri++) {{
+          if ($ri -ne $uIdx) {{ $restRep += $script:ReportUrls[$ri] }}
+        }}
+        $script:ReportUrls = @($winRep) + $restRep
+        if ($uIdx -lt $script:PollUrls.Count) {{
+          $winPoll = $script:PollUrls[$uIdx]
+          $restPoll = @()
+          for ($pi = 0; $pi -lt $script:PollUrls.Count; $pi++) {{
+            if ($pi -ne $uIdx) {{ $restPoll += $script:PollUrls[$pi] }}
+          }}
+          $script:PollUrls = @($winPoll) + $restPoll
+        }}
       }}
-      if ($PSVersionTable.PSVersion.Major -ge 6) {{
-        $irArgs['SkipCertificateCheck'] = $true
-        $irArgs['NoProxy'] = $true
-      }}
-      $resp = Invoke-RestMethod @irArgs
       if ($resp -and $null -ne $resp.interval_seconds -and ($script:AgentMode -ne 'once')) {{
         $srvInt = [int]$resp.interval_seconds
         if ($srvInt -ne $script:LoopSeconds) {{
@@ -3671,8 +3803,8 @@ function Send-ByteBurnersSnapshot {{
       }}
       $sentOk = $true
       break
-    }} catch {{
-      $errList += "$u -> $($_.Exception.Message)"
+    }} else {{
+      $errList += "$u -> $($postRes.err)"
     }}
   }}
   if (-not $sentOk -and -not $BackgroundWorker) {{
@@ -3682,28 +3814,24 @@ function Send-ByteBurnersSnapshot {{
 
 function Test-ByteBurnersRemoteRefresh {{
   $midEsc = [uri]::EscapeDataString([string]$script:LastMachineId)
-  foreach ($pu in $PollUrls) {{
-    try {{
-      $pArgs = @{{ Uri = "$pu&machine_id=$midEsc"; Method = 'Get'; TimeoutSec = 3 }}
-      if ($PSVersionTable.PSVersion.Major -ge 6) {{ $pArgs['SkipCertificateCheck'] = $true; $pArgs['NoProxy'] = $true }}
-      $pr = Invoke-RestMethod @pArgs
-      if ($pr) {{
-        if ($null -ne $pr.interval_seconds -and ($script:AgentMode -ne 'once')) {{
-          $newInt = [int]$pr.interval_seconds
-          if ($newInt -ne $script:LoopSeconds) {{
-            $oldInt = $script:LoopSeconds
-            $script:LoopSeconds = $newInt
-            if (-not $BackgroundWorker) {{
-              $txtInt = if ($newInt -gt 0) {{ "каждые $newInt сек" }} else {{ "пауза" }}
-              Write-Host "`r  [Панель] Интервал отправки изменён в веб-панели: $txtInt                    " -ForegroundColor Magenta
-            }}
-            if ($newInt -gt 0 -and ($oldInt -le 0 -or $newInt -lt $oldInt)) {{ return $true }}
+  foreach ($pu in $script:PollUrls) {{
+    $pr = Invoke-ByteBurnersGetJson -Uri "$pu&machine_id=$midEsc"
+    if ($pr) {{
+      if ($null -ne $pr.interval_seconds -and ($script:AgentMode -ne 'once')) {{
+        $newInt = [int]$pr.interval_seconds
+        if ($newInt -ne $script:LoopSeconds) {{
+          $oldInt = $script:LoopSeconds
+          $script:LoopSeconds = $newInt
+          if (-not $BackgroundWorker) {{
+            $txtInt = if ($newInt -gt 0) {{ "каждые $newInt сек" }} else {{ "пауза" }}
+            Write-Host "`r  [Панель] Интервал отправки изменён в веб-панели: $txtInt                    " -ForegroundColor Magenta
           }}
+          if ($newInt -gt 0 -and ($oldInt -le 0 -or $newInt -lt $oldInt)) {{ return $true }}
         }}
-        if ($pr.refresh_now) {{ return $true }}
       }}
+      if ($pr.refresh_now) {{ return $true }}
       return $false
-    }} catch {{}}
+    }}
   }}
   return $false
 }}
@@ -3818,6 +3946,7 @@ def build_linux_agent_script(
     base_candidates = _build_candidate_base_urls(panel_url)
     candidate_urls = [f"{b}/api/data-explorer/agent/report-raw?{qs}" for b in base_candidates]
     poll_urls = [f"{b}/api/data-explorer/agent/poll?token={url_quote(token, safe='')}" for b in base_candidates]
+    sh_base_urls = " ".join(f"'{b}'" for b in base_candidates)
     sh_urls = " ".join(f"'{u}'" for u in candidate_urls)
     sh_poll_urls = " ".join(f"'{u}'" for u in poll_urls)
 
@@ -3940,7 +4069,11 @@ elif [ "$INSTALL_SVC" = "1" ] && command -v systemctl >/dev/null 2>&1 && [ "$(id
   collect_once
   cat "$0" > /usr/local/bin/byteburners-agent.sh 2>/dev/null || true
   if [ ! -s /usr/local/bin/byteburners-agent.sh ] || ! grep -q "parse_json_int" /usr/local/bin/byteburners-agent.sh 2>/dev/null; then
-    curl -fsSLk "{base_candidates[0]}/api/data-explorer/agent/install.sh?{qs}&loop={eff_loop}&service=1" > /usr/local/bin/byteburners-agent.sh
+    for _bu in {sh_base_urls}; do
+      if curl -fsSLk --connect-timeout 6 --max-time 20 "$_bu/api/data-explorer/agent/install.sh?{qs}&loop={eff_loop}&service=1" > /usr/local/bin/byteburners-agent.sh 2>/dev/null && grep -q "parse_json_int" /usr/local/bin/byteburners-agent.sh 2>/dev/null; then
+        break
+      fi
+    done
   fi
   chmod +x /usr/local/bin/byteburners-agent.sh
   cat <<'EOF' > /etc/systemd/system/byteburners-agent.service
@@ -3971,7 +4104,11 @@ elif [ "$INSTALL_SVC" = "1" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "
   mkdir -p /usr/local/bin
   cat "$0" > /usr/local/bin/byteburners-agent.sh 2>/dev/null || true
   if [ ! -s /usr/local/bin/byteburners-agent.sh ] || ! grep -q "parse_json_int" /usr/local/bin/byteburners-agent.sh 2>/dev/null; then
-    curl -fsSLk "{base_candidates[0]}/api/data-explorer/agent/install.sh?{qs}&loop={eff_loop}&service=1" > /usr/local/bin/byteburners-agent.sh
+    for _bu in {sh_base_urls}; do
+      if curl -fsSLk --connect-timeout 6 --max-time 20 "$_bu/api/data-explorer/agent/install.sh?{qs}&loop={eff_loop}&service=1" > /usr/local/bin/byteburners-agent.sh 2>/dev/null && grep -q "parse_json_int" /usr/local/bin/byteburners-agent.sh 2>/dev/null; then
+        break
+      fi
+    done
   fi
   chmod +x /usr/local/bin/byteburners-agent.sh
   PLIST_PATH="/Library/LaunchDaemons/ru.byteburners.agent.plist"

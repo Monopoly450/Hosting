@@ -17,6 +17,7 @@ from app.models.models import (
     VMTask,
 )
 from app.services.data_explorer import (
+    _build_candidate_base_urls,
     build_data_explorer_overview,
     build_linux_agent_script,
     build_windows_agent_script,
@@ -110,7 +111,9 @@ def get_data_explorer_overview(
         tok = ensure_agent_token(db, current_user.id)
         overview = build_data_explorer_overview(db, current_user, live_collect=live)
         overview["agent_token"] = tok
-        overview["panel_url"] = _resolve_public_panel_url(request)
+        panel_url = _resolve_public_panel_url(request)
+        overview["panel_url"] = panel_url
+        overview["panel_candidate_urls"] = _build_candidate_base_urls(panel_url)
         return overview
     finally:
         db.close()
@@ -139,7 +142,9 @@ def trigger_data_collection(
             target_node_key=target_key,
         )
         overview["agent_token"] = tok
-        overview["panel_url"] = _resolve_public_panel_url(request)
+        panel_url = _resolve_public_panel_url(request)
+        overview["panel_url"] = panel_url
+        overview["panel_candidate_urls"] = _build_candidate_base_urls(panel_url)
         return overview
     finally:
         db.close()
@@ -180,7 +185,9 @@ def upsert_node_credentials(
             target_node_key=req.node_key.strip() if req.collect_now else None,
         )
         overview["agent_token"] = tok
-        overview["panel_url"] = _resolve_public_panel_url(request)
+        panel_url = _resolve_public_panel_url(request)
+        overview["panel_url"] = panel_url
+        overview["panel_candidate_urls"] = _build_candidate_base_urls(panel_url)
         matched_node = next((n for n in overview.get("nodes", []) if n["node_key"] == req.node_key.strip()), None)
         return {
             "credential": saved,
@@ -227,6 +234,7 @@ def get_agent_config(
         return {
             "token": tok,
             "panel_url": panel_url,
+            "panel_candidate_urls": _build_candidate_base_urls(panel_url),
             "default_interval": cfg.get("default_interval", 30),
             "windows_ps1_url": f"{panel_url}/api/data-explorer/agent/win/{tok}",
             "linux_sh_url": f"{panel_url}/api/data-explorer/agent/linux/{tok}",
@@ -258,8 +266,10 @@ def update_agent_interval_endpoint(
         )
         tok = ensure_agent_token(db, current_user.id)
         overview = build_data_explorer_overview(db, current_user, live_collect=False)
+        panel_url = _resolve_public_panel_url(request)
         overview["agent_token"] = tok
-        overview["panel_url"] = _resolve_public_panel_url(request)
+        overview["panel_url"] = panel_url
+        overview["panel_candidate_urls"] = _build_candidate_base_urls(panel_url)
         return {**res, "overview": overview}
     finally:
         db.close()
@@ -277,6 +287,7 @@ def rotate_user_agent_token(
         return {
             "token": tok,
             "panel_url": panel_url,
+            "panel_candidate_urls": _build_candidate_base_urls(panel_url),
         }
     finally:
         db.close()

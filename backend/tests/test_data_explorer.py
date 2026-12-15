@@ -1249,6 +1249,50 @@ AGENT_META|30|service
     assert snap["processes"][0]["mem_mb"] == 500.0
 
 
+def test_windows_agent_tls13_curl_fallback_and_candidate_urls(explorer_db, monkeypatch):
+    """Проверяет защиту Windows-агента от ошибки Schannel/прокси ('Базовое соединение закрыто'):
+    1) Наличие curl.exe --ssl-no-revoke с обходом и учётом системного прокси + сохранение SystemDefault (TLS 1.3);
+    2) Передачу panel_candidate_urls (домен + прямой IP :8000 / :8443) в /api/data-explorer и /agent/config.
+    """
+    from app.services.data_explorer import build_windows_agent_script, ensure_agent_token
+
+    monkeypatch.setattr(explorer_db, "close", lambda: None)
+    monkeypatch.setattr(data_explorer_api, "SessionLocal", lambda: explorer_db)
+    monkeypatch.setenv("AEGIS_HOST_IP", "192.168.31.10")
+
+    admin = User(username="admin", password_hash="h", role="admin")
+    explorer_db.add(admin)
+    explorer_db.commit()
+    ensure_agent_token(explorer_db, admin.id)
+
+    fake_req = Request({
+        "type": "http",
+        "method": "GET",
+        "path": "/api/data-explorer",
+        "scheme": "https",
+        "headers": [(b"host", b"panel.unic.byteburners.ru")],
+    })
+    overview = data_explorer_api.get_data_explorer_overview(fake_req, live=False, current_user=admin)
+    assert overview["panel_url"] == "https://panel.unic.byteburners.ru"
+    assert "https://panel.unic.byteburners.ru" in overview["panel_candidate_urls"]
+    assert "http://192.168.31.10:8000" in overview["panel_candidate_urls"]
+    assert "https://192.168.31.10:8443" in overview["panel_candidate_urls"]
+
+    cfg = data_explorer_api.get_agent_config(fake_req, current_user=admin)
+    assert cfg["panel_candidate_urls"] == overview["panel_candidate_urls"]
+
+    ps1 = build_windows_agent_script("https://panel.unic.byteburners.ru", cfg["token"], loop_seconds=30, install_service=True)
+    assert all(ord(c) < 128 for c in ps1)
+    inner_ps = base64.b64decode("".join(re.findall(r"'([A-Za-z0-9+/=]+)'", ps1))).decode("utf-8")
+    assert "--ssl-no-revoke" in inner_ps
+    assert "CheckCertificateRevocationList = $false" in inner_ps
+    assert "GetSystemWebProxy()" in inner_ps
+    assert "New-Object System.Net.WebProxy" in inner_ps
+    assert "http://192.168.31.10:8000/api/data-explorer/agent/report" in inner_ps
+    assert "https://192.168.31.10:8443/api/data-explorer/agent/report" in inner_ps
+
+
+
 
 
 

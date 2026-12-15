@@ -180,27 +180,58 @@ const ExternalServersAgentPanel = ({ onOpenConnectSSH, onNavigateToDataExplorer,
   const effectiveBaseUrl = (customBaseUrl || window.location.origin || '').replace(/\/+$/, '');
   const originBase = (window.location.origin || '').replace(/\/+$/, '');
 
-  // Короткая и аккуратная ссылка на умный автоагент
-  const scriptUrl = useMemo(() => {
-    if (!token || !effectiveBaseUrl) return '';
+  // Список адресов скрипта (основной домен + прямые резервы по IP :8000 / :8443 / мосту 172.20.0.1)
+  const candidateScriptUrls = useMemo(() => {
+    if (!token || !effectiveBaseUrl) return [];
     const osSlug = scriptOs === 'windows' ? 'win' : 'linux';
-    const params = new URLSearchParams();
-    if (wizardIntervalSec !== 30) params.set('loop', String(wizardIntervalSec));
-    if (customLabel.trim()) params.set('label', customLabel.trim());
-    if (effectiveBaseUrl && effectiveBaseUrl !== originBase) {
-      params.set('base_url', effectiveBaseUrl);
+    const basePool = [
+      effectiveBaseUrl,
+      ...(Array.isArray(data?.panel_candidate_urls) ? data.panel_candidate_urls : []),
+    ];
+    const seen = new Set();
+    const urls = [];
+    for (const rawBase of basePool) {
+      const cleanBase = String(rawBase || '').trim().replace(/\/+$/, '');
+      if (!cleanBase || seen.has(cleanBase)) continue;
+      seen.add(cleanBase);
+      const params = new URLSearchParams();
+      if (wizardIntervalSec !== 30) params.set('loop', String(wizardIntervalSec));
+      if (customLabel.trim()) params.set('label', customLabel.trim());
+      if (cleanBase === effectiveBaseUrl && effectiveBaseUrl !== originBase) {
+        params.set('base_url', effectiveBaseUrl);
+      }
+      const qs = params.toString();
+      urls.push(`${cleanBase}/api/data-explorer/agent/${osSlug}/${encodeURIComponent(token)}${qs ? `?${qs}` : ''}`);
     }
-    const qs = params.toString();
-    return `${effectiveBaseUrl}/api/data-explorer/agent/${osSlug}/${encodeURIComponent(token)}${qs ? `?${qs}` : ''}`;
-  }, [token, effectiveBaseUrl, originBase, scriptOs, wizardIntervalSec, customLabel]);
+    return urls;
+  }, [token, effectiveBaseUrl, originBase, data?.panel_candidate_urls, scriptOs, wizardIntervalSec, customLabel]);
+
+  const scriptUrl = candidateScriptUrls[0] || '';
 
   const oneLineCommand = useMemo(() => {
-    if (!scriptUrl) return '';
+    if (!scriptUrl || candidateScriptUrls.length === 0) return '';
     if (scriptOs === 'windows') {
-      return `[Net.ServicePointManager]::SecurityProtocol=3072;[Net.ServicePointManager]::ServerCertificateValidationCallback={$true};irm "${scriptUrl}"|iex`;
+      const psUrls = candidateScriptUrls.map((u) => `'${u.replace(/'/g, '%27')}'`).join(',');
+      return (
+        `$u=@(${psUrls});$s=$null;$e=@();` +
+        `foreach($x in $u){` +
+        `if(Get-Command curl.exe -EA 0){$s=(& curl.exe -fsSLk --ssl-no-revoke --noproxy "*" --connect-timeout 6 --max-time 20 $x 2>$null)|Out-String;if($s -notmatch 'bbChunks'){$s=(& curl.exe -fsSLk --ssl-no-revoke --connect-timeout 6 --max-time 20 $x 2>$null)|Out-String}};` +
+        `if($s -match 'bbChunks'){break};` +
+        `[Net.ServicePointManager]::ServerCertificateValidationCallback={$true};[Net.ServicePointManager]::CheckCertificateRevocationList=$false;[Net.ServicePointManager]::Expect100Continue=$false;` +
+        `foreach($p in @(0,3072)){foreach($np in @($true,$false)){try{if($PSVersionTable.PSVersion.Major -ge 6){$a=@{Uri=$x;TimeoutSec=15;SkipCertificateCheck=$true};if($np){$a.NoProxy=$true};$s=[string](irm @a)}else{try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]$p}catch{};if($np){[Net.WebRequest]::DefaultWebProxy=New-Object Net.WebProxy}else{[Net.WebRequest]::DefaultWebProxy=[Net.WebRequest]::GetSystemWebProxy()};$s=[string](irm $x -TimeoutSec 15)};if($s -match 'bbChunks'){break}}catch{$e+="$x -> $($_.Exception.Message)"}};if($s -match 'bbChunks' -or $PSVersionTable.PSVersion.Major -ge 6){break}};` +
+        `if($s -match 'bbChunks'){break}` +
+        `};` +
+        `if($s -match 'bbChunks'){iex $s}else{Write-Host ("ByteBurners Agent connection failed:\`n"+(($e|Select-Object -Unique) -join "\`n")) -ForegroundColor Red}`
+      );
     }
-    return `curl -fsSLk "${scriptUrl}" | sudo sh`;
-  }, [scriptUrl, scriptOs]);
+    if (candidateScriptUrls.length === 1) {
+      return `curl -fsSLk --connect-timeout 8 --max-time 25 "${scriptUrl}" | sudo sh`;
+    }
+    const curlChain = candidateScriptUrls
+      .map((u) => `curl -fsSLk --connect-timeout 6 --max-time 20 "${u}"`)
+      .join(' || ');
+    return `(${curlChain}) | sudo sh`;
+  }, [scriptUrl, candidateScriptUrls, scriptOs]);
 
   const handleCopyCommand = () => {
     if (!oneLineCommand) return;
