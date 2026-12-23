@@ -516,6 +516,22 @@ if DJANGO_ORM_AVAILABLE:
             return redirect("dns_provider_config")
 
 
+    class ProviderDeleteView(DnsRoleAccessMixin, View):
+        """Удаление сохранённого подключения провайдера (кроме основного из .env)."""
+
+        required_dns_perm = PERM_MANAGE_PROVIDERS
+        audit_action = "delete_provider"
+
+        def post(self, request: HttpRequest, config_id: int, *args: Any, **kwargs: Any) -> HttpResponse:
+            svc = self.get_service()
+            try:
+                res = svc.delete_provider_config(self.get_actor(), config_id)
+                messages.success(request, f"Подключение «{res['deleted_name']}» удалено.")
+            except (DnsValidationError, DnsZoneNotFoundError) as err:
+                messages.error(request, str(err))
+            return redirect("dns_provider_config")
+
+
     class LogListView(DnsRoleAccessMixin, TemplateView):
         """Раздел истории операций (DnsChangeLog), отчётов SyncResult и аудита UserAuditLog."""
 

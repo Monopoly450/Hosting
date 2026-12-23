@@ -13,6 +13,7 @@ from ..domain.models import (
     SyncReport,
     SyncStatus,
     build_fqdn,
+    identify_env_primary_connection_id,
     normalize_fqdn,
     normalize_subdomain,
 )
@@ -59,10 +60,36 @@ class InMemoryProviderConfigRepository:
         row = self._rows.get(int(config_id))
         return row["encrypted_token"] if row else ""
 
+    def get_env_primary_id(self) -> Optional[int]:
+        items = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "provider_type": row["provider_type"],
+                "token": self._cipher.decrypt(row["encrypted_token"]),
+                "is_active": bool(row["is_active"]),
+            }
+            for row in self._rows.values()
+        ]
+        return identify_env_primary_connection_id(items)
+
     def list_all(self) -> List[Dict[str, Any]]:
+        decrypted = [
+            (row, self._cipher.decrypt(row["encrypted_token"]))
+            for row in self._rows.values()
+        ]
+        primary_id = identify_env_primary_connection_id([
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "provider_type": row["provider_type"],
+                "token": plain,
+                "is_active": bool(row["is_active"]),
+            }
+            for row, plain in decrypted
+        ])
         result: List[Dict[str, Any]] = []
-        for row in self._rows.values():
-            plain = self._cipher.decrypt(row["encrypted_token"])
+        for row, plain in decrypted:
             result.append({
                 "id": row["id"],
                 "name": row["name"],
@@ -72,9 +99,25 @@ class InMemoryProviderConfigRepository:
                 "timeout_sec": row["timeout_sec"],
                 "max_retries": row["max_retries"],
                 "is_active": row["is_active"],
+                "is_env_primary": bool(primary_id is not None and row["id"] == primary_id),
                 "created_by_id": row.get("created_by_id"),
             })
         return result
+
+    def delete_by_id(self, config_id: int) -> Optional[int]:
+        cid = int(config_id)
+        if cid not in self._rows:
+            return None
+        del self._rows[cid]
+
+        remaining = list(reversed(list(self._rows.values())))
+        active_rem = next((r for r in remaining if r["is_active"]), None)
+        if active_rem is None and remaining:
+            rem_primary_id = self.get_env_primary_id()
+            chosen = next((r for r in remaining if r["id"] == rem_primary_id), remaining[0])
+            chosen["is_active"] = True
+            return int(chosen["id"])
+        return int(active_rem["id"]) if active_rem is not None else None
 
     def save(self, config: ProviderConfigEntity) -> ProviderConfigEntity:
         existing_id = config.id

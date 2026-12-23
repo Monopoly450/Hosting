@@ -15,7 +15,10 @@
           <td class="mono">{{ c.provider_type }}</td>
           <td><code>{{ c.masked_token }}</code></td>
           <td class="mono">{{ c.timeout_sec }} с · {{ c.max_retries }} попыток</td>
-          <td>{% if c.is_active %}<span class="badge badge-synced">Активно</span>{% else %}<span class="badge badge-pending">Выключено</span>{% endif %}</td>
+          <td>
+            {% if c.is_active %}<span class="badge badge-synced">Активно</span>{% else %}<span class="badge badge-pending">Выключено</span>{% endif %}
+            {% if c.is_env_primary %}<span class="badge badge-synced" style="margin-left:4px;">Основное (.env)</span>{% endif %}
+          </td>
           <td style="text-align:right; white-space:nowrap;">
             <a href="{% url 'dns_provider_config' %}?edit={{ c.id }}" class="btn btn-secondary btn-sm" style="margin-right:6px;">Редактировать токен</a>
             <form method="post" action="{% url 'dns_provider_test' %}" style="margin:0; display:inline;">
@@ -23,6 +26,12 @@
               <input type="hidden" name="connection_id" value="{{ c.id }}">
               <button type="submit" class="btn btn-secondary btn-sm">Проверить связь</button>
             </form>
+            {% if not c.is_env_primary %}
+            <form method="post" action="{% url 'dns_provider_delete' c.id %}" style="margin:0 0 0 6px; display:inline;" onsubmit="return confirm('Удалить сохранённое подключение «{{ c.name }}»?');">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-secondary btn-sm" style="color:#e5484d;">Удалить</button>
+            </form>
+            {% endif %}
           </td>
         </tr>
         {% empty %}

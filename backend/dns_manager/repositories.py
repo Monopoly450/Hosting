@@ -14,6 +14,7 @@ from .domain.models import (
     SyncReport,
     SyncStatus,
     build_fqdn,
+    identify_env_primary_connection_id,
     normalize_fqdn,
     normalize_subdomain,
 )
@@ -108,11 +109,36 @@ if DJANGO_ORM_AVAILABLE:
             row = TimewebConnection.objects.filter(is_active=True).order_by("-id").first()
             return self._to_entity(row) if row else None
 
+        def get_env_primary_id(self) -> Optional[int]:
+            self.ensure_env_seed()
+            rows = list(TimewebConnection.objects.order_by("-id"))
+            return identify_env_primary_connection_id([
+                {
+                    "id": r.id,
+                    "name": r.name,
+                    "provider_type": r.provider_type,
+                    "token": self._cipher.decrypt(r.encrypted_token),
+                    "is_active": bool(r.is_active),
+                }
+                for r in rows
+            ])
+
         def list_all(self) -> List[Dict[str, Any]]:
             self.ensure_env_seed()
+            rows = list(TimewebConnection.objects.order_by("-id"))
+            decrypted = [(r, self._cipher.decrypt(r.encrypted_token)) for r in rows]
+            primary_id = identify_env_primary_connection_id([
+                {
+                    "id": r.id,
+                    "name": r.name,
+                    "provider_type": r.provider_type,
+                    "token": plain,
+                    "is_active": bool(r.is_active),
+                }
+                for r, plain in decrypted
+            ])
             out: List[Dict[str, Any]] = []
-            for r in TimewebConnection.objects.order_by("-id"):
-                plain = self._cipher.decrypt(r.encrypted_token)
+            for r, plain in decrypted:
                 out.append({
                     "id": r.id,
                     "name": r.name,
@@ -122,9 +148,39 @@ if DJANGO_ORM_AVAILABLE:
                     "timeout_sec": float(r.timeout_sec),
                     "max_retries": int(r.max_retries),
                     "is_active": bool(r.is_active),
+                    "is_env_primary": bool(primary_id is not None and r.id == primary_id),
                     "created_by_id": r.created_by_id,
                 })
             return out
+
+        @transaction.atomic
+        def delete_by_id(self, config_id: int) -> Optional[int]:
+            cid = int(config_id)
+            row = TimewebConnection.objects.filter(id=cid).first()
+            if row is None:
+                return None
+            remaining = list(TimewebConnection.objects.exclude(id=cid).order_by("-id"))
+            active_rem = next((r for r in remaining if r.is_active), None)
+            if active_rem is None and remaining:
+                rem_primary_id = identify_env_primary_connection_id([
+                    {
+                        "id": r.id,
+                        "name": r.name,
+                        "provider_type": r.provider_type,
+                        "token": self._cipher.decrypt(r.encrypted_token),
+                        "is_active": bool(r.is_active),
+                    }
+                    for r in remaining
+                ])
+                chosen = next((r for r in remaining if r.id == rem_primary_id), remaining[0])
+                chosen.is_active = True
+                chosen.save(update_fields=["is_active"])
+                fallback_id: Optional[int] = int(chosen.id)
+            else:
+                fallback_id = int(active_rem.id) if active_rem is not None else None
+            DnsZone.objects.filter(connection_id=cid).update(connection_id=fallback_id)
+            row.delete()
+            return fallback_id
 
         @transaction.atomic
         def save(self, config: ProviderConfigEntity) -> ProviderConfigEntity:

@@ -16,6 +16,7 @@ from ..domain.models import (
     SyncReport,
     SyncStatus,
     build_fqdn,
+    identify_env_primary_connection_id,
     normalize_fqdn,
     normalize_subdomain,
 )
@@ -128,6 +129,25 @@ class ProviderConfigRepository:
         )
         return self._to_entity(row) if row else None
 
+    def get_env_primary_id(self) -> Optional[int]:
+        self.ensure_env_seed()
+        rows = (
+            self._db.query(SATimewebConnection)
+            .order_by(SATimewebConnection.id.desc())
+            .all()
+        )
+        items = [
+            {
+                "id": r.id,
+                "name": r.name,
+                "provider_type": r.provider_type,
+                "token": self._cipher.decrypt(r.encrypted_token),
+                "is_active": bool(r.is_active),
+            }
+            for r in rows
+        ]
+        return identify_env_primary_connection_id(items)
+
     def list_all(self) -> List[Dict[str, Any]]:
         self.ensure_env_seed()
         rows = (
@@ -135,9 +155,24 @@ class ProviderConfigRepository:
             .order_by(SATimewebConnection.id.desc())
             .all()
         )
-        out: List[Dict[str, Any]] = []
+        decrypted_items = []
         for r in rows:
             plain = self._cipher.decrypt(r.encrypted_token)
+            decrypted_items.append((r, plain))
+
+        primary_id = identify_env_primary_connection_id([
+            {
+                "id": r.id,
+                "name": r.name,
+                "provider_type": r.provider_type,
+                "token": plain,
+                "is_active": bool(r.is_active),
+            }
+            for r, plain in decrypted_items
+        ])
+
+        out: List[Dict[str, Any]] = []
+        for r, plain in decrypted_items:
             out.append({
                 "id": r.id,
                 "name": r.name,
@@ -147,10 +182,59 @@ class ProviderConfigRepository:
                 "timeout_sec": float(r.timeout_sec),
                 "max_retries": int(r.max_retries),
                 "is_active": bool(r.is_active),
+                "is_env_primary": bool(primary_id is not None and r.id == primary_id),
                 "created_by_id": r.created_by_id,
                 "updated_at": r.updated_at.isoformat() if r.updated_at else None,
             })
         return out
+
+    def delete_by_id(self, config_id: int) -> Optional[int]:
+        cid = int(config_id)
+        row = (
+            self._db.query(SATimewebConnection)
+            .filter(SATimewebConnection.id == cid)
+            .first()
+        )
+        if row is None:
+            return None
+
+        remaining = (
+            self._db.query(SATimewebConnection)
+            .filter(SATimewebConnection.id != cid)
+            .order_by(SATimewebConnection.id.desc())
+            .all()
+        )
+        active_rem = next((r for r in remaining if r.is_active), None)
+        if active_rem is None and remaining:
+            rem_primary_id = identify_env_primary_connection_id([
+                {
+                    "id": r.id,
+                    "name": r.name,
+                    "provider_type": r.provider_type,
+                    "token": self._cipher.decrypt(r.encrypted_token),
+                    "is_active": bool(r.is_active),
+                }
+                for r in remaining
+            ])
+            chosen = next((r for r in remaining if r.id == rem_primary_id), remaining[0])
+            chosen.is_active = True
+            chosen.updated_at = _now_naive()
+            fallback_id: Optional[int] = int(chosen.id)
+        else:
+            fallback_id = int(active_rem.id) if active_rem is not None else None
+
+        # Перепривязываем зоны ДО удаления строки подключения, иначе ORM relationship
+        # успеет сбросить connection_id в NULL при flush().
+        (
+            self._db.query(SADnsZone)
+            .filter(SADnsZone.connection_id == cid)
+            .update({"connection_id": fallback_id}, synchronize_session=False)
+        )
+        self._db.flush()
+        self._db.expire(row, ["zones"])
+        self._db.delete(row)
+        self._db.commit()
+        return fallback_id
 
     def save(self, config: ProviderConfigEntity) -> ProviderConfigEntity:
         row: Optional[SATimewebConnection] = None
@@ -745,9 +829,17 @@ class RoleBindingRepository:
             .filter(SADnsUserRoleBinding.user_id == int(user_id))
             .first()
         )
+        if default_is_admin:
+            # Системный администратор панели всегда сохраняет роль «Администраторы DNS»
+            # и автоматически восстанавливается, если запись в БД была ранее очищена.
+            if row is not None and row.groups_json != [ROLE_ADMIN]:
+                row.groups_json = [ROLE_ADMIN]
+                row.updated_at = _now_naive()
+                self._db.commit()
+            return [ROLE_ADMIN]
         if row is not None and isinstance(row.groups_json, list):
             return [g for g in row.groups_json if g in ALL_DNS_GROUPS]
-        return [ROLE_ADMIN] if default_is_admin else [ROLE_VIEWER]
+        return [ROLE_VIEWER]
 
     def set_groups_for_user(self, user_id: int, username: str, groups: List[str]) -> List[str]:
         valid = [g for g in groups if g in ALL_DNS_GROUPS]

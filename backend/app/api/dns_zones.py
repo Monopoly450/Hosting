@@ -282,6 +282,31 @@ def test_provider(
         db.close()
 
 
+@router.delete("/providers/{config_id}")
+def delete_provider(
+    config_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    db = SessionLocal()
+    try:
+        actor = _resolve_actor(db, current_user, request)
+        svc = build_sqlalchemy_dns_service(db)
+        try:
+            res = svc.delete_provider_config(actor, config_id)
+            from app.services import domains as _dsvc_inv
+            _dsvc_inv.invalidate_zones_cache()
+            return res
+        except DnsPermissionError as perr:
+            raise HTTPException(status_code=403, detail=str(perr))
+        except DnsZoneNotFoundError as zerr:
+            raise HTTPException(status_code=404, detail=str(zerr))
+        except (DnsValidationError, DnsConflictError) as verr:
+            raise HTTPException(status_code=400, detail=str(verr))
+    finally:
+        db.close()
+
+
 @router.post("/import-from-provider")
 def import_zones_from_provider(
     request: Request,
@@ -811,6 +836,7 @@ def list_user_dns_roles(request: Request, current_user: User = Depends(get_curre
                 "user_id": u.id,
                 "username": u.username,
                 "panel_role": u.role,
+                "is_locked": (u.role == "admin"),
                 "groups": role_repo.get_groups_for_user(u.id, default_is_admin=(u.role == "admin")),
             }
             for u in users
@@ -843,6 +869,19 @@ def update_user_dns_roles(
         target_user = db.query(User).filter(User.id == target_user_id).first()
         if not target_user:
             raise HTTPException(status_code=404, detail="Пользователь не найден")
+
+        if target_user.role == "admin":
+            audit.record(
+                actor,
+                action_type="update_roles",
+                target_object=target_user.username,
+                is_allowed=False,
+                details="Попытка изменения ролевых групп администратора панели отклонена",
+            )
+            raise HTTPException(
+                status_code=400,
+                detail="Ролевые группы администратора панели защищены от изменения",
+            )
 
         invalid = [g for g in payload.groups if g not in ALL_DNS_GROUPS]
         if invalid:

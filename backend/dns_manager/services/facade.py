@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from ..domain.exceptions import (
     DnsAuthError,
     DnsProviderApiError,
+    DnsValidationError,
     DnsZoneNotFoundError,
 )
 from ..domain.models import (
@@ -166,6 +167,73 @@ class DnsManagementService:
             details=f"Обновлено подключение {saved.provider_type} (max_retries={saved.max_retries}, timeout={saved.timeout_sec}s)",
         )
         return saved
+
+    def delete_provider_config(
+        self,
+        actor: UserContext,
+        config_id: int,
+    ) -> Dict[str, Any]:
+        cid = int(config_id)
+        self.audit.check_permission(
+            actor,
+            PERM_MANAGE_PROVIDERS,
+            action_type="delete_provider",
+            target_object=f"connection:{cid}",
+        )
+        target = self.provider_repo.get_by_id(cid)
+        if target is None:
+            raise DnsZoneNotFoundError(
+                f"Подключение провайдера ID={cid} не найдено",
+                status_code=404,
+            )
+
+        primary_id = (
+            self.provider_repo.get_env_primary_id()
+            if hasattr(self.provider_repo, "get_env_primary_id")
+            else None
+        )
+        if primary_id is not None and cid == int(primary_id):
+            self.audit.record(
+                actor,
+                action_type="delete_provider",
+                target_object=target.name,
+                is_allowed=False,
+                details="Попытка удаления основного подключения из .env отклонена",
+            )
+            raise DnsValidationError(
+                "Основное подключение из .env нельзя удалить",
+                field="id",
+            )
+
+        fallback_id = self.provider_repo.delete_by_id(cid)
+        for z in self.zone_repo.list_all():
+            if z.connection_id == cid:
+                self.zone_repo.save(
+                    DnsZoneEntity(
+                        id=z.id,
+                        name=z.name,
+                        connection_id=fallback_id,
+                        auto_sync=z.auto_sync,
+                        sync_interval_min=z.sync_interval_min,
+                        is_active=z.is_active,
+                        last_sync_status=z.last_sync_status,
+                        next_sync_at=z.next_sync_at,
+                    )
+                )
+
+        self.audit.record(
+            actor,
+            action_type="delete_provider",
+            target_object=target.name,
+            is_allowed=True,
+            details=f"Удалено подключение {target.provider_type} (активное подключение: {fallback_id})",
+        )
+        return {
+            "ok": True,
+            "deleted_id": cid,
+            "deleted_name": target.name,
+            "active_connection_id": fallback_id,
+        }
 
     def test_connection(self, actor: UserContext, connection_id: Optional[int] = None) -> Dict[str, Any]:
         self.audit.check_permission(

@@ -125,17 +125,21 @@ export default function DnsManagerPanel() {
     if (res.ok) {
       const list = await res.json();
       setProviders(list);
-      if (list.length > 0 && providerForm.id === null) {
+      const currentStillExists = providerForm.id !== null && list.some(item => item.id === providerForm.id);
+      if (list.length > 0 && (providerForm.id === null || !currentStillExists)) {
         const active = list.find(item => item.is_active) || list[0];
         setProviderForm(prev => ({
           ...prev,
           id: active.id,
           name: active.name,
           provider_type: active.provider_type,
+          token: '',
           timeout_sec: active.timeout_sec,
           max_retries: active.max_retries,
           is_active: active.is_active,
         }));
+      } else if (list.length === 0 && providerForm.id !== null) {
+        resetProviderFormToNew();
       }
     }
   };
@@ -182,6 +186,14 @@ export default function DnsManagerPanel() {
 
   useEffect(() => {
     if (!meta) return;
+    if (subTab === 'roles' && !hasPerm('manage_roles')) {
+      setSubTab('zones');
+      return;
+    }
+    if (subTab === 'providers' && !hasPerm('manage_providers')) {
+      setSubTab('zones');
+      return;
+    }
     if (subTab === 'logs' || subTab === 'schedule') loadLogs();
     if (subTab === 'providers') loadProviders();
     if (subTab === 'roles') loadRoles();
@@ -508,6 +520,30 @@ export default function DnsManagerPanel() {
     }
   };
 
+  const handleDeleteProvider = async (providerItem) => {
+    if (!providerItem || providerItem.is_env_primary) return;
+    if (!window.confirm(`Удалить сохранённое подключение «${providerItem.name}»?`)) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/dns-zones/providers/${providerItem.id}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'Не удалось удалить подключение');
+      setFlash({
+        type: 'success',
+        text: `Сохранённое подключение «${providerItem.name}» удалено.`,
+      });
+      await loadCore();
+      await loadProviders();
+    } catch (err) {
+      setFlash({ type: 'error', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleInspectSyncFailure = async (notif) => {
     if (notif.id && !notif.is_read) {
       await fetch(`/api/dns-zones/notifications/${notif.id}/read`, {
@@ -539,6 +575,10 @@ export default function DnsManagerPanel() {
   };
 
   const handleToggleUserGroup = async (binding, groupName) => {
+    if (!binding || binding.panel_role === 'admin' || binding.is_locked) {
+      setFlash({ type: 'warning', text: 'Ролевые группы администратора панели защищены от изменения.' });
+      return;
+    }
     const exists = binding.groups.includes(groupName);
     const nextGroups = exists
       ? binding.groups.filter(g => g !== groupName)
@@ -1049,9 +1089,20 @@ export default function DnsManagerPanel() {
                       borderColor: providerForm.id === p.id ? 'var(--accent-primary)' : undefined,
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 700, color: 'var(--text-heading)' }}>{p.name} ({p.provider_type})</span>
-                      {p.is_active && <span className="badge badge-success"><span className="status-dot" />Активно</span>}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        {p.is_env_primary && (
+                          <span
+                            className="badge"
+                            style={{ background: 'rgba(59,130,246,0.16)', color: '#60a5fa' }}
+                            title="Основное подключение из .env — защищено от удаления"
+                          >
+                            Основное (.env)
+                          </span>
+                        )}
+                        {p.is_active && <span className="badge badge-success"><span className="status-dot" />Активно</span>}
+                      </div>
                     </div>
                     <div className="copy-field">
                       <code>{p.masked_token}</code>
@@ -1059,7 +1110,7 @@ export default function DnsManagerPanel() {
                         {p.timeout_sec} с · повторов: {p.max_retries}
                       </span>
                     </div>
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
@@ -1076,6 +1127,18 @@ export default function DnsManagerPanel() {
                       >
                         <Shield size={14} /> Проверить связь
                       </button>
+                      {!p.is_env_primary && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          style={{ color: 'var(--status-danger)', borderColor: 'rgba(229, 72, 77, 0.35)' }}
+                          disabled={busy}
+                          onClick={() => handleDeleteProvider(p)}
+                          title="Удалить это сохранённое подключение"
+                        >
+                          <Trash2 size={14} /> Удалить
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1283,23 +1346,43 @@ export default function DnsManagerPanel() {
                 </tr>
               </thead>
               <tbody>
-                {roleBindings.map(rb => (
-                  <tr key={rb.user_id}>
-                    <td style={{ fontWeight: 600 }}>
-                      {rb.username} <span className="text-muted">({rb.panel_role})</span>
-                    </td>
-                    {(meta?.all_groups || []).map(grp => (
-                      <td key={grp}>
-                        <input
-                          type="checkbox"
-                          checked={rb.groups.includes(grp)}
-                          onChange={() => handleToggleUserGroup(rb, grp)}
-                          style={{ width: 16, height: 16, accentColor: 'var(--accent-primary)', cursor: 'pointer' }}
-                        />
+                {roleBindings.map(rb => {
+                  const isAdminLocked = rb.panel_role === 'admin' || Boolean(rb.is_locked);
+                  return (
+                    <tr key={rb.user_id}>
+                      <td style={{ fontWeight: 600 }}>
+                        {rb.username} <span className="text-muted">({rb.panel_role})</span>
+                        {isAdminLocked && (
+                          <span
+                            className="badge"
+                            style={{ marginLeft: '8px', background: 'rgba(59,130,246,0.16)', color: '#60a5fa' }}
+                            title="Роли системного администратора закреплены и не подлежат изменению"
+                          >
+                            Неизменяемо
+                          </span>
+                        )}
                       </td>
-                    ))}
-                  </tr>
-                ))}
+                      {(meta?.all_groups || []).map(grp => (
+                        <td key={grp}>
+                          <input
+                            type="checkbox"
+                            checked={rb.groups.includes(grp)}
+                            disabled={isAdminLocked || busy}
+                            onChange={() => handleToggleUserGroup(rb, grp)}
+                            title={isAdminLocked ? 'Ролевые группы администратора панели нельзя изменять' : undefined}
+                            style={{
+                              width: 16,
+                              height: 16,
+                              accentColor: 'var(--accent-primary)',
+                              cursor: isAdminLocked ? 'not-allowed' : 'pointer',
+                              opacity: isAdminLocked ? 0.55 : 1,
+                            }}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

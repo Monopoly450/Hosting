@@ -22,6 +22,7 @@ try:
         ),
         path("providers/", views.ProviderConfigView.as_view(), name="dns_provider_config"),
         path("providers/test/", views.ProviderTestView.as_view(), name="dns_provider_test"),
+        path("providers/<int:config_id>/delete/", views.ProviderDeleteView.as_view(), name="dns_provider_delete"),
         path("logs/", views.LogListView.as_view(), name="dns_logs"),
         path(
             "api/internal/hosting-event/",

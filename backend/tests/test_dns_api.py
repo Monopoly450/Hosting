@@ -557,3 +557,207 @@ def test_create_domain_endpoint_blocks_foreign_and_duplicate_domains_and_creates
     )
     assert r_dup.status_code == 400
     assert "уже добавлен" in r_dup.json()["detail"]
+
+
+def test_provider_deletion_protects_env_primary_and_deletes_others(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import dns_zones as dz_api
+    from app.core.auth import get_current_user
+    from app.models.models import User
+    from app.services import domains as dsvc
+    from dns_manager.domain.models import DnsZoneEntity, ProviderConfigEntity
+    from dns_manager.infrastructure.sa_models import (
+        SADnsChangeLog,
+        SADnsInAppNotification,
+        SADnsRecordModel,
+        SADnsUserRoleBinding,
+        SADnsZone,
+        SASyncResult,
+        SATimewebConnection,
+        SAUserAuditLog,
+    )
+    from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository, ZoneRepository
+
+    monkeypatch.setenv("TIMEWEB_DNS_API_TOKEN", "env-main-tok-999")
+    monkeypatch.delenv("CLOUDFLARE_DNS_API_TOKEN", raising=False)
+    monkeypatch.setattr(dsvc, "REPO_ENV_PATH", "/nonexistent/.env")
+
+    eng = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    for tbl in (
+        User.__table__,
+        SATimewebConnection.__table__,
+        SADnsZone.__table__,
+        SADnsRecordModel.__table__,
+        SASyncResult.__table__,
+        SADnsChangeLog.__table__,
+        SAUserAuditLog.__table__,
+        SADnsInAppNotification.__table__,
+        SADnsUserRoleBinding.__table__,
+    ):
+        tbl.create(eng)
+    Sess = sessionmaker(bind=eng, autocommit=False, autoflush=False)
+
+    db = Sess()
+    p_repo = ProviderConfigRepository(db)
+    z_repo = ZoneRepository(db)
+    env_cfg = p_repo.save(
+        ProviderConfigEntity(
+            name="Timeweb Cloud (из .env)",
+            provider_type="timeweb",
+            token="env-main-tok-999",
+            is_active=True,
+        )
+    )
+    extra_cfg = p_repo.save(
+        ProviderConfigEntity(
+            name="Второе подключение",
+            provider_type="timeweb",
+            token="other-tok-111",
+            is_active=True,
+        )
+    )
+    dup_cfg = p_repo.save(
+        ProviderConfigEntity(
+            name="Дубликат .env токена",
+            provider_type="timeweb",
+            token="env-main-tok-999",
+            is_active=False,
+        )
+    )
+    zone = z_repo.save(DnsZoneEntity(name="merch-tu.ru", connection_id=extra_cfg.id, is_active=True))
+    env_id, extra_id, dup_id, zone_id = env_cfg.id, extra_cfg.id, dup_cfg.id, zone.id
+    db.close()
+
+    monkeypatch.setattr(dz_api, "SessionLocal", Sess)
+    current = {"user": User(id=1, username="admin", password_hash="x", role="admin")}
+    test_app = FastAPI()
+    test_app.include_router(dz_api.router, prefix="/api/dns-zones")
+    test_app.dependency_overrides[get_current_user] = lambda: current["user"]
+    client = TestClient(test_app)
+
+    # 1) Только одно основное подключение (.env) помечено is_env_primary=True
+    r_list = client.get("/api/dns-zones/providers")
+    assert r_list.status_code == 200
+    by_id = {item["id"]: item for item in r_list.json()}
+    assert by_id[env_id]["is_env_primary"] is True
+    assert by_id[extra_id]["is_env_primary"] is False
+    assert by_id[dup_id]["is_env_primary"] is False
+
+    # 2) Обычный пользователь без права manage_providers получает 403
+    current["user"] = User(id=2, username="student", password_hash="x", role="student")
+    assert client.delete(f"/api/dns-zones/providers/{extra_id}").status_code == 403
+    current["user"] = User(id=1, username="admin", password_hash="x", role="admin")
+
+    # 3) Основное подключение из .env удалить нельзя (400)
+    r_del_env = client.delete(f"/api/dns-zones/providers/{env_id}")
+    assert r_del_env.status_code == 400
+    assert ".env" in r_del_env.json()["detail"]
+
+    # 4) Дубликат и второе подключение успешно удаляются; активность и зоны возвращаются к основному .env
+    assert client.delete(f"/api/dns-zones/providers/{dup_id}").status_code == 200
+    r_del_extra = client.delete(f"/api/dns-zones/providers/{extra_id}")
+    assert r_del_extra.status_code == 200
+    assert r_del_extra.json()["active_connection_id"] == env_id
+
+    r_after = client.get("/api/dns-zones/providers").json()
+    assert len(r_after) == 1
+    assert r_after[0]["id"] == env_id
+    assert r_after[0]["is_active"] is True
+    assert r_after[0]["is_env_primary"] is True
+
+    db_check = Sess()
+    try:
+        updated_zone = ZoneRepository(db_check).get_by_id(zone_id)
+        assert updated_zone.connection_id == env_id
+    finally:
+        db_check.close()
+
+
+def test_admin_dns_roles_auto_recover_and_cannot_be_modified_while_other_users_can(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import dns_zones as dz_api
+    from app.core.auth import get_current_user
+    from app.models.models import User
+    from dns_manager.infrastructure.sa_models import (
+        SADnsChangeLog,
+        SADnsInAppNotification,
+        SADnsRecordModel,
+        SADnsUserRoleBinding,
+        SADnsZone,
+        SASyncResult,
+        SATimewebConnection,
+        SAUserAuditLog,
+    )
+    from dns_manager.infrastructure.sa_repositories import RoleBindingRepository
+    from dns_manager.services.rbac import ROLE_ADMIN, ROLE_EDITOR
+
+    eng = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    for tbl in (
+        User.__table__,
+        SATimewebConnection.__table__,
+        SADnsZone.__table__,
+        SADnsRecordModel.__table__,
+        SASyncResult.__table__,
+        SADnsChangeLog.__table__,
+        SAUserAuditLog.__table__,
+        SADnsInAppNotification.__table__,
+        SADnsUserRoleBinding.__table__,
+    ):
+        tbl.create(eng)
+    Sess = sessionmaker(bind=eng, autocommit=False, autoflush=False)
+
+    db = Sess()
+    admin_u = User(id=1, username="admin", password_hash="x", role="admin")
+    student_u = User(id=2, username="student1", password_hash="x", role="student")
+    db.add_all([admin_u, student_u])
+    db.commit()
+    # Эмулируем ситуацию, когда у admin ранее сняли все группы (groups_json = [])
+    RoleBindingRepository(db).set_groups_for_user(1, "admin", [])
+    db.close()
+
+    monkeypatch.setattr(dz_api, "SessionLocal", Sess)
+    test_app = FastAPI()
+    test_app.include_router(dz_api.router, prefix="/api/dns-zones")
+    test_app.dependency_overrides[get_current_user] = lambda: User(id=1, username="admin", password_hash="x", role="admin")
+    client = TestClient(test_app)
+
+    # 1) Автовосстановление: admin снова видит все права и вкладку ролей
+    r_meta = client.get("/api/dns-zones/meta")
+    assert r_meta.status_code == 200
+    assert ROLE_ADMIN in r_meta.json()["groups"]
+    assert "manage_roles" in r_meta.json()["permissions"]
+
+    r_roles = client.get("/api/dns-zones/roles")
+    assert r_roles.status_code == 200
+    rows = {r["user_id"]: r for r in r_roles.json()}
+    assert rows[1]["is_locked"] is True
+    assert rows[1]["groups"] == [ROLE_ADMIN]
+    assert rows[2]["is_locked"] is False
+
+    # 2) Администратору нельзя поменять или снять роли (400)
+    r_deny_admin = client.put("/api/dns-zones/roles/1", json={"groups": []})
+    assert r_deny_admin.status_code == 400
+    assert "администратор" in r_deny_admin.json()["detail"].lower()
+
+    # 3) Другому пользователю (student1) роли менять можно (200)
+    r_ok_student = client.put("/api/dns-zones/roles/2", json={"groups": [ROLE_EDITOR]})
+    assert r_ok_student.status_code == 200
+    assert r_ok_student.json()["groups"] == [ROLE_EDITOR]

@@ -40,6 +40,80 @@ def normalize_fqdn(value: str) -> str:
     return (value or "").strip().strip(".").lower()
 
 
+def resolve_live_env_dns_tokens() -> Dict[str, str]:
+    """Возвращает актуальные DNS-токены из .env / окружения: {'timeweb': ..., 'cloudflare': ...}."""
+    import os
+
+    tw_tok = ""
+    cf_tok = ""
+    try:
+        from app.services import domains as dsvc
+        tw_tok = (dsvc.timeweb_dns_token() or "").strip()
+        cf_tok = (dsvc.cloudflare_dns_token() or "").strip()
+    except Exception:
+        pass
+    if not tw_tok:
+        tw_tok = os.getenv("TIMEWEB_DNS_API_TOKEN", "").strip()
+    if not cf_tok:
+        cf_tok = os.getenv("CLOUDFLARE_DNS_API_TOKEN", "").strip()
+    out: Dict[str, str] = {}
+    if tw_tok:
+        out["timeweb"] = tw_tok
+    if cf_tok:
+        out["cloudflare"] = cf_tok
+    return out
+
+
+def identify_env_primary_connection_id(
+    rows: List[Dict[str, Any]],
+    env_tokens: Optional[Dict[str, str]] = None,
+) -> Optional[int]:
+    """Определяет ID основного подключения из .env, которое нельзя удалять.
+
+    1) Если в .env задан токен провайдера — выбирается одно подключение с этим токеном
+       (при дубликатах приоритет у записи с пометкой '.env' в имени, затем у активной).
+    2) Если в .env токен не прочитан — выбирается подключение с пометкой '(из .env)' / '(.env)' в имени.
+    """
+    if not rows:
+        return None
+    tokens = env_tokens if env_tokens is not None else resolve_live_env_dns_tokens()
+
+    def _has_env_label(name: str) -> bool:
+        low = (name or "").lower()
+        return "(из .env)" in low or "(.env)" in low
+
+    token_matches = [
+        r for r in rows
+        if r.get("id") is not None
+        and r.get("token")
+        and tokens.get(str(r.get("provider_type") or "").strip().lower()) == r.get("token")
+    ]
+    if token_matches:
+        token_matches.sort(
+            key=lambda r: (
+                not _has_env_label(str(r.get("name") or "")),
+                not bool(r.get("is_active")),
+                int(r["id"]),
+            )
+        )
+        return int(token_matches[0]["id"])
+
+    label_matches = [
+        r for r in rows
+        if r.get("id") is not None and _has_env_label(str(r.get("name") or ""))
+    ]
+    if label_matches:
+        label_matches.sort(
+            key=lambda r: (
+                not bool(r.get("is_active")),
+                int(r["id"]),
+            )
+        )
+        return int(label_matches[0]["id"])
+
+    return None
+
+
 def normalize_subdomain(subdomain: Optional[str], zone_name: str = "") -> str:
     raw = (subdomain or "").strip().strip(".").lower()
     zone_clean = normalize_fqdn(zone_name)
