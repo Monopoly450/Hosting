@@ -310,3 +310,250 @@ def test_timeweb_adapter_parses_fqdn_based_subdomain_records():
     assert rec.subdomain == "home"
     assert rec.fqdn == "home.byteburners.ru"
     assert rec.value == "192.168.31.26"
+
+
+def test_timeweb_creates_subdomain_slot_even_for_challenge_txt_record():
+    """Критичный баг: для _aegis-challenge.vm1.merch-tu.ru sub == '_aegis-challenge.vm1'
+    начинается с '_', из-за чего старый _ensure_subdomain_slot сразу выходил и
+    не создавал слот поддомена /subdomains/vm1 перед записью TXT."""
+    calls = []
+
+    class _StrictSubdomainTimeweb(dns_api.TimewebDns):
+        def _call(self, method, path, **kw):
+            calls.append((method, path, kw))
+            if method == "GET" and path == "/domains":
+                return {"domains": [{"fqdn": "merch-tu.ru"}]}
+            if method == "GET" and path.startswith("/domains/merch-tu.ru/"):
+                return {"dns_records": []}
+            if method == "POST" and path == "/domains/merch-tu.ru/dns-records":
+                body = kw.get("json") or {}
+                sub = body.get("subdomain") or ""
+                has_slot = any(
+                    c[0] == "POST" and c[1] == "/domains/merch-tu.ru/subdomains/vm1"
+                    for c in calls
+                )
+                if "vm1" in sub and not has_slot:
+                    raise dns_api.DnsError("Timeweb ответил 404: Subdomain vm1 not found")
+                return {"dns_record": {"id": 501}}
+            return {}
+
+    tw = _StrictSubdomainTimeweb("tok")
+    ok_txt, _ = tw.upsert("_aegis-challenge.vm1.merch-tu.ru", "TXT", "aegis-verify-123")
+    ok_a, _ = tw.upsert("vm1.merch-tu.ru", "A", "192.168.31.26")
+    assert ok_txt is True
+    assert ok_a is True
+    assert any(c[0] == "POST" and c[1] == "/domains/merch-tu.ru/subdomains/vm1" for c in calls)
+
+
+def test_ensure_domain_dns_records_falls_back_to_db_token_and_mirrors_records(monkeypatch, tmp_path):
+    """Если токен в .env устарел (401), ensure_domain_dns_records обязан переключиться
+    на актуальный токен из БД «DNS-зоны», создать A и TXT записи и сохранить их в SADnsRecordModel."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.services import domains as dsvc
+    from dns_manager.domain.models import ProviderConfigEntity
+    from dns_manager.infrastructure.sa_models import (
+        SADnsRecordModel,
+        SADnsZone,
+        SASyncResult,
+        SATimewebConnection,
+    )
+    from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository, RecordRepository, ZoneRepository
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("TIMEWEB_DNS_API_TOKEN=expired-env-tok\n", encoding="utf-8")
+    monkeypatch.setattr(dsvc, "REPO_ENV_PATH", str(env_file))
+    monkeypatch.setenv("TIMEWEB_DNS_API_TOKEN", "expired-env-tok")
+    monkeypatch.delenv("CLOUDFLARE_DNS_API_TOKEN", raising=False)
+
+    created_calls = []
+
+    class _StubTw:
+        name = "timeweb"
+        label = "Timeweb Cloud"
+
+        def __init__(self, token):
+            self.token = token
+
+        def zones(self):
+            if self.token != "valid-db-tok":
+                raise dns_api.DnsError("Timeweb ответил 401: Unauthorized")
+            return ["merch-tu.ru"]
+
+        def zone_for(self, fqdn):
+            return "merch-tu.ru" if fqdn.endswith("merch-tu.ru") else None
+
+        def upsert(self, fqdn, rtype, value):
+            if self.token != "valid-db-tok":
+                raise dns_api.DnsError("Timeweb ответил 401: Unauthorized")
+            created_calls.append((rtype, fqdn, value))
+            return True, f"{rtype} {fqdn} создана"
+
+    monkeypatch.setattr(dns_api, "TimewebDns", _StubTw)
+
+    eng = create_engine("sqlite:///:memory:")
+    for tbl in (
+        SATimewebConnection.__table__,
+        SADnsZone.__table__,
+        SADnsRecordModel.__table__,
+        SASyncResult.__table__,
+    ):
+        tbl.create(eng)
+    Sess = sessionmaker(bind=eng)
+    db = Sess()
+    try:
+        ProviderConfigRepository(db).save(
+            ProviderConfigEntity(
+                name="Timeweb DB",
+                provider_type="timeweb",
+                token="valid-db-tok",
+                is_active=True,
+            )
+        )
+
+        class _Dom:
+            domain = "vm1.merch-tu.ru"
+            verification_token = "aegis-verify-db777"
+            last_error = None
+
+        dom = _Dom()
+        res = dsvc.ensure_domain_dns_records(db, dom, target_ip="192.168.31.26")
+        assert res["auto"] is True
+        # A-запись создаётся первой (регистрирует поддомен), следом TXT
+        assert created_calls == [
+            ("A", "vm1.merch-tu.ru", "192.168.31.26"),
+            ("TXT", "_aegis-challenge.vm1.merch-tu.ru", "aegis-verify-db777"),
+        ]
+        # Обе записи сразу отражены в локальной БД «DNS-зоны»
+        zone = ZoneRepository(db).get_by_name("merch-tu.ru")
+        assert zone is not None
+        recs = RecordRepository(db).list_by_zone(zone.id)
+        assert {(r.rtype_str, r.subdomain, r.value) for r in recs} >= {
+            ("A", "vm1", "192.168.31.26"),
+            ("TXT", "_aegis-challenge.vm1", "aegis-verify-db777"),
+        }
+        assert "TIMEWEB_DNS_API_TOKEN=valid-db-tok" in env_file.read_text(encoding="utf-8")
+    finally:
+        db.close()
+
+
+def test_occupied_and_zone_guards_block_foreign_and_duplicate_domains(monkeypatch):
+    from app.services import domains as dsvc
+
+    monkeypatch.setenv("PANEL_DOMAIN", "home.merch-tu.ru")
+    monkeypatch.setenv("MAIL_DOMAIN", "mail.merch-tu.ru")
+
+    class _FakeDom:
+        def __init__(self, domain):
+            self.domain = domain
+
+    class _FakeDb:
+        def query(self, model):
+            class _Q:
+                def all(self):
+                    return [_FakeDom("vm1.merch-tu.ru")]
+            return _Q()
+
+    occ = dsvc.occupied_domains_map(_FakeDb())
+    assert "home.merch-tu.ru" in occ and "служебный" in occ["home.merch-tu.ru"]
+    assert "mail.merch-tu.ru" in occ
+    assert "vm1.merch-tu.ru" in occ
+
+    zones = ["merch-tu.ru"]
+    assert dsvc.zone_matching_domain("vm2.merch-tu.ru", zones) == "merch-tu.ru"
+    assert dsvc.zone_matching_domain("merch-tu.ru", zones) == "merch-tu.ru"
+    assert dsvc.zone_matching_domain("app.example.com", zones) is None
+    assert dsvc.zone_matching_domain("fakemerch-tu.ru", zones) is None
+
+
+def test_create_domain_endpoint_blocks_foreign_and_duplicate_domains_and_creates_records(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api import domains as dom_api
+    from app.core.auth import get_current_user
+    from app.models.models import AppDeployment, Domain, User, VMTask
+    from app.services import domains as dsvc
+    from dns_manager.domain.models import DnsZoneEntity
+    from dns_manager.infrastructure.sa_models import (
+        SADnsRecordModel,
+        SADnsZone,
+        SASyncResult,
+        SATimewebConnection,
+    )
+    from dns_manager.infrastructure.sa_repositories import ZoneRepository
+
+    eng = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    for tbl in (
+        User.__table__,
+        VMTask.__table__,
+        AppDeployment.__table__,
+        Domain.__table__,
+        SATimewebConnection.__table__,
+        SADnsZone.__table__,
+        SADnsRecordModel.__table__,
+        SASyncResult.__table__,
+    ):
+        tbl.create(eng)
+    Sess = sessionmaker(bind=eng, autocommit=False, autoflush=False)
+
+    db = Sess()
+    admin = User(id=1, username="admin", password_hash="x", role="admin")
+    vm = VMTask(id=10, name="vm-web", os_type="ubuntu", cpu_cores=2, memory_gb=2, disk_gb=20, owner_id=1)
+    db.add_all([admin, vm])
+    db.commit()
+    ZoneRepository(db).save(DnsZoneEntity(name="merch-tu.ru", is_active=True))
+    db.close()
+
+    monkeypatch.setattr(dom_api, "SessionLocal", Sess)
+    monkeypatch.setenv("PANEL_DOMAIN", "home.merch-tu.ru")
+    fake_prov = FakeProvider(zones=("merch-tu.ru",))
+    monkeypatch.setattr(dns_api, "configured_provider", lambda: fake_prov)
+    monkeypatch.setattr(dsvc, "REPO_ENV_PATH", "/nonexistent/.env")
+
+    test_app = FastAPI()
+    test_app.include_router(dom_api.router, prefix="/api/domains")
+    test_app.dependency_overrides[get_current_user] = lambda: User(id=1, username="admin", password_hash="x", role="admin")
+    client = TestClient(test_app)
+
+    # 1) Левый домен вне зоны merch-tu.ru отклоняется с 400
+    r_foreign = client.post(
+        "/api/domains",
+        json={"domain": "app.example.com", "target_type": "vm", "target_id": 10},
+    )
+    assert r_foreign.status_code == 400
+    assert "merch-tu.ru" in r_foreign.json()["detail"]
+
+    # 2) Служебный домен панели home.merch-tu.ru отклоняется с 400
+    r_sys = client.post(
+        "/api/domains",
+        json={"domain": "home.merch-tu.ru", "target_type": "vm", "target_id": 10},
+    )
+    assert r_sys.status_code == 400
+    assert "служебный" in r_sys.json()["detail"]
+
+    # 3) Допустимый домен vm1.merch-tu.ru создаётся вместе с A и TXT записями
+    r_ok = client.post(
+        "/api/domains",
+        json={"domain": "vm1.merch-tu.ru", "target_type": "vm", "target_id": 10},
+    )
+    assert r_ok.status_code == 201, r_ok.text
+    payload = r_ok.json()
+    assert payload["auto"] is True
+    assert payload["domain"] == "vm1.merch-tu.ru"
+    assert [c[0] for c in fake_prov.calls] == ["A", "TXT"]
+
+    # 4) Повторное добавление того же домена отклоняется с 400
+    r_dup = client.post(
+        "/api/domains",
+        json={"domain": "VM1.MERCH-TU.RU.", "target_type": "vm", "target_id": 10},
+    )
+    assert r_dup.status_code == 400
+    assert "уже добавлен" in r_dup.json()["detail"]

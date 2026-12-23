@@ -471,16 +471,17 @@ class DnsManagementService:
         txt_sub = provider.subdomain_of(challenge_fqdn, zone_name)
         a_sub = provider.subdomain_of(fqdn, zone_name)
 
+        # Сначала создаём A-запись (и сам поддомен в Timeweb), затем проверочную TXT-запись.
         for rtype, sub, val in (
-            (RecordType.TXT, txt_sub, verification_token),
             (RecordType.A, a_sub, target_ip),
+            (RecordType.TXT, txt_sub, verification_token),
         ):
             rec = DnsRecord(
                 fqdn=build_fqdn(sub, zone_name),
                 subdomain=sub,
                 rtype=rtype,
                 value=val,
-                ttl=120,
+                ttl=300,
             )
             res = self.save_record(eff_actor, zone.id, rec, idempotent=True)
             steps.append(res.message)

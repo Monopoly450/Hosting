@@ -293,20 +293,35 @@ class TimewebDnsAdapter(DnsProvider):
                         allow_errors=True,
                     )
                     for srec in sub_recs:
-                        # Если у записи поддомена subdomain пришёл как "@", привязываем к имени поддомена
-                        if srec.subdomain == "@" and sub_fqdn.endswith("." + zone_clean):
+                        # Если у записи поддомена subdomain пришёл как "@" или относительное
+                        # дочернее имя (например, _aegis-challenge), привязываем к имени поддомена
+                        if sub_fqdn.endswith("." + zone_clean):
                             rel_sub = sub_fqdn[: -(len(zone_clean) + 1)]
-                            srec = DnsRecord(
-                                fqdn=sub_fqdn,
-                                subdomain=rel_sub,
-                                rtype=srec.rtype,
-                                value=srec.value,
-                                ttl=srec.ttl,
-                                priority=srec.priority,
-                                weight=srec.weight,
-                                port=srec.port,
-                                remote_id=srec.remote_id,
-                            )
+                            if srec.subdomain == "@":
+                                srec = DnsRecord(
+                                    fqdn=sub_fqdn,
+                                    subdomain=rel_sub,
+                                    rtype=srec.rtype,
+                                    value=srec.value,
+                                    ttl=srec.ttl,
+                                    priority=srec.priority,
+                                    weight=srec.weight,
+                                    port=srec.port,
+                                    remote_id=srec.remote_id,
+                                )
+                            elif srec.subdomain != rel_sub and not srec.subdomain.endswith("." + rel_sub):
+                                combined_sub = f"{srec.subdomain}.{rel_sub}"
+                                srec = DnsRecord(
+                                    fqdn=build_fqdn(combined_sub, zone_clean),
+                                    subdomain=combined_sub,
+                                    rtype=srec.rtype,
+                                    value=srec.value,
+                                    ttl=srec.ttl,
+                                    priority=srec.priority,
+                                    weight=srec.weight,
+                                    port=srec.port,
+                                    remote_id=srec.remote_id,
+                                )
                         if (srec.remote_id and srec.remote_id in seen_ids) or srec.canonical_key() in seen_keys:
                             continue
                         parsed.append(srec)
@@ -320,7 +335,7 @@ class TimewebDnsAdapter(DnsProvider):
         return parsed
 
     def _ensure_subdomain_slot(self, zone_clean: str, subdomain: str) -> None:
-        if not subdomain or subdomain == "@" or subdomain.startswith("_"):
+        if not subdomain or subdomain == "@":
             return
         top_label = subdomain.split(".")[-1].strip()
         if not top_label or top_label.startswith("_"):
@@ -338,7 +353,7 @@ class TimewebDnsAdapter(DnsProvider):
 
     def create_record(self, zone: str, record: DnsRecord) -> DnsRecord:
         zone_clean = normalize_fqdn(zone)
-        if self._transport is None and record.rtype in (RecordType.A, RecordType.AAAA, RecordType.CNAME):
+        if self._transport is None and record.subdomain and record.subdomain != "@":
             self._ensure_subdomain_slot(zone_clean, record.subdomain)
         body = self._build_payload(record)
         try:
@@ -352,13 +367,44 @@ class TimewebDnsAdapter(DnsProvider):
         except (DnsZoneNotFoundError, DnsProviderApiError) as err:
             if record.subdomain and record.subdomain != "@" and getattr(err, "status_code", None) in (400, 404, 422):
                 self._ensure_subdomain_slot(zone_clean, record.subdomain)
-                resp = self._request(
-                    "POST",
-                    f"/domains/{zone_clean}/dns-records",
-                    operation="create_record",
-                    zone=zone_clean,
-                    json_body=body,
-                ) or {}
+                retry_body = dict(body)
+                if self._transport is None and int(retry_body.get("ttl") or 0) < 300:
+                    retry_body["ttl"] = 300
+                try:
+                    resp = self._request(
+                        "POST",
+                        f"/domains/{zone_clean}/dns-records",
+                        operation="create_record",
+                        zone=zone_clean,
+                        json_body=retry_body,
+                    ) or {}
+                except (DnsZoneNotFoundError, DnsProviderApiError) as retry_err:
+                    if self._transport is not None or getattr(retry_err, "status_code", None) not in (400, 404, 422):
+                        raise
+                    if "." in record.subdomain:
+                        leaf_sub, parent_sub = record.subdomain.split(".", 1)
+                        if parent_sub and not parent_sub.startswith("_"):
+                            sub_body = {**retry_body, "subdomain": leaf_sub}
+                            resp = self._request(
+                                "POST",
+                                f"/domains/{parent_sub}.{zone_clean}/dns-records",
+                                operation="create_record",
+                                zone=zone_clean,
+                                json_body=sub_body,
+                            ) or {}
+                        else:
+                            raise
+                    elif not record.subdomain.startswith("_"):
+                        sub_body = {k: v for k, v in retry_body.items() if k != "subdomain"}
+                        resp = self._request(
+                            "POST",
+                            f"/domains/{record.subdomain}.{zone_clean}/dns-records",
+                            operation="create_record",
+                            zone=zone_clean,
+                            json_body=sub_body,
+                        ) or {}
+                    else:
+                        raise
             else:
                 raise
         dns_rec = resp.get("dns_record") if isinstance(resp.get("dns_record"), dict) else resp

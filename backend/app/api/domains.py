@@ -76,6 +76,7 @@ class DomainInfo(BaseModel):
     vm_id: Optional[int] = None
     auto: Optional[bool] = None
     auto_detail: Optional[str] = None
+    auto_error: Optional[str] = None
 
 
 def _vm_id_of(db, d: Domain) -> Optional[int]:
@@ -98,6 +99,11 @@ def _to_info(d: Domain, db=None) -> DomainInfo:
     else:
         eff_ssl_status = raw_ssl_status
 
+    raw_last_err = d.last_error or ""
+    auto_err = None
+    if not (d.dns_ok and d.ownership_ok) and raw_last_err.startswith(dsvc.AUTO_DNS_ERR_PREFIX):
+        auto_err = raw_last_err[len(dsvc.AUTO_DNS_ERR_PREFIX):].strip() or raw_last_err
+
     return DomainInfo(
         id=d.id, domain=d.domain, target_type=d.target_type, target_id=d.target_id,
         target_port=d.target_port, status=d.status or "pending", dns_ok=bool(d.dns_ok),
@@ -110,6 +116,7 @@ def _to_info(d: Domain, db=None) -> DomainInfo:
         last_error=d.last_error, last_checked=d.last_checked.isoformat() if d.last_checked else None,
         url=f"https://{d.domain}",
         vm_id=_vm_id_of(db, d) if db is not None else None,
+        auto_error=auto_err,
     )
 
 
@@ -176,6 +183,8 @@ def status_(request: Request, current_user: User = Depends(get_current_user)):
                 item["ssl_detail"] = ssl_info["ssl_detail"]
             sys_services.append(item)
         st["system_services"] = sys_services
+        st["available_zones"] = dsvc.available_dns_zones(db)
+        st["occupied_domains"] = sorted(dsvc.occupied_domains_map(db).keys())
 
         if current_user.role == "admin":
             from dns_manager.crypto import mask_token
@@ -215,7 +224,9 @@ def list_domains(current_user: User = Depends(get_current_user)):
 
 
 @router.post("", response_model=DomainInfo, status_code=status.HTTP_201_CREATED)
-def create_domain(req: DomainCreate, current_user: User = Depends(get_current_user)):
+def create_domain(req: DomainCreate, request: Request, current_user: User = Depends(get_current_user)):
+    from sqlalchemy import func
+
     name = req.domain.strip().lower().rstrip(".")
     if not dsvc.is_valid_domain(name):
         raise HTTPException(status_code=400, detail="Некорректное доменное имя")
@@ -224,8 +235,26 @@ def create_domain(req: DomainCreate, current_user: User = Depends(get_current_us
 
     db = SessionLocal()
     try:
-        if db.query(Domain).filter(Domain.domain == name).first():
+        occupied = dsvc.occupied_domains_map(db)
+        if name in occupied or db.query(Domain).filter(func.lower(Domain.domain) == name).first():
+            reason = occupied.get(name, "")
+            if "служебный" in reason:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Домен {name} уже используется ({reason})",
+                )
             raise HTTPException(status_code=400, detail="Такой домен уже добавлен")
+
+        allowed_zones = dsvc.available_dns_zones(db)
+        if allowed_zones:
+            if not dsvc.zone_matching_domain(name, allowed_zones):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Домен {name} не принадлежит подключённым доменным зонам "
+                        f"({', '.join(allowed_zones)}). Выберите доступный домен из списка."
+                    ),
+                )
 
         # Проверяем цель и права на неё, определяем порт
         if req.target_type == "deployment":
@@ -258,91 +287,19 @@ def create_domain(req: DomainCreate, current_user: User = Depends(get_current_us
         db.commit()
         db.refresh(dom)
 
-        # Заводим DNS-записи сами, если в .env есть токен провайдера. Раньше
-        # здесь всё заканчивалось: пользователь шёл к регистратору и создавал
-        # TXT и A руками, хотя токен той же зоны уже лежал в .env для ACME.
-        #
-        # Сразу проверять созданное бессмысленно — публичные резолверы увидят
-        # запись через десятки секунд. Домен доводит до готовности фоновая
-        # проверка в воркере (dsvc.autoverify_tick), а кнопка «Проверить»
-        # остаётся для тех, кто не хочет ждать тика.
-        from app.services import dns_api
-        auto = dns_api.setup_records(dom.domain, dom.verification_token, dsvc.host_ip())
-        if not auto.get("auto") and not auto.get("errors"):
-            # Если в .env нет токена, но администратор настроил Timeweb в модуле dns_manager (БД)
-            try:
-                from dns_manager.infrastructure.sa_repositories import ProviderConfigRepository
-                from dns_manager.tasks import handle_hosting_domain_event
-
-                active_cfg = ProviderConfigRepository(db).get_active()
-                if active_cfg and active_cfg.token:
-                    ev_res = handle_hosting_domain_event(
-                        fqdn=dom.domain,
-                        challenge_fqdn=dsvc.challenge_record_name(dom.domain),
-                        verification_token=dom.verification_token,
-                        target_ip=dsvc.host_ip(),
-                        db=db,
-                    )
-                    auto = {
-                        "auto": bool(ev_res.get("auto")),
-                        "provider": ev_res.get("provider", active_cfg.provider_type),
-                        "steps": ev_res.get("steps", []),
-                        "errors": [],
-                        "reason": "",
-                    }
-            except Exception as dns_mgr_err:
-                logger.warning(f"Автонастройка через dns_manager для {dom.domain}: {dns_mgr_err}")
-                auto = {"auto": False, "steps": [], "errors": [str(dns_mgr_err)], "reason": str(dns_mgr_err)}
-        if auto.get("auto"):
-            logger.info(f"DNS-записи для {dom.domain} созданы автоматически: {'; '.join(auto['steps'])}")
-            # Отражаем созданные записи и саму зону в реестре модуля dns_manager,
-            # чтобы пользователь сразу видел их и управлял ими во вкладке «DNS-зоны (Timeweb)».
-            try:
-                from dns_manager.domain.models import DnsRecord, DnsZoneEntity, RecordType, SyncReport, SyncStatus, TriggerType, build_fqdn
-                from dns_manager.infrastructure.sa_repositories import (
-                    ProviderConfigRepository,
-                    RecordRepository,
-                    SyncResultRepository,
-                    ZoneRepository,
-                )
-                from dns_manager.providers.factory import DnsProviderFactory
-
-                active_cfg = ProviderConfigRepository(db).get_active()
-                if active_cfg and active_cfg.token:
-                    prov = DnsProviderFactory.create(active_cfg)
-                    zname = prov.zone_for(dom.domain)
-                    if zname:
-                        z_repo = ZoneRepository(db)
-                        r_repo = RecordRepository(db)
-                        zone_ent = z_repo.get_by_name(zname)
-                        if zone_ent is None:
-                            zone_ent = z_repo.save(
-                                DnsZoneEntity(
-                                    name=zname,
-                                    connection_id=active_cfg.id,
-                                    auto_sync=True,
-                                    sync_interval_min=15,
-                                    last_sync_status=SyncStatus.SYNCED.value,
-                                )
-                            )
-                        for rem_rec in prov.list_records(zname):
-                            r_repo.save_synced_record(zone_ent.id, rem_rec, SyncStatus.SYNCED.value)
-                        z_repo.mark_synced(zone_ent.id, SyncStatus.SYNCED.value)
-                        SyncResultRepository(db).save_report(
-                            zone_ent.id,
-                            SyncReport(
-                                zone_name=zname,
-                                trigger_type=TriggerType.EVENT.value,
-                                status="success",
-                                created_cnt=len(auto.get("steps") or []),
-                                http_status=200,
-                                summary={"trigger": "domain_attached", "fqdn": dom.domain},
-                            ),
-                        )
-            except Exception as mirror_err:
-                logger.debug(f"Пропуск синхронизации зоны в dns_manager для {dom.domain}: {mirror_err}")
-        elif auto.get("errors"):
-            logger.warning(f"Автонастройка DNS для {dom.domain} не удалась: {auto['reason']}")
+        # Заводим DNS-записи сами (из .env или из активного подключения «DNS-зоны» в БД),
+        # сначала создавая A-запись (и слот поддомена в Timeweb), затем проверочную TXT-запись,
+        # и сразу синхронизируя их в локальный реестр «DNS-зоны».
+        req_host = host_for_links(request) if request is not None else ""
+        explicit_host_ip = (
+            os.getenv("AEGIS_HOST_IP")
+            or os.getenv("HOST_IP")
+            or dsvc.get_live_env_var("AEGIS_HOST_IP")
+            or dsvc.get_live_env_var("HOST_IP")
+        )
+        target_ip = dsvc._resolve_ipv4_or_host_ip(explicit_host_ip or req_host)
+        auto = dsvc.ensure_domain_dns_records(db, dom, target_ip=target_ip)
+        db.refresh(dom)
 
         info = _to_info(dom, db)
         info.auto = bool(auto.get("auto"))
@@ -364,12 +321,23 @@ def verify_domain(domain_id: int, request: Request, current_user: User = Depends
         # сверять с другим, пользователь пропишет ровно то, что ему показали,
         # а проверка всё равно не пройдёт.
         expected = host_for_links(request)
+        auto_sync = None
+        if not (dom.ownership_ok and dom.dns_ok) and dsvc.dns_provider_with_db(db)[1]:
+            auto_sync = dsvc.ensure_domain_dns_records(
+                db,
+                dom,
+                target_ip=dsvc._resolve_ipv4_or_host_ip(expected),
+            )
+        prev_auto_err = dom.last_error if (dom.last_error or "").startswith(dsvc.AUTO_DNS_ERR_PREFIX) else None
 
         # 1) Владение доменом (TXT), 2) маршрутизация (A-запись).
         # Порядок важен: пока владение не доказано, домен в конфиг не попадает,
         # даже если A-запись уже указывает на этот сервер.
         res = dsvc.verify_domain_row(db, dom, expected)
         ready, own_ok = res["ready"], res["ownership_ok"]
+        if not ready and prev_auto_err:
+            dom.last_error = prev_auto_err
+            db.commit()
 
         if ready:
             applied = _apply_config(db, force_vm_sync=True)
@@ -390,6 +358,11 @@ def verify_domain(domain_id: int, request: Request, current_user: User = Depends
             "expected_ip": expected,
             "challenge_record": dsvc.challenge_record_name(dom.domain),
             "verification_token": dom.verification_token,
+            "auto_error": (
+                auto_sync.get("reason")
+                if (auto_sync and auto_sync.get("errors"))
+                else None
+            ),
             "ssl_ok": bool(ssl_res.get("ssl_ok", False)),
             "ssl_status": ssl_res.get("ssl_status", "pending"),
             "ssl_detail": ssl_res.get("ssl_detail"),

@@ -227,6 +227,15 @@ class DnsSyncService:
                     for v in _dsvc_prot.system_domains().values()
                     if v and v.strip()
                 }
+                db_sess = getattr(self._zone_repo, "_db", None)
+                if db_sess is not None:
+                    from app.models.models import Domain as _HostingDomain
+                    for (dom_name,) in db_sess.query(_HostingDomain.domain).all():
+                        if dom_name:
+                            clean_d = str(dom_name).strip().lower().rstrip(".")
+                            if clean_d:
+                                protected_fqdns.add(clean_d)
+                                protected_fqdns.add(_dsvc_prot.challenge_record_name(clean_d))
             except Exception:
                 pass
 

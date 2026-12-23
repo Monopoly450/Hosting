@@ -229,9 +229,10 @@ def save_provider(
 
         env_synced = False
         sync_summary = None
+        from app.services import domains as dsvc
+        dsvc.invalidate_zones_cache()
         if saved.is_active and clean_token:
             import os
-            from app.services import domains as dsvc
 
             if os.path.isfile(dsvc.REPO_ENV_PATH):
                 env_key = (
@@ -327,6 +328,8 @@ def import_zones_from_provider(
                 is_allowed=True,
                 details=f"Импортировано зон: {len(remote_zones)}, записей: {imported_records}",
             )
+            from app.services import domains as _dsvc_inv
+            _dsvc_inv.invalidate_zones_cache()
             return {
                 "ok": True,
                 "zones_total": len(remote_zones),
@@ -380,6 +383,8 @@ def create_zone(
                 sync_interval_min=payload.sync_interval_min,
                 is_active=payload.is_active,
             )
+            from app.services import domains as _dsvc_inv
+            _dsvc_inv.invalidate_zones_cache()
             return _serialize_zone(zone)
         except DnsPermissionError as perr:
             raise HTTPException(status_code=403, detail=str(perr))
@@ -456,6 +461,8 @@ def delete_zone(
         except DnsPermissionError as perr:
             raise HTTPException(status_code=403, detail=str(perr))
         svc.zone_repo.delete_by_id(zone_id)
+        from app.services import domains as _dsvc_inv
+        _dsvc_inv.invalidate_zones_cache()
         svc.audit.record(
             actor,
             action_type="delete_zone",

@@ -224,6 +224,40 @@ class TimewebDns(DnsProvider):
                     records.append(item)
                 if len(chunk) < self.PER_PAGE:
                     break
+
+        if type(self) is TimewebDns:
+            try:
+                dom_info = self._call("GET", f"/domains/{zone}") or {}
+                dom_obj = dom_info.get("domain") if isinstance(dom_info.get("domain"), dict) else dom_info
+                subs = dom_obj.get("subdomains") if isinstance(dom_obj, dict) else []
+                for sub_item in subs or []:
+                    sub_fqdn = str((sub_item or {}).get("fqdn") or "").strip().strip(".").lower()
+                    if not sub_fqdn or sub_fqdn == zone:
+                        continue
+                    for page in range(MAX_PAGES):
+                        try:
+                            sdata = self._call(
+                                "GET",
+                                f"/domains/{sub_fqdn}/dns-records",
+                                params={"limit": self.PER_PAGE, "offset": page * self.PER_PAGE},
+                            ) or {}
+                        except DnsError:
+                            break
+                        schunk = sdata.get("dns_records") or []
+                        for item in schunk:
+                            rid = item.get("id")
+                            if rid is not None:
+                                if rid in seen_ids:
+                                    continue
+                                seen_ids.add(rid)
+                            enriched = dict(item)
+                            if not enriched.get("fqdn"):
+                                enriched["fqdn"] = sub_fqdn
+                            records.append(enriched)
+                        if len(schunk) < self.PER_PAGE:
+                            break
+            except DnsError:
+                pass
         return records
 
     @staticmethod
@@ -255,8 +289,10 @@ class TimewebDns(DnsProvider):
 
     def _ensure_subdomain_slot(self, zone: str, sub: str):
         """Добавляет поддомен во вкладку «Поддомены» Timeweb Cloud (игнорируя 409, если уже есть)."""
-        if not sub or sub == "@" or sub.startswith("_"):
+        if not sub or sub == "@":
             return
+        # Для составных имён вроде _aegis-challenge.app регистрируем базовый
+        # поддомен зоны ("app"), который раньше пропускался из-за ведущего "_".
         top_label = sub.split(".")[-1].strip()
         if not top_label or top_label.startswith("_"):
             return
@@ -266,14 +302,33 @@ class TimewebDns(DnsProvider):
             pass
 
     def _create_with_subdomain_fallback(self, zone: str, sub: str, body: dict):
-        if type(self) is TimewebDns and body.get("type") in ("A", "AAAA", "CNAME"):
+        if type(self) is TimewebDns and sub != "@":
             self._ensure_subdomain_slot(zone, sub)
         try:
             self._call("POST", f"/domains/{zone}/dns-records", json=body)
         except DnsError as err:
             if sub != "@":
                 self._ensure_subdomain_slot(zone, sub)
-                self._call("POST", f"/domains/{zone}/dns-records", json=body)
+                try:
+                    self._call("POST", f"/domains/{zone}/dns-records", json=body)
+                    return
+                except DnsError as retry_err:
+                    if type(self) is not TimewebDns:
+                        raise retry_err
+                    # В части конфигураций Timeweb записи поддомена (в т.ч.
+                    # _aegis-challenge.<sub.zone>) принимаются только на самом
+                    # объекте поддомена /domains/<sub.zone>/dns-records.
+                    if "." in sub:
+                        leaf_sub, parent_sub = sub.split(".", 1)
+                        if parent_sub and not parent_sub.startswith("_"):
+                            sub_body = {**body, "subdomain": leaf_sub}
+                            self._call("POST", f"/domains/{parent_sub}.{zone}/dns-records", json=sub_body)
+                            return
+                    elif not sub.startswith("_"):
+                        root_body = {k: v for k, v in body.items() if k != "subdomain"}
+                        self._call("POST", f"/domains/{sub}.{zone}/dns-records", json=root_body)
+                        return
+                    raise retry_err
             else:
                 raise err
 
@@ -282,7 +337,7 @@ class TimewebDns(DnsProvider):
         if not zone:
             return False, f"домен {fqdn} не найден среди доменов Timeweb этого токена"
         sub = self.subdomain_of(fqdn, zone)
-        if type(self) is TimewebDns and rtype.upper() in ("A", "AAAA", "CNAME") and sub != "@":
+        if type(self) is TimewebDns and sub != "@":
             self._ensure_subdomain_slot(zone, sub)
         body = {"type": rtype, "value": value}
         if sub != "@":
@@ -299,9 +354,20 @@ class TimewebDns(DnsProvider):
                 return True, f"запись {rtype} {fqdn} уже актуальна в Timeweb"
             for rec in matched:
                 rid = rec.get("id")
+                deleted = False
                 try:
                     self._call("DELETE", f"/domains/{zone}/dns-records/{rid}")
+                    deleted = True
                 except DnsError:
+                    if sub != "@":
+                        parent_sub = sub.split(".", 1)[1] if "." in sub else sub
+                        if parent_sub and not parent_sub.startswith("_"):
+                            try:
+                                self._call("DELETE", f"/domains/{parent_sub}.{zone}/dns-records/{rid}")
+                                deleted = True
+                            except DnsError:
+                                pass
+                if not deleted:
                     with _client(self._headers()) as c:
                         c.request("DELETE", f"https://api.timeweb.cloud/api/v2/domains/{fqdn}/dns-records/{rid}")
             self._create_with_subdomain_fallback(zone, sub, body)

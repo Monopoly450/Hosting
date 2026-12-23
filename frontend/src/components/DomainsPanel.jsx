@@ -3,10 +3,17 @@ import { Globe, Plus, Trash2, X, ShieldCheck, RefreshCw, Copy, Check, AlertTrian
 import Portal from './Portal';
 import CustomSelect from './CustomSelect';
 import OperationProgressBar from './OperationProgressBar';
+import {
+    collectAvailableZones,
+    buildOccupiedDomainsMap,
+    splitPastedInputForZones,
+    validateDomainDraft,
+} from '../utils/domainForm';
 
 export default function DomainsPanel({ focusTarget }) {
     const isAdmin = localStorage.getItem('aegis_role') === 'admin';
     const [status, setStatus] = useState(null);
+    const [dnsZones, setDnsZones] = useState([]);
     const [domains, setDomains] = useState([]);
     const [deployments, setDeployments] = useState([]);
     const [vms, setVms] = useState([]);
@@ -22,7 +29,8 @@ export default function DomainsPanel({ focusTarget }) {
     // два (сначала тип, потом объект), плюс обязательный порт для ВМ —
     // четыре поля там, где по смыслу нужен один домен. Порт теперь
     // определяет бэкенд по шаблону ВМ (см. domains.default_target_port).
-    const [name, setName] = useState('');
+    const [subPrefix, setSubPrefix] = useState('');
+    const [selectedZone, setSelectedZone] = useState('');
     const [target, setTarget] = useState('');
     const [port, setPort] = useState('');
     const [showPort, setShowPort] = useState(false);
@@ -46,13 +54,17 @@ export default function DomainsPanel({ focusTarget }) {
 
     const fetchAll = async () => {
         try {
-            const [sRes, dRes, depRes, vRes] = await Promise.all([
+            const [sRes, dRes, depRes, vRes, zRes] = await Promise.all([
                 fetch('/api/domains/status', { headers: headers() }),
                 fetch('/api/domains', { headers: headers() }),
                 fetch('/api/deployments', { headers: headers() }),
                 fetch('/api/vms', { headers: headers() }),
+                fetch('/api/dns-zones', { headers: headers() }).catch(() => null),
             ]);
             setStatus(sRes.ok ? await sRes.json() : null);
+            if (zRes && zRes.ok) {
+                setDnsZones(await zRes.json());
+            }
             if (!dRes.ok) throw new Error((await dRes.json()).detail || 'Ошибка загрузки доменов');
             setDomains(await dRes.json());
             setDeployments(depRes.ok ? await depRes.json() : []);
@@ -89,18 +101,48 @@ export default function DomainsPanel({ focusTarget }) {
     }, [pending]);
 
     const auto = !!status?.dns_automation;
+    const availableZones = collectAvailableZones(status, dnsZones);
+    const occupiedMap = buildOccupiedDomainsMap(domains, status);
+
+    useEffect(() => {
+        if (availableZones.length > 0 && (!selectedZone || !availableZones.includes(selectedZone))) {
+            setSelectedZone(availableZones[0]);
+        }
+    }, [availableZones.join('|'), selectedZone]);
+
+    const draftValidation = validateDomainDraft(subPrefix, selectedZone, availableZones, occupiedMap);
+
+    const handleSubPrefixChange = (rawVal) => {
+        const parsed = splitPastedInputForZones(rawVal, selectedZone, availableZones);
+        setSubPrefix(parsed.prefix);
+        if (parsed.zone && parsed.zone !== selectedZone) {
+            setSelectedZone(parsed.zone);
+        }
+    };
+
+    const openAddModal = () => {
+        setSubPrefix('');
+        if (availableZones.length > 0 && (!selectedZone || !availableZones.includes(selectedZone))) {
+            setSelectedZone(availableZones[0]);
+        }
+        setShowAdd(true);
+    };
 
     const addDomain = async (e) => {
         e.preventDefault();
+        if (!draftValidation.valid || !draftValidation.fullDomain) {
+            if (draftValidation.error) alert(`Ошибка: ${draftValidation.error}`);
+            return;
+        }
         setBusy(true);
         try {
             const [targetType, targetId] = target.split(':');
-            const body = { domain: name.trim(), target_type: targetType, target_id: parseInt(targetId) };
+            const body = { domain: draftValidation.fullDomain, target_type: targetType, target_id: parseInt(targetId) };
             if (port) body.target_port = parseInt(port);
             const res = await fetch('/api/domains', { method: 'POST', headers: headers(), body: JSON.stringify(body) });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Ошибка');
-            setShowAdd(false); setName(''); setTarget(''); setPort(''); setShowPort(false);
+            setShowAdd(false); setSubPrefix(''); setTarget(''); setPort(''); setShowPort(false);
             if (data.auto) {
                 alert(`Готово, дальше всё само.\n\n${data.auto_detail}\n\n`
                     + `DNS-записи разойдутся за минуту-другую, после чего домен подтвердится и `
@@ -127,7 +169,10 @@ export default function DomainsPanel({ focusTarget }) {
             // сделано.
             if (!data.ownership_ok || !data.dns_ok) {
                 const what = !data.ownership_ok ? 'TXT-запись подтверждения' : 'A-запись';
-                if (auto) {
+                if (data.auto_error) {
+                    alert(`Не удалось автоматически создать DNS-записи у провайдера:\n${data.auto_error}\n\n`
+                        + `Проверьте права и актуальность токена DNS или создайте записи вручную.`);
+                } else if (auto) {
                     alert(`${what} ещё не разошлась по DNS.\n\n`
                         + `Панель уже создала её в вашей зоне — делать ничего не нужно. `
                         + `Обычно это занимает до минуты; проверка повторится сама, `
@@ -288,14 +333,22 @@ export default function DomainsPanel({ focusTarget }) {
             );
         }
         // С автонастройкой записи уже созданы — остаётся дождаться, пока их
-        // увидят публичные резолверы.
-        const text = auto
-            ? 'ждём распространения DNS'
-            : (!d.ownership_ok ? 'нужна TXT-запись' : 'ожидает A-запись');
-        const hint = auto
-            ? 'Записи уже созданы панелью. Ждём, пока их увидят публичные резолверы — обычно до минуты.'
-            : (d.last_error || 'Проверка DNS ещё не прошла');
-        return <span className="badge" title={hint} style={{ background: 'rgba(245,166,35,0.15)', color: '#f5a623', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>{auto ? <span className="spinner" style={{ width: 11, height: 11 }} /> : <AlertTriangle size={12} />} {text}</span>;
+        // увидят публичные резолверы (если только API провайдера не вернул ошибку).
+        const hasAutoErr = Boolean(d.auto_error);
+        const text = hasAutoErr
+            ? 'ошибка создания DNS-записей'
+            : (auto
+                ? 'ждём распространения DNS'
+                : (!d.ownership_ok ? 'нужна TXT-запись' : 'ожидает A-запись'));
+        const hint = hasAutoErr
+            ? d.auto_error
+            : (auto
+                ? 'Записи уже созданы панелью. Ждём, пока их увидят публичные резолверы — обычно до минуты.'
+                : (d.last_error || 'Проверка DNS ещё не прошла'));
+        const badgeStyle = hasAutoErr
+            ? { background: 'var(--status-danger-bg)', color: 'var(--status-danger)', display: 'inline-flex', alignItems: 'center', gap: '4px' }
+            : { background: 'rgba(245,166,35,0.15)', color: '#f5a623', display: 'inline-flex', alignItems: 'center', gap: '4px' };
+        return <span className="badge" title={hint} style={badgeStyle}>{(auto && !hasAutoErr) ? <span className="spinner" style={{ width: 11, height: 11 }} /> : <AlertTriangle size={12} />} {text}</span>;
     };
 
     // Шапка рисуется и во время загрузки. Раньше здесь был ранний return
@@ -309,7 +362,7 @@ export default function DomainsPanel({ focusTarget }) {
             </div>
             <div style={{ display: 'flex', gap: '8px' }}>
                 {isAdmin && <button className="btn btn-secondary btn-sm" onClick={reapply} disabled={busy || loading}><RefreshCw size={14} /> Переприменить</button>}
-                <button className="btn btn-primary btn-sm" onClick={() => setShowAdd(true)} disabled={loading}><Plus size={14} /> Добавить домен</button>
+                <button className="btn btn-primary btn-sm" onClick={openAddModal} disabled={loading}><Plus size={14} /> Добавить домен</button>
             </div>
         </div>
     );
@@ -576,7 +629,7 @@ export default function DomainsPanel({ focusTarget }) {
                                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem' }}>{d.target_port}</td>
                                     <td>
                                         {badge(d)}
-                                        {!(d.ownership_ok && d.dns_ok && d.ssl_ok) && d.ssl_status !== 'error' && (
+                                        {!(d.ownership_ok && d.dns_ok && d.ssl_ok) && d.ssl_status !== 'error' && !d.auto_error && (
                                             <div style={{ marginTop: '8px', maxWidth: '280px' }}>
                                                 <OperationProgressBar
                                                     active={true}
@@ -597,12 +650,17 @@ export default function DomainsPanel({ focusTarget }) {
                                                 />
                                             </div>
                                         )}
+                                        {!(d.ownership_ok && d.dns_ok) && d.auto_error && (
+                                            <div style={{ marginTop: '6px', maxWidth: '380px', fontSize: '0.75rem', color: 'var(--status-danger)', lineHeight: 1.35 }}>
+                                                {d.auto_error}
+                                            </div>
+                                        )}
                                         {d.ownership_ok && d.dns_ok && d.ssl_status === 'error' && d.ssl_error && (
                                             <div style={{ marginTop: '6px', maxWidth: '380px', fontSize: '0.75rem', color: 'var(--status-danger)', lineHeight: 1.35 }}>
                                                 {d.ssl_error}
                                             </div>
                                         )}
-                                        {!auto && !d.ownership_ok && d.verification_token && (
+                                        {(!auto || d.auto_error) && !d.ownership_ok && d.verification_token && (
                                             <div style={{ marginTop: '6px' }}>
                                                 <div className="text-muted" style={{ fontSize: '0.7rem' }}>TXT {d.challenge_record}</div>
                                                 <div className="copy-field" style={{ marginTop: '2px' }}>
@@ -652,13 +710,58 @@ export default function DomainsPanel({ focusTarget }) {
             {showAdd && (
                 <Portal>
                     <div className="modal-overlay" onClick={() => setShowAdd(false)}>
-                        <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+                        <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
                             <div className="modal-header"><h2>Добавить домен</h2><button className="btn-close" onClick={() => setShowAdd(false)} type="button"><X size={18} /></button></div>
                             <form onSubmit={addDomain}>
                                 <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
                                     <div className="input-group" style={{ marginBottom: 0 }}>
                                         <label className="input-label">Домен</label>
-                                        <input className="form-control" value={name} onChange={e => setName(e.target.value)} placeholder="app.example.com" required autoFocus />
+                                        {availableZones.length > 0 ? (
+                                            <>
+                                                <div style={{ display: 'grid', gridTemplateColumns: '1fr auto minmax(180px, 48%)', gap: '8px', alignItems: 'center' }}>
+                                                    <input
+                                                        className="form-control"
+                                                        value={subPrefix}
+                                                        onChange={e => handleSubPrefixChange(e.target.value)}
+                                                        placeholder="app (или @)"
+                                                        style={draftValidation.error ? { borderColor: 'var(--status-danger)' } : undefined}
+                                                        required
+                                                        autoFocus
+                                                    />
+                                                    <span style={{ color: 'var(--text-muted)', fontWeight: 700, fontFamily: 'var(--font-mono)', userSelect: 'none' }}>
+                                                        {subPrefix.trim() === '@' ? '' : '.'}
+                                                    </span>
+                                                    <CustomSelect
+                                                        value={selectedZone}
+                                                        onChange={e => setSelectedZone(e.target.value)}
+                                                        placeholder="— выберите домен —"
+                                                        options={availableZones.map(z => ({ value: z, label: z }))}
+                                                    />
+                                                </div>
+                                                {draftValidation.error ? (
+                                                    <div style={{ marginTop: '6px', fontSize: '0.76rem', color: 'var(--status-danger)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 1.35 }}>
+                                                        <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: '2px' }} />
+                                                        <span>{draftValidation.error}</span>
+                                                    </div>
+                                                ) : draftValidation.valid && draftValidation.fullDomain ? (
+                                                    <div style={{ marginTop: '6px', fontSize: '0.76rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                        <Check size={13} color="var(--status-success)" style={{ flexShrink: 0 }} />
+                                                        <span>Будет привязан: <code style={{ fontFamily: 'var(--font-mono)' }}>https://{draftValidation.fullDomain}</code></span>
+                                                    </div>
+                                                ) : (
+                                                    <div className="text-muted" style={{ marginTop: '6px', fontSize: '0.74rem' }}>
+                                                        Введите имя поддомена (например, <code>app</code>) и выберите подключённый базовый домен из списка.
+                                                    </div>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <div className="alert alert-danger" style={{ margin: 0, fontSize: '0.8rem', display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                                                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                                                <span>
+                                                    Нет подключённых доменных зон. Сначала добавьте доменную зону во вкладке «DNS-зоны» или укажите API-токен DNS-провайдера в блоке «Служебные домены установки».
+                                                </span>
+                                            </div>
+                                        )}
                                     </div>
                                     {/* Один список вместо «тип» + «объект»: тип
                                         однозначно следует из выбранной цели. */}
@@ -702,7 +805,7 @@ export default function DomainsPanel({ focusTarget }) {
                                 </div>
                                 <div className="modal-actions">
                                     <button type="button" className="btn btn-secondary" onClick={() => setShowAdd(false)} disabled={busy}>Отмена</button>
-                                    <button type="submit" className="btn btn-primary" disabled={busy || !name.trim() || !target}>{busy ? <span className="spinner" /> : 'Добавить'}</button>
+                                    <button type="submit" className="btn btn-primary" disabled={busy || !draftValidation.valid || !target}>{busy ? <span className="spinner" /> : 'Добавить'}</button>
                                 </div>
                             </form>
                         </div>
